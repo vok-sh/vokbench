@@ -8,7 +8,8 @@
 // - Mandatory correctness gates: supports both static offline gates and dynamic server-challenged anti-tamper gates
 import * as JsonMod from "vok/json";
 import {Json} from "vok/json";
-import {MAX_SLOTS} from "../web/schema.vok";
+import {MAX_SLOTS} from "../common/format.vok";
+import {extractJsonObject as sharedExtractJsonObject, verifyGateAnswer} from "../common/gates.vok";
 
 export const SUITE_VERSION = "suite-v1";
 export const NIAH_NEEDLE = "ALPHA-QUARTZ-88";
@@ -146,13 +147,7 @@ export function correctnessGates(quick: bool): Vec<GateTask> {
 }
 
 export function extractJsonObject(raw: string): string {
-    const t = raw.trim();
-    const start = t.indexOf("{");
-    const end = t.lastIndexOf("}");
-    if (start >= 0 && end > start) {
-        return t.slice(start, end + 1);
-    }
-    return t;
+    return sharedExtractJsonObject(raw);
 }
 
 function clipPreview(raw: string): string {
@@ -166,52 +161,14 @@ function clipPreview(raw: string): string {
 
 /** Verifies model output for one suite-v1 correctness gate (static or dynamic challenge). */
 export function verifyGate(task: GateTask, output: string): GateCheckResult {
-    const preview = clipPreview(output);
-    const trimmedRaw = output.length > 512 ? output.slice(output.length - 512, output.length) : output;
-    if (task.id === "arithmetic") {
-        const want = task.expectedText !== "" ? task.expectedText : "482";
-        const ok = output.includes(want);
-        return {
-            id: task.id, name: task.name, passed: ok,
-            detail: ok ? `Found exact value ${want}` : `Missing expected value ${want}`,
-            responsePreview: preview, rawOutput: trimmedRaw
-        };
-    }
-    if (task.id === "json-schema") {
-        const wantCnt = task.expectedCount > 0 ? task.expectedCount : 42;
-        const candidate = extractJsonObject(output);
-        const parsed: Option<Json> = JsonMod.parse(candidate).maybe();
-        if (parsed === undefined || !parsed!.isObject()) {
-            return {
-                id: task.id, name: task.name, passed: false,
-                detail: "Output is not a valid JSON object",
-                responsePreview: preview, rawOutput: trimmedRaw
-            };
-        }
-        const j = parsed!;
-        const eng = j.field("engine").text().trim();
-        const st = j.field("status").text().trim().toLowerCase();
-        const cnt = j.field("count").integerOr(-1);
-        const ok = eng !== "" && st === "ok" && cnt === wantCnt;
-        return {
-            id: task.id, name: task.name, passed: ok,
-            detail: ok ? `Valid JSON object with required keys (engine, status=ok, count=${wantCnt})` : `Schema mismatch (engine="${eng}", status="${st}", count=${cnt})`,
-            responsePreview: preview, rawOutput: trimmedRaw
-        };
-    }
-    if (task.id === "niah") {
-        const want = (task.expectedText !== "" ? task.expectedText : NIAH_NEEDLE).toUpperCase();
-        const ok = output.toUpperCase().includes(want);
-        return {
-            id: task.id, name: task.name, passed: ok,
-            detail: ok ? `Retrieved exact needle ${want}` : `Missing expected needle ${want}`,
-            responsePreview: preview, rawOutput: trimmedRaw
-        };
-    }
+    const res = verifyGateAnswer(task.id, output, task.expectedText, task.expectedCount);
     return {
-        id: task.id, name: task.name, passed: output.trim() !== "",
-        detail: output.trim() !== "" ? "Non-empty output" : "Empty output",
-        responsePreview: preview, rawOutput: trimmedRaw
+        id: task.id,
+        name: task.name,
+        passed: res.passed,
+        detail: res.detail,
+        responsePreview: clipPreview(res.cleanedOutput),
+        rawOutput: res.cleanedOutput
     };
 }
 
@@ -310,7 +267,7 @@ export function buildSuite(
         const defaultConc = targetSlots > 1 ? Math.minI64(MAX_SLOTS, targetSlots) : 64;
         const useConcs = concs.length > 0 ? concs : [defaultConc];
         const tok: i64 = maxTokensOverride > 0 ? maxTokensOverride : 420;
-        const pset = promptSet.trim() === "" || promptSet.trim().toLowerCase() === "systems" ? "polyglot" : promptSet;
+        const pset = promptSet.trim() === "" ? "polyglot" : promptSet.trim().toLowerCase();
         let list: Vec<WorkloadSpec> = [];
         for (const c of useConcs) {
             if (c <= 1 || c > MAX_SLOTS) { continue; }

@@ -6,8 +6,9 @@
 //   vokbench login  [--gh | --github-token TOK] [--endpoint https://bench.vok.sh]
 //   vokbench whoami
 //   vokbench logout
-//   vokbench run    --url http://127.0.0.1:8000 [--suite quick|full] [--concs "4,8,16,32"] [--submit]
+//   vokbench run    --url http://127.0.0.1:8000 [--suite quick|full|swarm] [--concs "4,8,16,32"] [--submit]
 //   vokbench submit <report.json> [--endpoint https://bench.vok.sh] [--token TOKEN]
+//   vokbench sync   <catalog.json> | --pull [--all] [--out FILE] [--endpoint URL] [--token TOKEN]
 //   vokbench probe  [--json]
 //   vokbench serve  [--port 8810] [--listen 127.0.0.1] [--db bench.db] [--import PATH] [--origin URL]
 import * as Data from "@vok/model/data";
@@ -16,15 +17,16 @@ import * as Task from "vok/task";
 import * as Http from "vok/http";
 import * as JsonMod from "vok/json";
 import * as Text from "vok/text";
+import * as Flags from "vok/flags";
 import * as Probe from "./cli/probe.vok";
 import * as Runner from "./cli/runner.vok";
 import * as Report from "./cli/report.vok";
 import * as Studio from "./cli/studio.vok";
 import * as AuthCli from "./cli/auth_cli.vok";
+import {VERSION, MAX_SLOTS} from "./common/format.vok";
 import * as Store from "./web/store.vok";
 import * as Auth from "./web/auth.vok";
 import * as WebHttp from "./web/http.vok";
-import {VERSION, MAX_SLOTS} from "./web/schema.vok";
 
 const DEFAULT_ENDPOINT = "https://bench.vok.sh";
 
@@ -47,14 +49,15 @@ function printHelp(): void {
         "  --engine NAME        Override auto-detected engine name\n" +
         "  --engine-version V   Override auto-detected engine version or commit\n" +
         "  --quant Q            Override auto-detected quantization (NVFP4, MX4, FP8, Q4_K_M, MLX-4bit…)\n" +
-        "  --kv K               Override KV cache format (F16, FP8, Q8, Q4, NV4)\n" +
+        "  --kv K               Override KV cache format (auto, F16, FP8, Q8, Q4, NV4)\n" +
         "  --draft D            Override speculative / draft method (DFlash 2, MTP, n-gram, none)\n" +
         "  --suite quick|full|swarm  Benchmark suite profile (default: quick; swarm auto-scales to server slots)\n" +
         "  --prompt-set NAME         Prompt pool: systems | polyglot (16 langs x 16 modules x 4 variants = 1,024 unique)\n" +
         "  --max-tokens N            Override per-request max_tokens\n" +
         "  --no-thinking             Pass chat_template_kwargs.enable_thinking=false (default for swarm)\n" +
-        `  --concs "4,8,16,32"       Concurrency levels (2..${MAX_SLOTS}). Use 1 for solo and prefill only.\n` +
+        `  --concs "4,8,16,32"       Concurrency levels (1..${MAX_SLOTS}). Use 1 for solo and prefill only.\n` +
         "  --api-key KEY        Optional Bearer API key for the target LLM server\n" +
+        "  --submitter HANDLE   Optional submitter label recorded in local JSON report\n" +
         "  --command CMD        Reproducible launch command recorded in report\n" +
         "  --notes TEXT         Methodology notes recorded in report\n" +
         "  --out FILE                Write canonical JSON report to FILE\n" +
@@ -69,37 +72,37 @@ function printHelp(): void {
     );
 }
 
-function parseConcs(raw: string): Vec<i64> {
-    let out: Vec<i64> = [];
-    for (const part of raw.split(",")) {
-        const n = Text.parseI64(part.trim()).valueOr(0);
-        if (n >= 1 && n <= MAX_SLOTS && !out.includes(n)) { out.push(n); }
+function parseFlagsOrFail(args: Vec<string>, valued: Vec<string>, switches: Vec<string>): Flags.Flags {
+    try {
+        return Flags.parse(args, valued, [...switches, "-h", "--help"]);
+    } catch (e) {
+        sys.fail(e);
+        return { words: [], names: [], values: [] };
     }
+}
+
+function parseConcs(raw: string): Vec<i64> throws string {
+    let out: Vec<i64> = [];
+    for (const rawPart of raw.split(",")) {
+        const part = rawPart.trim();
+        if (part === "") { throw `Invalid concurrency list "${raw}": empty entry.`; }
+        const n = Text.parseI64(part).valueOr(-1);
+        if (n < 1 || n > MAX_SLOTS) {
+            throw `Invalid concurrency "${part}": expected an integer between 1 and ${MAX_SLOTS}.`;
+        }
+        if (!out.includes(n)) { out.push(n); }
+    }
+    if (out.length === 0) { throw "Concurrency list cannot be empty."; }
     return out;
 }
 
-function resolveAuthToken(flagToken: string): string {
-    if (flagToken.trim() !== "") { return flagToken.trim(); }
-    const envTok = (sys.environment("VOKBENCH_TOKEN") ?? "").trim();
-    if (envTok !== "") { return envTok; }
-    const saved = AuthCli.loadSavedAuth();
-    if (saved !== undefined) { return saved!.token; }
-    return "";
-}
-
 function cmdLogin(args: Vec<string>): void {
-    let endpoint = (sys.environment("VOKBENCH_ENDPOINT") ?? DEFAULT_ENDPOINT).trim();
-    let useGh = false;
-    let ghToken = "";
-    let i: i64 = 0;
-    while (i < args.length) {
-        const a = args[i];
-        if (a === "--endpoint" && i + 1 < args.length) { endpoint = args[i + 1]; i += 2; }
-        else if (a === "--gh") { useGh = true; i += 1; }
-        else if (a === "--github-token" && i + 1 < args.length) { ghToken = args[i + 1]; i += 2; }
-        else if (a === "-h" || a === "--help") { printHelp(); return; }
-        else { sys.fail(`Unknown login flag: ${a}`); return; }
-    }
+    const f = parseFlagsOrFail(args, ["--endpoint", "--github-token"], ["--gh"]);
+    if (f.has("-h") || f.has("--help")) { printHelp(); return; }
+    if (f.words.length > 0) { sys.fail(`Unexpected login argument: ${f.words[0]}`); return; }
+    const endpoint = f.text("--endpoint", (sys.environment("VOKBENCH_ENDPOINT") ?? DEFAULT_ENDPOINT).trim());
+    const useGh = f.has("--gh");
+    const ghToken = f.text("--github-token", "");
     try {
         const auth = ghToken !== ""
             ? AuthCli.loginWithGithubToken(endpoint, ghToken)
@@ -124,17 +127,22 @@ function cmdWhoami(): void {
 }
 
 function cmdLogout(): void {
-    if (AuthCli.logout()) {
+    const res = AuthCli.logout();
+    if (!res.hadCredentials) {
+        console.log("No saved VokBench credentials found.");
+    } else if (res.revokedRemote) {
         console.log("Signed out and revoked saved VokBench token.");
     } else {
-        console.log("No saved VokBench credentials found.");
+        console.log("Signed out locally (remote token revocation was not confirmed).");
     }
 }
 
 function cmdProbe(args: Vec<string>): void {
-    const asJson = args.includes("--json");
+    const f = parseFlagsOrFail(args, [], ["--json"]);
+    if (f.has("-h") || f.has("--help")) { printHelp(); return; }
+    if (f.words.length > 0) { sys.fail(`Unexpected probe argument: ${f.words[0]}`); return; }
     const hw = Probe.probeHardware();
-    if (asJson) {
+    if (f.has("--json")) {
         console.log(Probe.encodeHardwareJson(hw));
     } else {
         console.log(Probe.formatHardwareText(hw));
@@ -142,23 +150,23 @@ function cmdProbe(args: Vec<string>): void {
 }
 
 function cmdServe(args: Vec<string>): void {
-    let port: i64 = Text.parseI64((sys.environment("VOKBENCH_PORT") ?? "8810").trim()).valueOr(8810);
-    let listen = (sys.environment("VOKBENCH_LISTEN") ?? "127.0.0.1").trim();
-    let dbPath = (sys.environment("VOKBENCH_DB") ?? "bench.db").trim();
-    let importPath = (sys.environment("VOKBENCH_IMPORT_FILE") ?? sys.environment("VOKBENCH_IMPORT") ?? "").trim();
-    let originArg = "";
+    const f = parseFlagsOrFail(args, ["--port", "--listen", "--db", "--import", "--origin"], []);
+    if (f.has("-h") || f.has("--help")) { printHelp(); return; }
+    if (f.words.length > 0) { sys.fail(`Unexpected serve argument: ${f.words[0]}`); return; }
 
-    let i: i64 = 0;
-    while (i < args.length) {
-        const a = args[i];
-        if (a === "--port" && i + 1 < args.length) { port = Text.parseI64(args[i + 1]).valueOr(port); i += 2; }
-        else if (a === "--listen" && i + 1 < args.length) { listen = args[i + 1]; i += 2; }
-        else if (a === "--db" && i + 1 < args.length) { dbPath = args[i + 1]; i += 2; }
-        else if (a === "--import" && i + 1 < args.length) { importPath = args[i + 1]; i += 2; }
-        else if (a === "--origin" && i + 1 < args.length) { originArg = args[i + 1]; i += 2; }
-        else if (a === "-h" || a === "--help") { printHelp(); return; }
-        else { sys.fail(`Unknown serve flag: ${a}`); return; }
-    }
+    const envPortRaw = (sys.environment("VOKBENCH_PORT") ?? "8810").trim();
+    const envPort = Text.parseI64(envPortRaw).valueOr(-1);
+    if (envPort < 1 || envPort > 65535) { sys.fail(`Invalid VOKBENCH_PORT: ${envPortRaw}`); return; }
+    let port = envPort;
+    try {
+        if (f.has("--port")) { port = f.whole("--port", envPort); }
+    } catch (e) { sys.fail(e); return; }
+    if (port < 1 || port > 65535) { sys.fail(`--port must be between 1 and 65535, not ${port}`); return; }
+
+    const listen = f.text("--listen", (sys.environment("VOKBENCH_LISTEN") ?? "127.0.0.1").trim());
+    const dbPath = f.text("--db", (sys.environment("VOKBENCH_DB") ?? "bench.db").trim());
+    const importPath = f.text("--import", (sys.environment("VOKBENCH_IMPORT_FILE") ?? sys.environment("VOKBENCH_IMPORT") ?? "").trim());
+    const originArg = f.text("--origin", "");
 
     let db: Data.Db;
     try { db = Store.openDatabase(dbPath); } catch (e) { sys.fail(e); return; }
@@ -205,90 +213,86 @@ function printReceipts(receipts: Vec<Report.SubmitReceipt>): bool {
 }
 
 function cmdRun(args: Vec<string>): void {
-    let url = "";
-    let model = "";
-    let engine = "";
-    let engineVersion = "";
-    let quant = "";
-    let kvFormat = "auto";
-    let draftMethod = "none";
-    let suite = "quick";
-    let promptSet = "";
-    let maxTokensOverride: i64 = 0;
-    let noThinkingSet = false;
-    let noThinkingVal = false;
-    let concs: Vec<i64> = [];
-    let apiKey = (sys.environment("OPENAI_API_KEY") ?? "").trim();
-    let submitter = "";
-    let command = "";
-    let notes = "";
-    let outPath = "";
-    let showMd = false;
-    let doUi = false;
-    let uiPort: i64 = 0;
-    let recordPath = "";
-    let thumbPath = "";
-    let recordPage = "";
-    let doSubmit = false;
-    let endpoint = (sys.environment("VOKBENCH_ENDPOINT") ?? DEFAULT_ENDPOINT).trim();
-    let flagToken = "";
+    const f = parseFlagsOrFail(
+        args,
+        [
+            "--url", "--model", "--engine", "--engine-version", "--quant", "--kv", "--draft",
+            "--suite", "--prompt-set", "--max-tokens", "--concs", "--api-key", "--submitter",
+            "--command", "--notes", "--out", "--ui-port", "--record", "--record-page", "--thumb",
+            "--endpoint", "--token"
+        ],
+        ["--no-thinking", "--ui", "--md", "--submit"]
+    );
+    if (f.has("-h") || f.has("--help")) { printHelp(); return; }
+    if (f.words.length > 0) { sys.fail(`Unexpected run argument: ${f.words[0]}`); return; }
 
-    let i: i64 = 0;
-    while (i < args.length) {
-        const a = args[i];
-        if (a === "--url" && i + 1 < args.length) { url = args[i + 1]; i += 2; }
-        else if (a === "--model" && i + 1 < args.length) { model = args[i + 1]; i += 2; }
-        else if (a === "--engine" && i + 1 < args.length) { engine = args[i + 1]; i += 2; }
-        else if (a === "--engine-version" && i + 1 < args.length) { engineVersion = args[i + 1]; i += 2; }
-        else if (a === "--quant" && i + 1 < args.length) { quant = args[i + 1]; i += 2; }
-        else if (a === "--kv" && i + 1 < args.length) { kvFormat = args[i + 1]; i += 2; }
-        else if (a === "--draft" && i + 1 < args.length) { draftMethod = args[i + 1]; i += 2; }
-        else if (a === "--suite" && i + 1 < args.length) { suite = args[i + 1]; i += 2; }
-        else if (a === "--prompt-set" && i + 1 < args.length) { promptSet = args[i + 1]; i += 2; }
-        else if (a === "--max-tokens" && i + 1 < args.length) { maxTokensOverride = Text.parseI64(args[i + 1]).valueOr(0); i += 2; }
-        else if (a === "--no-thinking") { noThinkingSet = true; noThinkingVal = true; i += 1; }
-        else if (a === "--concs" && i + 1 < args.length) { concs = parseConcs(args[i + 1]); i += 2; }
-        else if (a === "--api-key" && i + 1 < args.length) { apiKey = args[i + 1]; i += 2; }
-        else if (a === "--submitter" && i + 1 < args.length) { submitter = args[i + 1]; i += 2; }
-        else if (a === "--command" && i + 1 < args.length) { command = args[i + 1]; i += 2; }
-        else if (a === "--notes" && i + 1 < args.length) { notes = args[i + 1]; i += 2; }
-        else if (a === "--out" && i + 1 < args.length) { outPath = args[i + 1]; i += 2; }
-        else if (a === "--ui") { doUi = true; i += 1; }
-        else if (a === "--ui-port" && i + 1 < args.length) { uiPort = Text.parseI64(args[i + 1]).valueOr(0); doUi = true; i += 2; }
-        else if (a === "--record" && i + 1 < args.length) { recordPath = args[i + 1]; i += 2; }
-        else if (a === "--record-page" && i + 1 < args.length) { recordPage = args[i + 1]; i += 2; }
-        else if (a === "--thumb" && i + 1 < args.length) { thumbPath = args[i + 1]; i += 2; }
-        else if (a === "--endpoint" && i + 1 < args.length) { endpoint = args[i + 1]; i += 2; }
-        else if (a === "--token" && i + 1 < args.length) { flagToken = args[i + 1]; i += 2; }
-        else if (a === "--md") { showMd = true; i += 1; }
-        else if (a === "--submit") { doSubmit = true; i += 1; }
-        else if (a === "-h" || a === "--help") { printHelp(); return; }
-        else { sys.fail(`Unknown run flag: ${a}`); return; }
+    const url = f.text("--url", "");
+    const model = f.text("--model", "");
+    const engine = f.text("--engine", "");
+    const engineVersion = f.text("--engine-version", "");
+    const quant = f.text("--quant", "");
+    const kvFormat = f.text("--kv", "");
+    const draftMethod = f.text("--draft", "");
+    const suite = f.text("--suite", "quick").trim().toLowerCase();
+    if (!["quick", "full", "swarm"].includes(suite)) {
+        sys.fail(`Unknown --suite "${suite}" (expected quick, full, or swarm).`);
+        return;
+    }
+    const promptSet = f.text("--prompt-set", "").trim().toLowerCase();
+    if (promptSet !== "" && promptSet !== "systems" && promptSet !== "polyglot") {
+        sys.fail(`Unknown --prompt-set "${promptSet}" (expected systems or polyglot).`);
+        return;
     }
 
-    if (suite.trim().toLowerCase() === "swarm" && concs.length === 1 && concs[0] === 1) {
+    let maxTokensOverride: i64 = 0;
+    try {
+        if (f.has("--max-tokens")) {
+            maxTokensOverride = f.whole("--max-tokens", 0);
+            if (maxTokensOverride < 1) { sys.fail("--max-tokens must be at least 1."); return; }
+        }
+    } catch (e) { sys.fail(e); return; }
+
+    let concs: Vec<i64> = [];
+    if (f.has("--concs")) {
+        try { concs = parseConcs(f.text("--concs", "")); } catch (e) { sys.fail(e); return; }
+    }
+    if (suite === "swarm" && concs.length === 1 && concs[0] === 1) {
         sys.fail("The swarm suite needs concurrency of at least 2.");
         return;
     }
+
+    let uiPort: i64 = 0;
+    try {
+        if (f.has("--ui-port")) {
+            uiPort = f.whole("--ui-port", 0);
+            if (uiPort < 1 || uiPort > 65535) { sys.fail(`--ui-port must be between 1 and 65535, not ${uiPort}`); return; }
+        }
+    } catch (e) { sys.fail(e); return; }
+
+    const doUi = f.has("--ui") || f.has("--ui-port");
+    const noThinkingSet = f.has("--no-thinking");
+    const apiKey = f.text("--api-key", (sys.environment("OPENAI_API_KEY") ?? "").trim());
+    const submitter = f.text("--submitter", "");
+    const command = f.text("--command", "");
+    const notes = f.text("--notes", "");
+    const outPath = f.text("--out", "");
+    const showMd = f.has("--md");
+    const recordPath = f.text("--record", "");
+    const thumbPath = f.text("--thumb", "");
+    const recordPage = f.text("--record-page", "");
+    const doSubmit = f.has("--submit");
+    const endpoint = f.text("--endpoint", (sys.environment("VOKBENCH_ENDPOINT") ?? DEFAULT_ENDPOINT).trim());
+    const flagToken = f.text("--token", "");
+
     if (url.trim() === "") {
         sys.fail("Missing required --url http://127.0.0.1:8000 argument. Run `vokbench help` for usage.");
         return;
     }
 
-    const token = resolveAuthToken(flagToken);
-    let challenge: Option<Runner.ChallengeParams> = undefined;
-    if (doSubmit) {
-        if (token === "") {
-            sys.fail("GitHub sign-in is required to submit benchmarks. Run `vokbench login` (or `vokbench login --gh`) first.");
-            return;
-        }
-        sys.printError(`[vokbench] requesting live anti-tamper challenge from ${endpoint}...`);
-        try {
-            challenge = Report.fetchChallenge(endpoint, token);
-        } catch (e) {
-            sys.fail(`Could not obtain live challenge: ${e}`);
-            return;
-        }
+    const token = AuthCli.resolveTokenForEndpoint(flagToken, endpoint);
+    if (doSubmit && token === "") {
+        sys.fail(`GitHub sign-in for ${endpoint} is required to submit benchmarks. Run \`vokbench login --endpoint ${endpoint}\` first.`);
+        return;
     }
 
     let studio: Option<Studio.StudioHandle> = undefined;
@@ -306,14 +310,23 @@ function cmdRun(args: Vec<string>): void {
         }
     }
 
+    const chalFetcher: Option<() => Runner.ChallengeParams throws string> = doSubmit
+        ? ((): Runner.ChallengeParams throws string => {
+            sys.printError(`[vokbench] requesting live anti-tamper challenge from ${endpoint}...`);
+            return Report.fetchChallenge(endpoint, token);
+        })
+        : undefined;
+
     let report: Runner.BenchReport;
     try {
         report = Runner.runSuite({
             url, model, engine, engineVersion, quant, kvFormat, draftMethod,
-            suite, concs, apiKey, submitter, command, notes, quiet: false, challenge,
+            suite, concs, apiKey, submitter, command, notes, quiet: false,
+            challenge: undefined,
+            challengeFetcher: chalFetcher,
             promptSet: promptSet !== "" ? promptSet : undefined,
             maxTokensOverride: maxTokensOverride > 0 ? maxTokensOverride : undefined,
-            noThinking: noThinkingSet ? noThinkingVal : undefined,
+            noThinking: noThinkingSet ? true : undefined,
             events: studio !== undefined ? studio!.events : undefined
         });
     } catch (e) {
@@ -354,35 +367,33 @@ function cmdRun(args: Vec<string>): void {
     if (doSubmit) {
         try {
             const receipts = Report.submitReport(report, endpoint, token);
-            if (!printReceipts(receipts)) { sys.exit(1); }
+            if (!printReceipts(receipts)) { sys.exit(1); return; }
         } catch (e) {
             sys.fail(`Submission failed: ${e}`);
+            return;
         }
+    }
+
+    if (report.exactPass <= 0) {
+        sys.fail("Correctness gate verification failed (exact_pass=0).");
     }
 }
 
 function cmdSubmit(args: Vec<string>): void {
-    let reportPath = "";
-    let endpoint = (sys.environment("VOKBENCH_ENDPOINT") ?? DEFAULT_ENDPOINT).trim();
-    let flagToken = "";
-
-    let i: i64 = 0;
-    while (i < args.length) {
-        const a = args[i];
-        if (a === "--endpoint" && i + 1 < args.length) { endpoint = args[i + 1]; i += 2; }
-        else if (a === "--token" && i + 1 < args.length) { flagToken = args[i + 1]; i += 2; }
-        else if (a === "-h" || a === "--help") { printHelp(); return; }
-        else if (!a.startsWith("-") && reportPath === "") { reportPath = a; i += 1; }
-        else { sys.fail(`Unknown submit argument: ${a}`); return; }
-    }
+    const f = parseFlagsOrFail(args, ["--endpoint", "--token"], []);
+    if (f.has("-h") || f.has("--help")) { printHelp(); return; }
+    if (f.words.length > 1) { sys.fail(`Unexpected submit argument: ${f.words[1]}`); return; }
+    const reportPath = f.words.length > 0 ? f.words[0] : "";
+    const endpoint = f.text("--endpoint", (sys.environment("VOKBENCH_ENDPOINT") ?? DEFAULT_ENDPOINT).trim());
+    const flagToken = f.text("--token", "");
 
     if (reportPath === "") {
         sys.fail("Usage: vokbench submit <report.json> [--endpoint https://bench.vok.sh] [--token TOKEN]");
         return;
     }
-    const token = resolveAuthToken(flagToken);
+    const token = AuthCli.resolveTokenForEndpoint(flagToken, endpoint);
     if (token === "") {
-        sys.fail("GitHub sign-in is required. Run `vokbench login` (or `vokbench login --gh`) first.");
+        sys.fail(`GitHub sign-in for ${endpoint} is required. Run \`vokbench login --endpoint ${endpoint}\` first.`);
         return;
     }
     if (!sys.exists(reportPath)) {
@@ -406,29 +417,19 @@ function cmdSubmit(args: Vec<string>): void {
 }
 
 function cmdSync(args: Vec<string>): void {
-    let catalogPath = "";
-    let doPull = false;
-    let includeAll = false;
-    let outPath = "";
-    let endpoint = (sys.environment("VOKBENCH_ENDPOINT") ?? DEFAULT_ENDPOINT).trim();
-    let flagToken = "";
+    const f = parseFlagsOrFail(args, ["--endpoint", "--token", "--out"], ["--pull", "--all"]);
+    if (f.has("-h") || f.has("--help")) { printHelp(); return; }
+    if (f.words.length > 1) { sys.fail(`Unexpected sync argument: ${f.words[1]}`); return; }
+    const catalogPath = f.words.length > 0 ? f.words[0] : "";
+    const doPull = f.has("--pull");
+    const includeAll = f.has("--all");
+    const outPath = f.text("--out", "");
+    const endpoint = f.text("--endpoint", (sys.environment("VOKBENCH_ENDPOINT") ?? DEFAULT_ENDPOINT).trim());
+    const flagToken = f.text("--token", "");
 
-    let i: i64 = 0;
-    while (i < args.length) {
-        const a = args[i];
-        if (a === "--endpoint" && i + 1 < args.length) { endpoint = args[i + 1]; i += 2; }
-        else if (a === "--token" && i + 1 < args.length) { flagToken = args[i + 1]; i += 2; }
-        else if (a === "--pull") { doPull = true; i += 1; }
-        else if (a === "--all") { includeAll = true; i += 1; }
-        else if (a === "--out" && i + 1 < args.length) { outPath = args[i + 1]; i += 2; }
-        else if (a === "-h" || a === "--help") { printHelp(); return; }
-        else if (!a.startsWith("-") && catalogPath === "") { catalogPath = a; i += 1; }
-        else { sys.fail(`Unknown sync argument: ${a}`); return; }
-    }
-
-    const token = resolveAuthToken(flagToken);
+    const token = AuthCli.resolveTokenForEndpoint(flagToken, endpoint);
     if (token === "") {
-        sys.fail("Admin sign-in is required. Run `vokbench login` (or pass --token / VOKBENCH_TOKEN).");
+        sys.fail(`Admin sign-in for ${endpoint} is required. Run \`vokbench login --endpoint ${endpoint}\` (or pass --token / VOKBENCH_TOKEN).`);
         return;
     }
 

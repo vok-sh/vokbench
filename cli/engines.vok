@@ -13,7 +13,7 @@
 import * as Http from "vok/http";
 import {Json} from "vok/json";
 import {matchEngineSpec, engineDisplayName} from "../common/engines.vok";
-import {trimTrailingSlash} from "../web/schema.vok";
+import {trimTrailingSlash} from "../common/format.vok";
 import {requestJson} from "../common/http_client.vok";
 
 export type DiscoveredTarget = {

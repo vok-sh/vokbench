@@ -4,16 +4,17 @@
 // Canonical VokBench CLI report serialization, Markdown formatting, live challenge fetching,
 // and challenge-attested batch submission (`POST ${endpoint}/api/v1/runs`).
 import * as JsonMod from "vok/json";
-import {Json} from "vok/json";
-import * as Text from "vok/text";
 import * as Probe from "./probe.vok";
 import {HardwareProfile} from "./probe.vok";
 import {BenchReport, WorkloadResult, ChallengeParams} from "./runner.vok";
 import {GateCheckResult} from "../workloads/suite_v1.vok";
-import {VERSION, trimTrailingSlash} from "../web/schema.vok";
+import {
+    VERSION, trimTrailingSlash, round1, fmtTpsShortF64, mibToGbRounded
+} from "../common/format.vok";
+import {
+    WorkloadWire, GateWire, ReportWire, SubmitBatchWire, SubmitRunWire, decodeReportWire
+} from "../common/wire.vok";
 import {requestJson} from "../common/http_client.vok";
-
-export const CLI_VERSION = VERSION;
 
 export type SubmitReceipt = {
     workload: string;
@@ -24,79 +25,6 @@ export type SubmitReceipt = {
     updated: bool;
     autoFlagged: bool;
     error: string;
-};
-
-function fmt1(v: f64): string {
-    if (!(v > 0.0)) { return "—"; }
-    const x10 = i64(Math.round(v * 10.0));
-    if (x10 >= 1000) { return Text.grouped((x10 + 5) / 10); }
-    return `${x10 / 10}.${x10 % 10}`;
-}
-
-function round1(v: f64): f64 {
-    return f64(i64(Math.round(v * 10.0))) / 10.0;
-}
-
-type WorkloadWire = {
-    id: string;
-    label: string;
-    slots: i64;
-    prompt_tokens: i64;
-    cached_tokens: i64;
-    output_tokens: i64;
-    total_output_tokens: i64;
-    decode_solo_tps: f64;
-    decode_agg_tps: f64;
-    peak_agg_tps: f64;
-    active_slots_peak: i64;
-    prefill_tps: f64;
-    ttft_ms: i64;
-    ttft_p50_ms: i64;
-    ttft_p95_ms: i64;
-    ttft_max_ms: i64;
-    decode_ms: i64;
-    dur_p50_ms: i64;
-    dur_max_ms: i64;
-    warm_ttft_ms: i64;
-    cache_speedup: f64;
-    wall_ms: i64;
-    chunk_count: i64;
-    error_count: i64;
-    watts: i64;
-    tok_per_w: f64;
-    vram_used_mib: i64;
-};
-
-type GateWire = {
-    id: string;
-    name: string;
-    passed: bool;
-    detail: string;
-    response_preview: string;
-    raw_output: string;
-};
-
-type ReportWire = {
-    schema_version: i64;
-    suite_version: string;
-    measured_at_ms: i64;
-    measured_day: string;
-    target_url: string;
-    model: string;
-    engine: string;
-    engine_version: string;
-    quant: string;
-    kv_format: string;
-    draft_method: string;
-    context_len: i64;
-    command: string;
-    submitter: string;
-    notes: string;
-    challenge_token: string;
-    exact_pass: i64;
-    hardware: Probe.HardwareWire;
-    gates: Vec<GateWire>;
-    runs: Vec<WorkloadWire>;
 };
 
 function workloadWire(w: WorkloadResult): WorkloadWire {
@@ -137,105 +65,76 @@ export function encodeReport(r: BenchReport): string {
     return JsonMod.encodeIndented(wire, 2).valueOr(JSON.stringify(wire));
 }
 
-/** Parses a canonical JSON report from disk for `vokbench submit`. */
+/** Parses a canonical JSON report from disk via typed `Json.decode<ReportWire>`. */
 export function parseReport(raw: string): BenchReport throws string {
-    const parsed = JsonMod.parse(raw).maybe();
-    if (parsed === undefined || !parsed!.isObject()) {
-        throw "Invalid JSON report file.";
+    const w = decodeReportWire(raw);
+    if (w.runs.length === 0) {
+        throw "Report contains no benchmark runs.";
     }
-    const j = parsed!;
-    const sv = j.field("schema_version").integerOr(1);
-    const hwJ = j.field("hardware");
+    const h = w.hardware;
     const hw: HardwareProfile = {
-        os: hwJ.field("os").text(),
-        osVersion: hwJ.field("os_version").text(),
-        arch: hwJ.field("arch").text(),
-        cpuModel: hwJ.field("cpu_model").text(),
-        cpuCores: hwJ.field("cpu_cores").integerOr(1),
-        hostRamMib: hwJ.field("host_ram_mib").integerOr(0),
-        gpuVendor: hwJ.field("gpu_vendor").text(),
-        gpuModel: hwJ.field("gpu_model").text(),
-        gpuArch: hwJ.field("gpu_arch").text(),
-        gpuCount: Math.maxI64(1, hwJ.field("gpu_count").integerOr(1)),
-        vramPerGpuMib: hwJ.field("vram_per_gpu_mib").integerOr(0),
-        vramTotalMib: hwJ.field("vram_total_mib").integerOr(0),
-        backend: hwJ.field("backend").text(),
-        driverVersion: hwJ.field("driver_version").text(),
-        watts: hwJ.field("watts").integerOr(0),
-        tempC: hwJ.field("temp_c").integerOr(0),
-        topology: hwJ.field("topology").text()
+        os: h.os, osVersion: h.os_version, arch: h.arch,
+        cpuModel: h.cpu_model, cpuCores: Math.maxI64(1, h.cpu_cores), hostRamMib: h.host_ram_mib,
+        gpuVendor: h.gpu_vendor, gpuModel: h.gpu_model, gpuArch: h.gpu_arch,
+        gpuCount: Math.maxI64(1, h.gpu_count), vramPerGpuMib: h.vram_per_gpu_mib, vramTotalMib: h.vram_total_mib,
+        backend: h.backend, driverVersion: h.driver_version,
+        watts: h.watts, tempC: h.temp_c, topology: h.topology
     };
     let gates: Vec<GateCheckResult> = [];
-    for (const gj of j.field("gates").list()) {
+    for (const gw of w.gates ?? []) {
         gates.push({
-            id: gj.field("id").text(),
-            name: gj.field("name").text(),
-            passed: gj.field("passed").boolean(),
-            detail: gj.field("detail").text(),
-            responsePreview: gj.field("response_preview").text(),
-            rawOutput: gj.field("raw_output").text() !== "" ? gj.field("raw_output").text() : gj.field("response_preview").text()
+            id: gw.id, name: gw.name, passed: gw.passed, detail: gw.detail,
+            responsePreview: gw.response_preview,
+            rawOutput: (gw.raw_output ?? "") !== "" ? gw.raw_output! : gw.response_preview
         });
     }
     let runs: Vec<WorkloadResult> = [];
-    for (const rj of j.field("runs").list()) {
-        const slots = Math.maxI64(1, rj.field("slots").integerOr(1));
-        const outTok = rj.field("output_tokens").integerOr(0);
-        const aggTps = rj.field("decode_agg_tps").numberOr(0.0);
-        const ttft = rj.field("ttft_ms").integerOr(0);
-        const wall = rj.field("wall_ms").integerOr(0);
+    for (const rw of w.runs) {
+        const slots = Math.maxI64(1, rw.slots);
         runs.push({
-            id: rj.field("id").text(),
-            label: rj.field("label").text(),
-            slots,
-            promptTokens: rj.field("prompt_tokens").integerOr(0),
-            cachedTokens: rj.field("cached_tokens").integerOr(0),
-            outputTokens: outTok,
-            totalOutputTokens: rj.field("total_output_tokens").integerOr(outTok * slots),
-            decodeSoloTps: rj.field("decode_solo_tps").numberOr(0.0),
-            decodeAggTps: aggTps,
-            peakAggTps: rj.field("peak_agg_tps").numberOr(aggTps),
-            activeSlotsPeak: rj.field("active_slots_peak").integerOr(slots),
-            prefillTps: rj.field("prefill_tps").numberOr(0.0),
-            ttftMs: ttft,
-            ttftP50Ms: rj.field("ttft_p50_ms").integerOr(ttft),
-            ttftP95Ms: rj.field("ttft_p95_ms").integerOr(ttft),
-            ttftMaxMs: rj.field("ttft_max_ms").integerOr(ttft),
-            decodeMs: rj.field("decode_ms").integerOr(wall),
-            durP50Ms: rj.field("dur_p50_ms").integerOr(wall),
-            durMaxMs: rj.field("dur_max_ms").integerOr(wall),
-            warmTtftMs: rj.field("warm_ttft_ms").integerOr(0),
-            cacheSpeedup: rj.field("cache_speedup").numberOr(0.0),
-            wallMs: wall,
-            chunkCount: Math.maxI64(1, rj.field("chunk_count").integerOr(1)),
-            errorCount: rj.field("error_count").integerOr(0),
-            watts: rj.field("watts").integerOr(0),
-            tokPerW: rj.field("tok_per_w").numberOr(0.0),
-            vramUsedMib: rj.field("vram_used_mib").integerOr(0)
+            id: rw.id, label: rw.label, slots,
+            promptTokens: rw.prompt_tokens, cachedTokens: rw.cached_tokens,
+            outputTokens: rw.output_tokens,
+            totalOutputTokens: rw.total_output_tokens ?? rw.output_tokens * slots,
+            decodeSoloTps: rw.decode_solo_tps, decodeAggTps: rw.decode_agg_tps,
+            peakAggTps: rw.peak_agg_tps ?? rw.decode_agg_tps,
+            activeSlotsPeak: rw.active_slots_peak ?? slots,
+            prefillTps: rw.prefill_tps,
+            ttftMs: rw.ttft_ms,
+            ttftP50Ms: rw.ttft_p50_ms ?? rw.ttft_ms,
+            ttftP95Ms: rw.ttft_p95_ms ?? rw.ttft_ms,
+            ttftMaxMs: rw.ttft_max_ms ?? rw.ttft_ms,
+            decodeMs: rw.decode_ms ?? rw.wall_ms,
+            durP50Ms: rw.dur_p50_ms ?? rw.wall_ms,
+            durMaxMs: rw.dur_max_ms ?? rw.wall_ms,
+            warmTtftMs: rw.warm_ttft_ms ?? 0,
+            cacheSpeedup: rw.cache_speedup ?? 0.0,
+            wallMs: rw.wall_ms,
+            chunkCount: Math.maxI64(1, rw.chunk_count ?? 1),
+            errorCount: rw.error_count ?? 0,
+            watts: rw.watts, tokPerW: rw.tok_per_w, vramUsedMib: rw.vram_used_mib
         });
     }
-    if (runs.length === 0) {
-        throw "Report contains no benchmark runs.";
-    }
     return {
-        schemaVersion: sv,
-        suiteVersion: j.field("suite_version").text() !== "" ? j.field("suite_version").text() : "suite-v1",
-        measuredAtMs: j.field("measured_at_ms").integerOr(sys.time()),
-        measuredDay: j.field("measured_day").text(),
-        targetUrl: j.field("target_url").text(),
-        model: j.field("model").text(),
-        engine: j.field("engine").text(),
-        engineVersion: j.field("engine_version").text(),
-        quant: j.field("quant").text(),
-        kvFormat: j.field("kv_format").text(),
-        draftMethod: j.field("draft_method").text(),
-        contextLen: j.field("context_len").integerOr(0),
-        command: j.field("command").text(),
-        submitter: j.field("submitter").text(),
-        notes: j.field("notes").text(),
-        challengeToken: j.field("challenge_token").text(),
+        schemaVersion: w.schema_version ?? 2,
+        suiteVersion: (w.suite_version ?? "") !== "" ? w.suite_version! : "suite-v1",
+        measuredAtMs: w.measured_at_ms ?? sys.time(),
+        measuredDay: w.measured_day ?? "",
+        targetUrl: w.target_url ?? "",
+        model: w.model,
+        engine: w.engine,
+        engineVersion: w.engine_version ?? "",
+        quant: w.quant ?? "",
+        kvFormat: w.kv_format ?? "",
+        draftMethod: w.draft_method ?? "",
+        contextLen: w.context_len ?? 0,
+        command: w.command ?? "",
+        submitter: w.submitter ?? "",
+        notes: w.notes ?? "",
+        challengeToken: w.challenge_token ?? "",
         hardware: hw,
         gates,
-        exactPass: j.field("exact_pass").integerOr(0),
+        exactPass: w.exact_pass ?? 0,
         runs
     };
 }
@@ -243,7 +142,7 @@ export function parseReport(raw: string): BenchReport throws string {
 /** Renders a clean GitHub-flavored Markdown benchmark report table. */
 export function renderMarkdown(r: BenchReport): string {
     const hw = r.hardware;
-    const vramStr = hw.vramPerGpuMib > 0 ? `${hw.gpuCount}× ${(hw.vramPerGpuMib + 512) / 1024} GB` : "CPU";
+    const vramStr = hw.vramPerGpuMib > 0 ? `${hw.gpuCount}× ${mibToGbRounded(hw.vramPerGpuMib)} GB` : "CPU";
     let lines: Vec<string> = [
         `## VokBench Report (${r.suiteVersion})`,
         "",
@@ -261,7 +160,7 @@ export function renderMarkdown(r: BenchReport): string {
             : (w.ttftMs > 0 ? `${w.ttftMs} ms` : "—");
         const active = w.slots > 1 ? `${w.activeSlotsPeak}` : "1";
         const watts = w.watts > 0 ? `${w.watts} W` : "—";
-        lines.push(`| ${w.label} | ${w.slots} | ${active} | ${fmt1(w.decodeSoloTps)} | ${fmt1(w.decodeAggTps)} | ${fmt1(w.peakAggTps)} | ${fmt1(w.prefillTps)} | ${ttft} | ${watts} | ${fmt1(w.tokPerW)} |`);
+        lines.push(`| ${w.label} | ${w.slots} | ${active} | ${fmtTpsShortF64(w.decodeSoloTps)} | ${fmtTpsShortF64(w.decodeAggTps)} | ${fmtTpsShortF64(w.peakAggTps)} | ${fmtTpsShortF64(w.prefillTps)} | ${ttft} | ${watts} | ${fmtTpsShortF64(w.tokPerW)} |`);
     }
     if (r.gates.length > 0) {
         lines.push("");
@@ -295,40 +194,6 @@ export function fetchChallenge(endpoint: string, token: string): ChallengeParams
     };
 }
 
-type GateAnswersWire = { arithmetic: string; json: string; niah: string; };
-type AttestationWire = { tool: string; version: string; challenge_token: string; gate_answers: GateAnswersWire; };
-type SubmitBatchWire = {
-    attestation: AttestationWire;
-    model: string; engine: string; engine_version: string;
-    quant: string; kv_format: string; draft_method: string;
-    os: string; os_version: string; backend: string;
-    gpu_vendor: string; gpu_model: string; gpu_arch: string;
-    gpu_count: i64; vram_per_gpu_mib: i64;
-    cpu_model: string; host_ram_mib: i64; topology: string;
-    suite_version: string; command: string; notes: string;
-    measured_day: string; runs: Vec<SubmitRunWire>;
-};
-
-type SubmitRunWire = {
-    workload: string;
-    slots: i64;
-    prompt_tokens: i64;
-    cached_tokens: i64;
-    output_tokens: i64;
-    context_len: i64;
-    decode_solo_tps: f64;
-    decode_agg_tps: f64;
-    prefill_tps: f64;
-    ttft_ms: i64;
-    decode_ms: i64;
-    wall_ms: i64;
-    chunk_count: i64;
-    watts: i64;
-    tok_per_w: f64;
-    vram_used_mib: i64;
-    notes: string;
-};
-
 /** Submits the complete attested benchmark batch atomically to `POST ${endpoint}/api/v1/runs`. */
 export function submitReport(r: BenchReport, endpoint: string, token: string): Vec<SubmitReceipt> throws string {
     const targetUrl = `${trimTrailingSlash(endpoint)}/api/v1/runs`;
@@ -344,7 +209,7 @@ export function submitReport(r: BenchReport, endpoint: string, token: string): V
 
     let runObjs: Vec<SubmitRunWire> = [];
     for (const w of r.runs) {
-        const warmNote = w.warmTtftMs > 0 ? ` Warm prefix-cache TTFT: ${w.warmTtftMs} ms (${fmt1(w.cacheSpeedup)}x speedup).` : "";
+        const warmNote = w.warmTtftMs > 0 ? ` Warm prefix-cache TTFT: ${w.warmTtftMs} ms (${fmtTpsShortF64(w.cacheSpeedup)}x speedup).` : "";
         const gateNote = r.exactPass > 0 ? " Live dynamic correctness gates: PASS." : " Live dynamic correctness gates: FAIL.";
         const fullNotes = `${r.notes}${warmNote}${gateNote}`.trim();
         runObjs.push({
@@ -361,7 +226,7 @@ export function submitReport(r: BenchReport, endpoint: string, token: string): V
     const body: SubmitBatchWire = {
         attestation: {
             tool: "vokbench-cli",
-            version: CLI_VERSION,
+            version: VERSION,
             challenge_token: r.challengeToken,
             gate_answers: { arithmetic: arithOut, json: jsonOut, niah: niahOut }
         },

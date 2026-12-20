@@ -74,6 +74,8 @@ export type StudioHandle = {
     events: Task.Queue<LiveEvent>;
     port: i64;
     stopFlag: Task.Cell<i64>;
+    recorderStopFlag: Task.Cell<i64>;
+    finishedFlag: Task.Cell<i64>;
     listener: Listener;
     consumerTask: Task.Task<i64>;
     serverTask: Task.Task<i64>;
@@ -271,7 +273,6 @@ function applyEvent(s: mut StudioState, ev: LiveEvent): void {
         s.doneCount = s.totalSlots;
         if (ev.watts > 0) { s.watts = ev.watts; }
         if (ev.vramUsedMib > 0) { s.vramUsedMib = ev.vramUsedMib; }
-        s.finished = true;
         return;
     }
     if (ev.kind === "suite_done") {
@@ -512,10 +513,16 @@ fetch("/state").then(r => r.json()).then(d => {
 }
 
 function captureMedia(
-    port: i64, page: string, stopFlag: Task.Cell<i64>, finishedFlag: Task.Cell<i64>, midPng: Ref<bytes>,
+    port: i64, page: string, stopFlag: Task.Cell<i64>, recorderStopFlag: Task.Cell<i64>, finishedFlag: Task.Cell<i64>, midPng: Ref<bytes>,
     recordPath: string, thumbPath: string
 ): string {
-    const tmpDir = `/tmp/vokbench-studio-${sys.time()}`;
+    let tmpDir = "";
+    try {
+        using tmp = sys.temporaryDir();
+        tmpDir = tmp.temporaryPath();
+    } catch (e) {
+        return `Could not create temporary directory: ${e.message()}`;
+    }
     const profileDir = `${tmpDir}/profile`;
     void(sys.makeDirectories(profileDir).maybe());
     let browser: Browser;
@@ -560,7 +567,7 @@ function captureMedia(
             if (finishedFlag.load() !== 0) {
                 if (finishedAt === 0) { finishedAt = now; }
                 if (now - finishedAt >= 2400) { break; }
-            } else if (stopFlag.load() !== 0) {
+            } else if (recorderStopFlag.load() !== 0 || stopFlag.load() !== 0) {
                 break;
             }
             Task.sleep(40);
@@ -615,6 +622,7 @@ function captureMedia(
 export function startStudio(opts: StudioOptions): StudioHandle throws string {
     const events = new Task.Queue<LiveEvent>();
     const stopFlag = Task.lasting<i64>(0);
+    const recorderStopFlag = Task.lasting<i64>(0);
     const finishedFlag = Task.lasting<i64>(0);
     const stateJson = Memory.create<bytes>(encodeState(emptyState()));
     const midPng = Memory.create<bytes>(b"");
@@ -673,24 +681,25 @@ export function startStudio(opts: StudioOptions): StudioHandle throws string {
     if (opts.recordPath !== "" || opts.thumbPath !== "") {
         const recP = opts.recordPath; const recPage = opts.recordPage;
         const thP = opts.thumbPath;
-        recorderTask = Task.spawn((): string => captureMedia(port, recPage, stopFlag, finishedFlag, midPng, recP, thP));
+        recorderTask = Task.spawn((): string => captureMedia(port, recPage, stopFlag, recorderStopFlag, finishedFlag, midPng, recP, thP));
     }
 
     return {
-        events, port, stopFlag, listener, consumerTask, serverTask, recorderTask,
+        events, port, stopFlag, recorderStopFlag, finishedFlag, listener, consumerTask, serverTask, recorderTask,
         recordPath: opts.recordPath, thumbPath: opts.thumbPath
     };
 }
 
 /** Finalizes recording/thumbnail capture and tears down the studio cleanly. */
 export function finishStudio(h: StudioHandle): string {
+    h.stopFlag.store(1);
+    try { void(Task.join(h.consumerTask)); } catch { /* consumer stops once stopFlag is set */ }
+    h.recorderStopFlag.store(1);
     let err = "";
     if (h.recorderTask !== undefined) {
         try { err = Task.join(h.recorderTask!); } catch (f) { err = f.described(); }
     }
-    h.stopFlag.store(1);
     h.listener.dispose();
-    try { void(Task.join(h.consumerTask)); } catch { /* consumer stops once stopFlag is set */ }
-    void(h.serverTask);
+    try { void(Task.join(h.serverTask)); } catch { /* server stops once listener is disposed */ }
     return err;
 }
