@@ -25,6 +25,7 @@ import * as Studio from "./cli/studio.vok";
 import * as AuthCli from "./cli/auth_cli.vok";
 import {VERSION, MAX_SLOTS} from "./common/format.vok";
 import * as Auth from "./web/auth.vok";
+import * as Track from "./pages/api/track.vok";
 import * as WebServer from "./web/server.vok";
 
 const DEFAULT_ENDPOINT = "https://bench.vok.sh";
@@ -185,6 +186,7 @@ function cmdServe(args: Vec<string>): void {
             Task.sleep(600000);
         }
     }));
+    void(Task.spawn((): bool => Track.runTrackWorker()));
 
     const configuredHost = sys.environment("LISTEN") ?? sys.environment("HOST") ?? "127.0.0.1";
     const configuredPort = Text.parseI64((sys.environment("PORT") ?? "").trim()).valueOr(-1);
