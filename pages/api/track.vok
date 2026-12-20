@@ -14,8 +14,10 @@ export function POST(props: Pages.Props): Http.Response {
     const req = props.request;
     if (req.body.length > 0 && req.body.length <= 4096) {
         let headers: Vec<Http.Header> = [Http.Header("content-type", "application/json")];
-        const ua = (Http.header(req.headers, "user-agent") ?? "").trim().slice(0, 240);
-        if (ua !== "") { headers.push(Http.Header("user-agent", ua)); }
+        for (const name of ["user-agent", "accept", "accept-language", "origin", "referer"]) {
+            const val = (Http.header(req.headers, name) ?? "").trim().slice(0, 240);
+            if (val !== "") { headers.push(Http.Header(name, val)); }
+        }
         const ip = Http.clientOf(req, trustedProxies());
         if (ip !== "") { headers.push(Http.Header("x-forwarded-for", ip)); }
         const cur = TRACK_IN_FLIGHT.load();
