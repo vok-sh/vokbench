@@ -1,0 +1,37 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// First-party Rybbit analytics proxy (POST /api/track -> https://analytics.giz.ai/api/track).
+import * as Http from "vok/http";
+import * as Tls from "vok/tls";
+import * as Task from "vok/task";
+import * as Pages from "@vok/app/pages";
+import {trustedProxies} from "../../web/api_util.vok";
+
+const TRACK_IN_FLIGHT = Task.atomic(0);
+
+export function POST(props: Pages.Props): Http.Response {
+    const req = props.request;
+    if (req.body.length > 0 && req.body.length <= 4096) {
+        let headers: Vec<Http.Header> = [Http.Header("content-type", "application/json")];
+        const ua = (Http.header(req.headers, "user-agent") ?? "").trim().slice(0, 240);
+        if (ua !== "") { headers.push(Http.Header("user-agent", ua)); }
+        const ip = Http.clientOf(req, trustedProxies());
+        if (ip !== "") { headers.push(Http.Header("x-forwarded-for", ip)); }
+        const cur = TRACK_IN_FLIGHT.load();
+        if (cur < 16 && TRACK_IN_FLIGHT.compareExchange(cur, cur + 1)) {
+            const payload = req.body;
+            void Task.spawn((): bool => {
+                try {
+                    void Tls.fetch(
+                        { secure: true, host: "analytics.giz.ai", port: 443 },
+                        { method: "POST", path: "/api/track", headers, body: payload }
+                    );
+                } catch {}
+                void TRACK_IN_FLIGHT.fetchAdd(-1);
+                return true;
+            });
+        }
+    }
+    return Http.Response(204, [Http.Header("cache-control", "no-store")], b"");
+}
