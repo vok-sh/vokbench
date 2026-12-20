@@ -29,6 +29,7 @@ import * as Conditions from "./Conditions.vhtml";
     <template const={maxSolo = maxMetric(rows, "solo")}/>
     <template const={isMatrix = f.view === "matrix"}/>
     <template const={isPareto = f.view === "pareto"}/>
+    <template const={tableRows = f.allVersions || rows.length <= 60 ? rows : rows.slice(0, 60)}/>
     <div class="b-toolbar">
         <div class="b-toolbar-left">
             <div class="b-seg" role="tablist" aria-label="View mode">
@@ -232,6 +233,12 @@ import * as Conditions from "./Conditions.vhtml";
                         </tr>
                     </tbody>
                 </table>
+                <div if={tableRows.length < rows.length} class="b-matrix-bar">
+                    <div class="b-matrix-bar-text">{"Showing top " + string(tableRows.length) + " of " + string(rows.length) + " matching runs."}</div>
+                    <div class="b-matrix-bar-actions">
+                        <a class="ui-button sm" href={patchFilter(x, "all", "1")} data-keep-scroll="">{"Show all " + string(rows.length) + " runs →"}</a>
+                    </div>
+                </div>
             </div>
         </section>
 
@@ -342,7 +349,7 @@ import * as Conditions from "./Conditions.vhtml";
                         </tr>
                     </thead>
                     <tbody>
-                        <tr each={r of rows} data-k={r.run.id} class={r.run.status === "flagged" ? "b-row-flagged" : ""}>
+                        <tr each={r of tableRows} data-k={r.run.id} class={r.run.status === "flagged" ? "b-row-flagged" : ""}>
                             <td class="c-model">
                                 <a class="b-model-name b-cell-link" href={modelHref(r)}><strong>{r.model.name}</strong></a>
                                 <div class="b-subline">
@@ -412,6 +419,12 @@ import * as Conditions from "./Conditions.vhtml";
                         </tr>
                     </tbody>
                 </table>
+                <div if={tableRows.length < rows.length} class="b-matrix-bar">
+                    <div class="b-matrix-bar-text">{"Showing top " + string(tableRows.length) + " of " + string(rows.length) + " matching runs."}</div>
+                    <div class="b-matrix-bar-actions">
+                        <a class="ui-button sm" href={patchFilter(x, "all", "1")} data-keep-scroll="">{"Show all " + string(rows.length) + " runs →"}</a>
+                    </div>
+                </div>
             </div>
         </section>
     </div>
