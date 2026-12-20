@@ -1,0 +1,130 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Single authoritative correctness gate verifier shared by the CLI runner/report and server attestation.
+// Strips reasoning blocks, caps full outputs by UTF-8 byte boundary (no tail-only clipping),
+// and enforces exact integer matching for arithmetic gates.
+import * as JsonMod from "vok/json";
+import {Json} from "vok/json";
+
+export const MAX_GATE_OUTPUT_BYTES: i64 = 16384;
+
+export type GateVerifyOutcome = {
+    passed: bool;
+    detail: string;
+    cleanedOutput: string;
+};
+
+/** Removes `<think>...</think>` reasoning blocks (including unclosed trailing `<think>...`). */
+export function stripReasoning(raw: string): string {
+    let text = raw;
+    while (true) {
+        const lo = text.toLowerCase();
+        const start = lo.indexOf("<think>");
+        if (start < 0) { break; }
+        const end = lo.indexOf("</think>", start + 7);
+        if (end < 0) {
+            text = text.slice(0, start);
+            break;
+        }
+        text = text.slice(0, start) + text.slice(end + 8, text.length);
+    }
+    return text.trim();
+}
+
+/** Caps `raw` to `maxBytes` UTF-8 bytes from the start without cutting inside a multibyte character. */
+export function capGateOutput(raw: string, maxBytes: i64 = MAX_GATE_OUTPUT_BYTES): string {
+    const cleaned = stripReasoning(raw);
+    if (cleaned.byteLength <= maxBytes) { return cleaned; }
+    let end = maxBytes;
+    while (end > 0 && (i64(cleaned.byteAt(end)) & 0xc0) === 0x80) {
+        end -= 1;
+    }
+    return cleaned.byteSlice(0, end);
+}
+
+/** Extracts the outermost `{...}` JSON object substring after stripping reasoning blocks. */
+export function extractJsonObject(raw: string): string {
+    const t = stripReasoning(raw);
+    const start = t.indexOf("{");
+    const end = t.lastIndexOf("}");
+    if (start >= 0 && end > start) {
+        return t.slice(start, end + 1);
+    }
+    return t;
+}
+
+function isAsciiDigit(b: i64): bool {
+    return b >= 48 && b <= 57;
+}
+
+/** Matches `expected` as an exact standalone integer token (rejects `"4820"`, `"1482"`, `"482.5"`, `"1,482"`, `"-482"`). */
+export function matchExactInteger(output: string, expected: string): bool {
+    const want = expected.trim();
+    if (want === "") { return false; }
+    let from: i64 = 0;
+    while (true) {
+        const at = output.byteIndexOf(want, from);
+        if (at < 0) { return false; }
+        const end = at + want.byteLength;
+        const prevB = at > 0 ? i64(output.byteAt(at - 1)) : -1;
+        const nextB = end < output.byteLength ? i64(output.byteAt(end)) : -1;
+        const beforeOk = at === 0 || (!isAsciiDigit(prevB) && prevB !== 44 && prevB !== 46 && prevB !== 45);
+        const afterDecimalOrSep = (nextB === 46 || nextB === 44) && end + 1 < output.byteLength && isAsciiDigit(i64(output.byteAt(end + 1)));
+        const afterOk = end === output.byteLength || (!isAsciiDigit(nextB) && !afterDecimalOrSep);
+        if (beforeOk && afterOk) { return true; }
+        from = at + 1;
+    }
+}
+
+/** Verifies one correctness gate output identically on client and server. */
+export function verifyGateAnswer(kind: string, output: string, expectedText: string, expectedCount: i64): GateVerifyOutcome {
+    const cleaned = capGateOutput(output);
+    if (kind === "arithmetic") {
+        const want = expectedText.trim() !== "" ? expectedText.trim() : "482";
+        const ok = matchExactInteger(cleaned, want);
+        return {
+            passed: ok,
+            detail: ok ? `Found exact value ${want}` : `Missing expected value ${want}`,
+            cleanedOutput: cleaned
+        };
+    }
+    if (kind === "json-schema") {
+        const wantCnt = expectedCount > 0 ? expectedCount : 42;
+        const candidate = extractJsonObject(cleaned);
+        const parsed: Option<Json> = JsonMod.parse(candidate).maybe();
+        if (parsed === undefined || !parsed!.isObject()) {
+            return {
+                passed: false,
+                detail: "Output is not a valid JSON object",
+                cleanedOutput: cleaned
+            };
+        }
+        const j = parsed!;
+        const eng = j.field("engine").text().trim();
+        const st = j.field("status").text().trim().toLowerCase();
+        const cnt = j.field("count").integerOr(-1);
+        const ok = eng !== "" && st === "ok" && cnt === wantCnt;
+        return {
+            passed: ok,
+            detail: ok
+                ? `Valid JSON object with required keys (engine, status=ok, count=${wantCnt})`
+                : `Schema mismatch (engine="${eng}", status="${st}", count=${cnt})`,
+            cleanedOutput: candidate !== "" && candidate.byteLength <= MAX_GATE_OUTPUT_BYTES ? candidate : cleaned
+        };
+    }
+    if (kind === "niah") {
+        const want = expectedText.trim().toUpperCase();
+        const ok = want !== "" && cleaned.toUpperCase().includes(want);
+        return {
+            passed: ok,
+            detail: ok ? `Retrieved exact needle ${want}` : `Missing expected needle ${want}`,
+            cleanedOutput: cleaned
+        };
+    }
+    return {
+        passed: cleaned !== "",
+        detail: cleaned !== "" ? "Non-empty output" : "Empty output",
+        cleanedOutput: cleaned
+    };
+}

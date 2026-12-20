@@ -1,0 +1,225 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Canonical JSON wire types shared between CLI report/submission encoder/decoder and server API endpoints.
+import * as JsonMod from "vok/json";
+
+export type HardwareWire = {
+    os: string;
+    os_version: string;
+    arch: string;
+    cpu_model: string;
+    cpu_cores: i64;
+    host_ram_mib: i64;
+    gpu_vendor: string;
+    gpu_model: string;
+    gpu_arch: string;
+    gpu_count: i64;
+    vram_per_gpu_mib: i64;
+    vram_total_mib: i64;
+    backend: string;
+    driver_version: string;
+    watts: i64;
+    temp_c: i64;
+    topology: string;
+};
+
+export type WorkloadWire = {
+    id: string;
+    label: string;
+    slots: i64;
+    prompt_tokens: i64;
+    cached_tokens: i64;
+    output_tokens: i64;
+    total_output_tokens?: i64;
+    decode_solo_tps: f64;
+    decode_agg_tps: f64;
+    peak_agg_tps?: f64;
+    active_slots_peak?: i64;
+    prefill_tps: f64;
+    ttft_ms: i64;
+    ttft_p50_ms?: i64;
+    ttft_p95_ms?: i64;
+    ttft_max_ms?: i64;
+    decode_ms?: i64;
+    dur_p50_ms?: i64;
+    dur_max_ms?: i64;
+    warm_ttft_ms?: i64;
+    cache_speedup?: f64;
+    wall_ms: i64;
+    chunk_count?: i64;
+    error_count?: i64;
+    watts: i64;
+    tok_per_w: f64;
+    vram_used_mib: i64;
+};
+
+export type GateWire = {
+    id: string;
+    name: string;
+    passed: bool;
+    detail: string;
+    response_preview: string;
+    raw_output?: string;
+};
+
+export type ReportWire = {
+    schema_version?: i64;
+    suite_version?: string;
+    measured_at_ms?: i64;
+    measured_day?: string;
+    target_url?: string;
+    model: string;
+    engine: string;
+    engine_version?: string;
+    quant?: string;
+    kv_format?: string;
+    draft_method?: string;
+    context_len?: i64;
+    command?: string;
+    submitter?: string;
+    notes?: string;
+    challenge_token?: string;
+    exact_pass?: i64;
+    hardware: HardwareWire;
+    gates?: Vec<GateWire>;
+    runs: Vec<WorkloadWire>;
+};
+
+export type GateAnswersWire = {
+    arithmetic?: string;
+    json?: string;
+    niah?: string;
+};
+
+export type AttestationWire = {
+    tool: string;
+    version?: string;
+    challenge_token: string;
+    gate_answers?: GateAnswersWire;
+};
+
+export type MonitorResultWire = {
+    c?: i64;
+    agg_tps?: f64;
+    ttft_ms?: i64;
+};
+
+export type SubmitRunWire = {
+    workload?: string;
+    slots?: i64;
+    peak_c?: i64;
+    prompt_tokens?: i64;
+    cached_tokens?: i64;
+    output_tokens?: i64;
+    context_len?: i64;
+    decode_solo_tps?: f64;
+    c1_tps?: f64;
+    decode_agg_tps?: f64;
+    peak_tps?: f64;
+    prefill_tps?: f64;
+    ttft_ms?: i64;
+    decode_ms?: i64;
+    wall_ms?: i64;
+    chunk_count?: i64;
+    watts?: i64;
+    tok_per_w?: f64;
+    vram_used_mib?: i64;
+    vram_used_gib?: f64;
+    ram_used_mib?: i64;
+    ram_used_gib?: f64;
+    exact_pass?: i64;
+    verified?: bool;
+    notes?: string;
+    note?: string;
+    command?: string;
+    suite_version?: string;
+    track?: string;
+    conditions?: string;
+    source_kind?: string;
+    source_label?: string;
+    source_url?: string;
+    measured_day?: string;
+    results?: Vec<MonitorResultWire>;
+};
+
+export type SubmitBatchWire = {
+    attestation?: AttestationWire;
+    model?: string;
+    hf_repo?: string;
+    engine?: string;
+    engine_version?: string;
+    quant?: string;
+    kv_format?: string;
+    draft_method?: string;
+    os?: string;
+    os_version?: string;
+    backend?: string;
+    gpu_vendor?: string;
+    gpu_model?: string;
+    gpu?: string;
+    gpu_arch?: string;
+    gpu_count?: i64;
+    vram_per_gpu_mib?: i64;
+    vram_gb?: f64;
+    cpu_model?: string;
+    host_ram_mib?: i64;
+    host_ram_gb?: f64;
+    topology?: string;
+    workload?: string;
+    slots?: i64;
+    peak_c?: i64;
+    prompt_tokens?: i64;
+    cached_tokens?: i64;
+    output_tokens?: i64;
+    context_len?: i64;
+    decode_solo_tps?: f64;
+    c1_tps?: f64;
+    decode_agg_tps?: f64;
+    peak_tps?: f64;
+    prefill_tps?: f64;
+    ttft_ms?: i64;
+    decode_ms?: i64;
+    wall_ms?: i64;
+    chunk_count?: i64;
+    watts?: i64;
+    tok_per_w?: f64;
+    vram_used_mib?: i64;
+    vram_used_gib?: f64;
+    ram_used_mib?: i64;
+    ram_used_gib?: f64;
+    exact_pass?: i64;
+    verified?: bool;
+    suite_version?: string;
+    track?: string;
+    conditions?: string;
+    command?: string;
+    notes?: string;
+    note?: string;
+    submitter?: string;
+    handle?: string;
+    submitter_id?: string;
+    submitter_avatar?: string;
+    source_kind?: string;
+    source_label?: string;
+    source_url?: string;
+    measured_day?: string;
+    results?: Vec<MonitorResultWire>;
+    runs?: Vec<SubmitRunWire>;
+};
+
+export function decodeReportWire(raw: string): ReportWire throws string {
+    try {
+        return JsonMod.decode<ReportWire>(raw);
+    } catch (e) {
+        throw `Invalid report JSON: ${e.message}`;
+    }
+}
+
+export function decodeSubmitBatchWire(raw: string): SubmitBatchWire throws string {
+    try {
+        return JsonMod.decode<SubmitBatchWire>(raw);
+    } catch (e) {
+        throw `Invalid submission JSON: ${e.message}`;
+    }
+}

@@ -1,0 +1,164 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Shared constants, date/text helpers, canonical OS/vendor/backend mappings, and metric formatters
+// shared across CLI, workloads, and web modules (no web/ dependency).
+import * as Text from "vok/text";
+import * as Time from "vok/time";
+
+export const VERSION = "0.2.0";
+export const USER_AGENT = `vokbench/${VERSION}`;
+export const MAX_SLOTS: i64 = 1024;
+
+export const APPLE_SILICON_TAGS: Vec<string> = ["apple", "m1", "m2", "m3", "m4", "m5"];
+
+export function trimTrailingSlash(url: string): string {
+    let out = url.trim();
+    while (out.endsWith("/") && out.byteLength > 1) {
+        out = out.byteSlice(0, out.byteLength - 1);
+    }
+    return out;
+}
+
+export function isoDay(ms: i64): string {
+    const d = Time.utc(ms);
+    const mm = d.month < 10 ? `0${d.month}` : `${d.month}`;
+    const dd = d.day < 10 ? `0${d.day}` : `${d.day}`;
+    return `${d.year}-${mm}-${dd}`;
+}
+
+export function cleanText(raw: string, maxLen: i64): string {
+    let out = "";
+    for (const ch of raw.trim()) {
+        if (out.length >= maxLen) { break; }
+        if (ch === "<" || ch === ">" || ch === "\n" || ch === "\r" || ch === "\t") { out += " "; }
+        else { out += ch; }
+    }
+    return out.trim();
+}
+
+export function cleanCommand(raw: string, maxLen: i64): string {
+    let out = "";
+    for (const ch of raw.trim()) {
+        if (out.length >= maxLen) { break; }
+        if (ch === "\r" || ch === "\t" || ch === "\n") { out += " "; }
+        else { out += ch; }
+    }
+    return out.trim();
+}
+
+export function slugify(raw: string): string {
+    let out = "";
+    let prevDash = true;
+    for (const ch of raw.trim().toLowerCase()) {
+        const bs = utf8(ch);
+        const b = bs.length > 0 ? bs[0] : 0u;
+        const isAlnum = bs.length === 1 && ((b >= 97u && b <= 122u) || (b >= 48u && b <= 57u) || b === 46u);
+        if (isAlnum) {
+            out += ch;
+            prevDash = false;
+        } else if (!prevDash && out.byteLength > 0) {
+            out += "-";
+            prevDash = true;
+        }
+        if (out.byteLength >= 72) { break; }
+    }
+    while (out.endsWith("-") || out.endsWith(".")) { out = out.byteSlice(0, out.byteLength - 1); }
+    return out;
+}
+
+export function isAppleSilicon(model: string): bool {
+    const lo = model.trim().toLowerCase();
+    for (const tag of APPLE_SILICON_TAGS) {
+        if (lo.includes(tag)) { return true; }
+    }
+    return false;
+}
+
+export function canonicalOs(raw: string): string {
+    const lo = raw.trim().toLowerCase();
+    if (lo.includes("linux") || lo.includes("ubuntu") || lo.includes("debian") || lo.includes("arch") || lo.includes("fedora") || lo.includes("rhel")) { return "Linux"; }
+    // Check macOS/Darwin before Windows because "darwin" contains "win".
+    if (lo.includes("mac") || lo.includes("darwin") || lo.includes("osx")) { return "macOS"; }
+    if (lo.includes("win")) { return "Windows"; }
+    return raw.trim() === "" ? "Linux" : cleanText(raw, 24);
+}
+
+export function backendDisplayName(kind: string): string {
+    const lo = kind.trim().toLowerCase();
+    if (lo === "cuda") { return "CUDA"; }
+    if (lo === "hip" || lo === "rocm") { return "ROCm/HIP"; }
+    if (lo === "metal" || lo === "mlx") { return "Metal"; }
+    if (lo === "vulkan") { return "Vulkan"; }
+    if (lo === "cpu") { return "CPU"; }
+    return kind;
+}
+
+export function vendorForBackend(kind: string): string {
+    const lo = kind.trim().toLowerCase();
+    if (lo === "cuda") { return "NVIDIA"; }
+    if (lo === "hip" || lo === "rocm" || lo === "rocm/hip") { return "AMD"; }
+    if (lo === "metal") { return "Apple"; }
+    return "";
+}
+
+export function canonicalBackend(raw: string, gpuModel: string): string {
+    const lo = raw.trim().toLowerCase();
+    if (lo.includes("cuda") || lo.includes("cublas") || lo.includes("tensorrt")) { return "CUDA"; }
+    if (lo.includes("hip") || lo.includes("rocm")) { return "ROCm/HIP"; }
+    if (lo.includes("metal") || lo.includes("mlx")) { return "Metal"; }
+    if (lo.includes("vulkan") || lo.includes("vk")) { return "Vulkan"; }
+    if (lo === "cpu") { return "CPU"; }
+    const g = gpuModel.toLowerCase();
+    if (g.includes("nvidia") || g.includes("rtx") || g.includes("gtx") || g.includes("h100") || g.includes("h200") || g.includes("a100") || g.includes("b200")) { return "CUDA"; }
+    if (g.includes("amd") || g.includes("radeon") || g.includes("mi300") || g.includes("mi355") || g.includes("strix")) { return "ROCm/HIP"; }
+    if (isAppleSilicon(g)) { return "Metal"; }
+    return raw.trim() === "" ? "CPU" : cleanText(raw, 16);
+}
+
+export function canonicalVendor(rawVendor: string, gpuModel: string, backend: string): string {
+    const v = rawVendor.trim().toLowerCase();
+    if (v.includes("nvidia")) { return "NVIDIA"; }
+    if (v.includes("amd") || v.includes("ati")) { return "AMD"; }
+    if (v.includes("apple")) { return "Apple"; }
+    if (v.includes("intel")) { return "Intel"; }
+    if (v === "cpu") { return "CPU"; }
+    const g = gpuModel.toLowerCase();
+    if (g.includes("nvidia") || g.includes("rtx") || g.includes("gtx") || g.includes("h100") || g.includes("h200") || g.includes("a100") || g.includes("b200") || g.includes("l40") || g.includes("v100") || g.includes("tesla")) { return "NVIDIA"; }
+    if (g.includes("amd") || g.includes("radeon") || g.includes("mi250") || g.includes("mi300") || g.includes("mi355") || g.includes("strix")) { return "AMD"; }
+    if (isAppleSilicon(g)) { return "Apple"; }
+    if (g.includes("intel") || g.includes("arc")) { return "Intel"; }
+    const fromBe = vendorForBackend(backend);
+    return fromBe !== "" ? fromBe : "CPU";
+}
+
+export function round1(v: f64): f64 {
+    return f64(i64(Math.round(v * 10.0))) / 10.0;
+}
+
+export function fmtTpsShort(x10: i64): string {
+    if (x10 <= 0) { return "—"; }
+    if (x10 >= 1000) { return Text.grouped((x10 + 5) / 10); }
+    return `${x10 / 10}.${x10 % 10}`;
+}
+
+export function fmtTpsShortF64(v: f64): string {
+    if (!(v > 0.0)) { return "—"; }
+    return fmtTpsShort(i64(Math.round(v * 10.0)));
+}
+
+export function fmtTpsX10(x10: i64): string {
+    if (x10 <= 0) { return "—"; }
+    return `${fmtTpsShort(x10)} tok/s`;
+}
+
+export function mibToGbRounded(mib: i64): i64 {
+    if (mib <= 0) { return 0; }
+    return Math.maxI64(1, (mib + 512) / 1024);
+}
+
+export function fmtVram(perMib: i64, count: i64): string {
+    if (perMib <= 0) { return "CPU"; }
+    const gb = mibToGbRounded(perMib);
+    return count > 1 ? `${count}× ${gb} GB` : `${gb} GB`;
+}

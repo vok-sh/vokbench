@@ -3,11 +3,26 @@
 
 // Single source of truth for every inference engine supported by VokBench.
 // All engine metadata (canonical slug, aliases, model hints, lineage, defaults) lives in
-// `data/engines.json` and is embedded at compile time. Adding a new engine requires editing
-// ONLY `data/engines.json` — seed rows, canonical slug normalization, CLI auto-detection,
-// UI summaries, and test assertions all derive automatically from `engineSpecs()`.
+// `data/engines.json` and is embedded at compile time and decoded once via Json.decode.
 import * as JsonMod from "vok/json";
 import {text as ENGINES_JSON} from "../data/engines.json";
+
+export type EngineCatalogEntryWire = {
+    slug: string;
+    name: string;
+    aliases?: Vec<string>;
+    model_hints?: Vec<string>;
+    license: string;
+    website: string;
+    runtime_stack: string;
+    backends: string;
+    os_list: string;
+    pros: string;
+    cons: string;
+    install_cmd: string;
+    engine_kind?: string;
+    base_engine?: string;
+};
 
 export type EngineSpec = {
     slug: string;
@@ -32,44 +47,43 @@ export type EngineSpec = {
 
 let cachedSpecs: Vec<EngineSpec> = [];
 
-/** Raw embedded JSON array from `data/engines.json` (shared with catalog bootstrap). */
-export function enginesCatalogJson(): string {
-    return ENGINES_JSON;
-}
-
-/** Returns every registered engine specification parsed once from `data/engines.json`. */
+/** Returns every registered engine specification parsed once from `data/engines.json` via Json.decode. */
 export function engineSpecs(): Vec<EngineSpec> {
     if (cachedSpecs.length > 0) { return cachedSpecs; }
-    const doc = JsonMod.parse(ENGINES_JSON).maybe();
-    if (doc === undefined || !doc!.isArray()) { return []; }
+    let rawList: Vec<EngineCatalogEntryWire> = [];
+    try {
+        rawList = JsonMod.decode<Vec<EngineCatalogEntryWire>>(ENGINES_JSON);
+    } catch {
+        return [];
+    }
     let out: Vec<EngineSpec> = [];
-    for (const item of doc!.list()) {
-        if (!item.isObject()) { continue; }
+    for (const item of rawList) {
         let aliases: Vec<string> = [];
-        for (const a of item.field("aliases").list()) {
-            const s = a.text().trim();
+        for (const a of item.aliases ?? []) {
+            const s = a.trim();
             if (s !== "") { aliases.push(s); }
         }
         let modelHints: Vec<string> = [];
-        for (const h of item.field("model_hints").list()) {
-            const s = h.text().trim();
+        for (const h of item.model_hints ?? []) {
+            const s = h.trim();
             if (s !== "") { modelHints.push(s); }
         }
+        const kind = (item.engine_kind ?? "").trim();
         out.push({
-            slug: item.field("slug").text().trim(),
-            name: item.field("name").text().trim(),
+            slug: item.slug.trim(),
+            name: item.name.trim(),
             aliases,
             modelHints,
-            license: item.field("license").text().trim(),
-            website: item.field("website").text().trim(),
-            runtimeStack: item.field("runtime_stack").text().trim(),
-            backends: item.field("backends").text().trim(),
-            osList: item.field("os_list").text().trim(),
-            pros: item.field("pros").text().trim(),
-            cons: item.field("cons").text().trim(),
-            installCmd: item.field("install_cmd").text().trim(),
-            engineKind: item.field("engine_kind").text().trim() !== "" ? item.field("engine_kind").text().trim() : "core",
-            baseEngine: item.field("base_engine").text().trim()
+            license: item.license.trim(),
+            website: item.website.trim(),
+            runtimeStack: item.runtime_stack.trim(),
+            backends: item.backends.trim(),
+            osList: item.os_list.trim(),
+            pros: item.pros.trim(),
+            cons: item.cons.trim(),
+            installCmd: item.install_cmd.trim(),
+            engineKind: kind !== "" ? kind : "core",
+            baseEngine: (item.base_engine ?? "").trim()
         });
     }
     cachedSpecs = out;

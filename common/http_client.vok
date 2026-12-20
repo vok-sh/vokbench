@@ -8,7 +8,7 @@ import {Header} from "vok/http";
 import * as Tls from "vok/tls";
 import * as JsonMod from "vok/json";
 import {Json} from "vok/json";
-import {USER_AGENT} from "../web/schema.vok";
+import {USER_AGENT} from "./format.vok";
 
 export type HttpReply = {
     status: i64;
