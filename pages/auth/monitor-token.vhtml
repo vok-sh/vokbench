@@ -3,29 +3,26 @@
 <script>
 import * as Http from "vok/http";
 import {Auth} from "@vok/app";
-import {BenchProfile} from "../../web/schema.vok";
 import * as Input from "../../web/input.vok";
-import {resolveContextUser} from "../../web/auth.vok";
+import {resolveContextUser, ensureSignedIn} from "../../web/auth.vok";
 import {runtimeFor} from "../../web/api_util.vok";
-import {requireAuthRedirect} from "../../web/page_util.vok";
 
 let issuedToken = "";
 let authError = "";
 
-const profTbl = table<BenchProfile>();
-const rt = runtimeFor(profTbl.context);
-const user = resolveContextUser(profTbl.context, rt.auth);
-const pid = profTbl.context.me.startsWith("person:") ? profTbl.context.me.byteSlice(7, profTbl.context.me.byteLength) : "";
+const rt = runtimeFor(context);
+const user = resolveContextUser(context, rt.auth);
+const pid = me.startsWith("person:") ? me.byteSlice(7, me.byteLength) : "";
 const rawOrigin = Http.queryOf(request).get("origin").trim();
 const targetOrigin = Input.validateMonitorOrigin(rawOrigin, rt.auth.origin);
 const rejectedOrigin = rawOrigin !== "" && targetOrigin === "";
 const nextPath = targetOrigin !== "" ? `/auth/monitor-token?origin=${Http.encode(targetOrigin)}` : "/auth/monitor-token";
-const authorized = requireAuthRedirect(profTbl.context, user, pid, nextPath);
+const authorized = ensureSignedIn(context, user, pid, nextPath);
 
 function authorizeMonitor(): void {
     if (user === undefined || pid === "") { return; }
     try {
-        const adb = profTbl.context.scoped!.trusted().inSchema("auth");
+        const adb = context.scoped!.trusted().inSchema("auth");
         issuedToken = Auth.newApiToken(adb, pid, "Vok /monitor", 0, sys.time());
         authError = "";
     } catch (r) {

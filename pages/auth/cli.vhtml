@@ -2,30 +2,26 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script>
 import * as Http from "vok/http";
-import * as Pages from "@vok/app/pages";
 import {Auth} from "@vok/app";
-import {BenchProfile} from "../../web/schema.vok";
-import {resolveContextUser} from "../../web/auth.vok";
+import {resolveContextUser, ensureSignedIn} from "../../web/auth.vok";
 import {runtimeFor} from "../../web/api_util.vok";
-import {requireAuthRedirect} from "../../web/page_util.vok";
 
 let code = "" @url;
 let done = false;
 let errMsg = "";
 
-const profTbl = table<BenchProfile>();
-const rt = runtimeFor(profTbl.context);
-const user = resolveContextUser(profTbl.context, rt.auth);
-const pid = profTbl.context.me.startsWith("person:") ? profTbl.context.me.byteSlice(7, profTbl.context.me.byteLength) : "";
+const rt = runtimeFor(context);
+const user = resolveContextUser(context, rt.auth);
+const pid = me.startsWith("person:") ? me.byteSlice(7, me.byteLength) : "";
 const nextPath = code !== "" ? `/auth/cli?code=${Http.encode(code)}` : "/auth/cli";
-const authorized = requireAuthRedirect(profTbl.context, user, pid, nextPath);
+const authorized = ensureSignedIn(context, user, pid, nextPath);
 
 function approveCode(): void {
     if (user === undefined || pid === "") { return; }
     const clean = code.trim().toUpperCase();
     if (clean === "") { errMsg = "Missing verification code."; return; }
     try {
-        const adb = profTbl.context.scoped!.trusted().inSchema("auth");
+        const adb = context.scoped!.trusted().inSchema("auth");
         Auth.allowDevice(adb, clean, pid, sys.time());
         done = true;
         errMsg = "";

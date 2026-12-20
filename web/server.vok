@@ -7,10 +7,7 @@ import * as Http from "vok/http";
 import {Request, Response} from "vok/http";
 import * as Sql from "vok/sql";
 import * as Data from "@vok/model/data";
-import * as Memory from "vok/memory";
 import * as Pages from "@vok/app/pages";
-import * as Table from "@vok/app/table";
-import * as Server from "@vok/app/server";
 import {tables} from "../.tables";
 import {site} from "../pages/.routes";
 import {AuthConfig, peopleConfig} from "./auth.vok";
@@ -100,7 +97,6 @@ export function buildApplication(
         .throttle("/api/v1/auth/github-token", 30, 3600000, proxies)
         .throttle("/api/v1/challenge", 60, 3600000, proxies)
         .throttle("/api/v1/ingest/monitor", 60, 3600000, proxies)
-        .allowCrossOrigin((req) => Http.pathOf(req).startsWith("/api/v1/"))
         .enhanceText("bench-analytics", ANALYTICS_JS, "")
         .enhanceText("bench-monitor-handoff", MONITOR_HANDOFF_JS, "");
     return { app, rt };
@@ -113,7 +109,6 @@ export function createHostedApp(
     const store = Sql.open(dbPath);
     const built = buildApplication(store, folder, importPath, authCfg);
     const hosted = built.app.hosted();
-    Memory.store(built.rt.shell, hosted.shell);
     return {
         app: built.app,
         hosted,

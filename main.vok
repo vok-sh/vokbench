@@ -12,7 +12,6 @@
 //   vokbench probe  [--json]
 //   vokbench serve  [--port 8810] [--listen 127.0.0.1] [--db bench.db] [--import PATH] [--origin URL]
 import * as Sql from "vok/sql";
-import * as Memory from "vok/memory";
 import {Listener} from "vok/system";
 import * as Task from "vok/task";
 import * as Http from "vok/http";
@@ -202,7 +201,6 @@ function cmdServe(args: Vec<string>): void {
         return;
     }
     const hosted = built.app.hosted();
-    Memory.store(built.rt.shell, hosted.shell);
     console.log(`VokBench ${VERSION} listening on http://${listen}:${port} (db=${dbPath}, origin=${authCfg.origin})`);
     try {
         void(Http.serve(listener, Http.whole(hosted.answer)));

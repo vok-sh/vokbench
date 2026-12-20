@@ -6,7 +6,7 @@ import * as Pages from "@vok/app/pages";
 import * as Store from "../../../../../web/store.vok";
 import {
     MAX_BODY_BYTES, runtimeFor, throttle, clientHash,
-    noStoreJson, errJson, invalidateCatalog, isCrossSite
+    noStoreJson, errJson, invalidateCatalog
 } from "../../../../../web/api_util.vok";
 
 type FlagBody = { reason: string; detail: string; };
@@ -14,9 +14,6 @@ type FlagBody = { reason: string; detail: string; };
 export function POST(props: Pages.Props): Http.Response {
     try {
         const rt = runtimeFor(props.context);
-        if (isCrossSite(props.request, rt.auth.origin)) {
-            return errJson(Http.STATUS_FORBIDDEN, "Cross-site request blocked.");
-        }
         if (!throttle(rt, props.request, "flg", 30, 600)) {
             return errJson(Http.STATUS_TOO_MANY_REQUESTS, "Too many reports. Try again later.");
         }

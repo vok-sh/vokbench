@@ -3,19 +3,16 @@
 <script>
 import * as Http from "vok/http";
 import * as Pages from "@vok/app/pages";
-import {BenchRun} from "../../../web/schema.vok";
 import * as Input from "../../../web/input.vok";
-import {loadEntityOrNotFound} from "../../../web/page_util.vok";
+import * as Analytics from "../../../web/analytics.vok";
 import * as EntityView from "../../../components/EntityView.vhtml";
 
 export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
 
-const runsTbl = table<BenchRun>();
 const key = params.get("key");
-const data = loadEntityOrNotFound(
-    runsTbl.context, request, "engine", "engines", key,
-    Input.filterFromQuery(Http.queryOf(request), runsTbl.context.scoped!),
-    "Engine not found", `No engine named "${key}" has benchmark runs on VokBench.`
+const data = Analytics.loadEntityData(
+    context, "engine", key,
+    Input.filterFromQuery(Http.queryOf(request), context.scoped!)
 );
 </script>
 <title>{data !== undefined ? data!.entity.title + " · VokBench" : "Engine not found · VokBench"}</title>

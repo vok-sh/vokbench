@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Giz Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// Per-instance runtime registry (keyed by bench_meta rt_id), rate-limiting helpers,
-// cache invalidation, and CSRF origin checks for Pages endpoints.
+// Per-instance runtime registry, rate-limiting helpers, and cache invalidation for VokBench.
 import * as Http from "vok/http";
 import {Request, Response, Header, Budget, Limiter} from "vok/http";
 import * as Security from "vok/security";
@@ -10,7 +9,6 @@ import * as Data from "@vok/model/data";
 import * as Memory from "vok/memory";
 import * as Model from "@vok/model/model";
 import * as Task from "vok/task";
-import {crossSite, Shell} from "@vok/app/server";
 import * as Pages from "@vok/app/pages";
 import * as Table from "@vok/app/table";
 import {BenchMeta} from "./schema.vok";
@@ -22,12 +20,12 @@ export type BenchRuntime = {
     id: string;
     auth: AuthConfig;
     limiter: Limiter;
-    trustedDb: Data.Db;
-    shell: Ref<Option<Shell>>;
+    proxies: Vec<string>;
 };
 
 const RUNTIMES = Memory.create<Map<string, BenchRuntime>>(new Map<string, BenchRuntime>());
 const RT_LOCK = Task.atomic(0);
+const RT_COUNT = Task.atomic(0);
 const DEFAULT_RT = Memory.create<Option<BenchRuntime>>(undefined);
 
 function acquireLock(): void {
@@ -51,11 +49,11 @@ export function registerRuntime(db: Data.Db, auth: AuthConfig): BenchRuntime thr
     } catch (e) {
         throw `Could not register runtime in bench_meta: ${e.message}`;
     }
+    const proxies = trustedProxies();
     const rt: BenchRuntime = {
         id, auth,
-        limiter: Http.limiter(300, 3600000, []),
-        trustedDb: trusted,
-        shell: Memory.create<Option<Shell>>(undefined)
+        limiter: Http.limiter(300, 3600000, proxies),
+        proxies
     };
     acquireLock();
     try {
@@ -63,6 +61,7 @@ export function registerRuntime(db: Data.Db, auth: AuthConfig): BenchRuntime thr
         map.set(id, rt);
         Memory.store(RUNTIMES, map);
         Memory.store(DEFAULT_RT, rt);
+        RT_COUNT.fetchAdd(1);
     } finally {
         releaseLock();
     }
@@ -71,6 +70,10 @@ export function registerRuntime(db: Data.Db, auth: AuthConfig): BenchRuntime thr
 
 /** Resolves the `BenchRuntime` belonging to `context.scoped`'s database (safe for parallel/test isolation). */
 export function runtimeFor(context: Table.Context): BenchRuntime throws Model.Rejection {
+    if (RT_COUNT.load() <= 1) {
+        const fast = Memory.load(DEFAULT_RT);
+        if (fast !== undefined) { return fast!; }
+    }
     const scoped = context.scoped;
     if (scoped !== undefined) {
         try {
@@ -102,8 +105,9 @@ export function trustedProxies(): Vec<string> {
     return out;
 }
 
-export function clientHash(request: Request): string {
-    return Security.digest(utf8(Http.clientOf(request, trustedProxies()))).byteSlice(0, 24);
+export function clientHash(request: Request, proxies: Option<Vec<string>> = undefined): string {
+    const ps = proxies ?? Memory.load(DEFAULT_RT)?.proxies ?? trustedProxies();
+    return Security.digest(utf8(Http.clientOf(request, ps))).byteSlice(0, 24);
 }
 
 /** Enforces per-client budget before touching the endpoint's global cap so one abusive client cannot starve others. */
@@ -111,7 +115,7 @@ export function throttle(
     rt: BenchRuntime, request: Request, scope: string, perClient: i64, globalCap: i64, clientKey: string = ""
 ): bool {
     const now = sys.time();
-    const who = clientKey !== "" ? clientKey : clientHash(request);
+    const who = clientKey !== "" ? clientKey : clientHash(request, rt.proxies);
     if (!rt.limiter.spendAll([Budget(`bench:${scope}:${who}`, 0, perClient, 3600000)], now)) {
         return false;
     }
@@ -132,10 +136,4 @@ export function cacheableJson<T>(value: T): Response {
 
 export function invalidateCatalog(context: Table.Context): void {
     Pages.invalidate(context, "catalog");
-}
-
-export function isCrossSite(request: Request, origin: string): bool {
-    const rawOrigin = (Http.header(request.headers, "origin") ?? "").trim();
-    if (rawOrigin !== "" && rawOrigin !== origin) { return true; }
-    return crossSite(request) !== undefined;
 }

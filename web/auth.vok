@@ -305,3 +305,10 @@ export function refreshRepoStars(apiBase: string, repo: string = "vok-sh/vokbenc
     } catch { /* non-fatal: keep last known star count */ }
     return cachedRepoStars.load();
 }
+
+/** Redirects unauthenticated visitors to `/auth/login?next=...` via `Pages.redirect` and returns whether signed in. */
+export function ensureSignedIn(context: Table.Context, user: Option<User>, pid: string, nextPath: string): bool {
+    if (user !== undefined && pid !== "") { return true; }
+    Pages.redirect(context, `/auth/login?next=${Http.encode(nextPath)}`);
+    return false;
+}

@@ -15,6 +15,7 @@ import {
     loadCatalog, catalogMeta, entityPage
 } from "./catalog_query.vok";
 import * as Model from "@vok/model/model";
+import * as Pages from "@vok/app/pages";
 import * as Table from "@vok/app/table";
 import {fmtTpsX10, fmtVram} from "../common/format.vok";
 
@@ -847,7 +848,7 @@ export function loadEntityData(
     const cat = loadCatalog(context);
     const meta = catalogMeta(context, cat);
     const entity = entityPage(cat, kind, key);
-    if (entity === undefined) { return undefined; }
+    if (entity === undefined) { Pages.notFound(context); return undefined; }
     let f = { ...initialFilter };
     if (kind === "model") { f.model = entity!.key; }
     else if (kind === "engine") { f.engine = entity!.key; }

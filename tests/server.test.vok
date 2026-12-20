@@ -928,6 +928,21 @@ test("Atomic partial batch rollback, throttle isolation, Darwin OS canonicalizat
         expect(subAnon.status).toBe(200);
         expect(string(subAnon.body).includes("Generate Personal CLI Token")).toBe(false);
         expect(string(subAnon.body).includes("Active Personal Tokens")).toBe(false);
+
+        // 5. Missing entity returns HTTP 404 wrapped in site chrome with no-store; cross-origin cookie POST under wildcard CORS is 403.
+        const missingModel = ctx.answer(Request("GET", "/models/definitely-missing-model", [], b""));
+        expect(missingModel.status).toBe(404);
+        expect(Http.header(missingModel.headers, "cache-control")).toBe(Option.some("no-store"));
+        expect(string(missingModel.body)).toContain("Leaderboard");
+        expect(string(missingModel.body)).toContain("Model not found");
+
+        const crossCookieFlag = ctx.answer(Request("POST", "/api/v1/runs/missing-id/flag", [
+            Header("cookie", cookieHdr),
+            Header("origin", "https://evil.example"),
+            Header("host", "127.0.0.1:18810"),
+            Header("content-type", "application/json")
+        ], utf8(`{"reason":"spam","detail":"x"}`)));
+        expect(crossCookieFlag.status).toBe(403);
     } finally {
         cleanupDb(dbPath);
     }

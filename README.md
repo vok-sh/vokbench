@@ -159,8 +159,7 @@ vokbench/
 │   ├── store.vok          # Bootstrap, JSON/JSONL import, slot-key upsert, outlier flagging, moderation
 │   ├── ingest.vok         # Shared transactional attested submission & telemetry validation helper
 │   ├── input.vok          # Query filter parsing & typed input validators
-│   ├── api_util.vok       # Runtime registry, per-client throttling, CSRF origin check & cache invalidation
-│   ├── page_util.vok      # Shared SSR page error & entity lookup helpers
+│   ├── api_util.vok       # Runtime registry, per-client throttling & cache invalidation
 │   ├── format.vok         # Web formatting helpers & URL builders
 │   ├── theme.vok          # Design tokens & leaderboard CSS theme layer
 │   └── server.vok         # VokApp Pages.appOn composition root, CORS/throttling, OAuth & hosted entrypoint

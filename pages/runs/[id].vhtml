@@ -4,8 +4,9 @@
 import * as Http from "vok/http";
 import * as Text from "vok/text";
 import * as Pages from "@vok/app/pages";
+import * as Table from "@vok/app/table";
 import {
-    BenchRun, BenchFlag,
+    BenchFlag,
     workloadLabel, trackLabel,
     parseConditions, conditionLabel, conditionSummary, conditionRestrictsStandard,
     engineLineageShort, flagReasons, statusLabel, exactLabel, methodLabel
@@ -15,7 +16,6 @@ import * as Analytics from "../../web/analytics.vok";
 import * as Store from "../../web/store.vok";
 import {resolveContextUser} from "../../web/auth.vok";
 import {runtimeFor, throttle, clientHash, invalidateCatalog} from "../../web/api_util.vok";
-import {loadRunOrNotFound} from "../../web/page_util.vok";
 import {
     runHref, modelHref, engineHref, gpuHref, revsHref,
     provenanceBadgeClass, provenanceBadgeLabel, trackBadgeClass,
@@ -32,9 +32,8 @@ let modNote = "";
 let banner = "";
 let bannerKind = "note";
 
-const runsTbl = table<BenchRun>();
-const rt = runtimeFor(runsTbl.context);
-const user = resolveContextUser(runsTbl.context, rt.auth);
+const rt = runtimeFor(context);
+const user = resolveContextUser(context, rt.auth);
 const isAdmin = user !== undefined && user!.admin;
 const runId = params.get("id");
 
@@ -45,8 +44,8 @@ function reportFlag(): void {
         return;
     }
     try {
-        void(Store.flagRun(runsTbl.context.scoped!.trusted(), runId, flagReason, flagDetail, clientHash(request), sys.time()));
-        invalidateCatalog(runsTbl.context);
+        void(Store.flagRun(context.scoped!.trusted(), runId, flagReason, flagDetail, clientHash(request), sys.time()));
+        invalidateCatalog(context);
         flagDetail = "";
         banner = "Thank you — your report has been logged for moderation review.";
         bannerKind = "note";
@@ -64,8 +63,8 @@ function moderateRun(action: string): void {
     }
     const moderator = user !== undefined ? `@${user!.login}` : "admin";
     try {
-        void(Store.moderateRun(runsTbl.context.scoped!.trusted(), runId, action, modNote, moderator, sys.time()));
-        invalidateCatalog(runsTbl.context);
+        void(Store.moderateRun(context.scoped!.trusted(), runId, action, modNote, moderator, sys.time()));
+        invalidateCatalog(context);
         banner = action === "verify" ? "Run marked verified."
             : (action === "unverify" ? "Run marked unverified."
             : (action === "flag" ? "Run flagged for review."
@@ -77,15 +76,23 @@ function moderateRun(action: string): void {
     }
 }
 
-const cat = Catalog.loadCatalog(runsTbl.context, isAdmin);
-const v = loadRunOrNotFound(runsTbl.context, request, cat, runId, isAdmin);
+function loadRun(c: Table.Context, catalog: Catalog.Catalog, id: string, admin: bool): Option<Catalog.RunView> {
+    const foundRun = catalog.runsById.get(id);
+    if (foundRun !== undefined && (foundRun!.status !== "removed" || admin)) {
+        return Catalog.hydrate(catalog, foundRun!);
+    }
+    Pages.notFound(c);
+    return undefined;
+}
+const cat = Catalog.loadCatalog(context, isAdmin);
+const v = loadRun(context, cat, runId, isAdmin);
 const r = v !== undefined ? v!.run : undefined;
 const login = r !== undefined ? Catalog.userHandle(r!) : "";
 const condList = r !== undefined ? parseConditions(r!.conditions) : [];
 const parentEngineName = v !== undefined ? Catalog.engineBaseName(cat, v!.engine) : "";
 const lineage = v !== undefined ? engineLineageShort(v!.engine.engineKind, parentEngineName) : "";
 const peers = v !== undefined ? Analytics.peerRuns(cat, v!) : [];
-const flags: Vec<BenchFlag> = (v !== undefined && isAdmin) ? Catalog.flagsOf(runsTbl.context.scoped!, v!.run.id) : [];
+const flags: Vec<BenchFlag> = (v !== undefined && isAdmin) ? Catalog.flagsOf(context.scoped!, v!.run.id) : [];
 </script>
 
 <title>{v !== undefined ? `${v!.model.name} · ${v!.engine.name} · VokBench` : "Benchmark run not found · VokBench"}</title>
