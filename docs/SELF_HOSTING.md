@@ -16,10 +16,14 @@ vok build --release main.vok -o vokbench
 | `VOKBENCH_LISTEN` | `127.0.0.1` | Bind address (`0.0.0.0` behind a reverse proxy) |
 | `VOKBENCH_PORT` | `8810` | Listen port |
 | `VOKBENCH_DB` | `bench.db` | SQLite database file path |
-| `VOKBENCH_IMPORT_FILE` | *(empty)* | Optional JSON or NDJSON file imported idempotently on startup |
+| `VOKBENCH_IMPORT_FILE` | *(empty)* | Optional JSON or NDJSON file imported idempotently on startup (`VOKBENCH_IMPORT` also accepted) |
 | `VOKBENCH_SECRET` | *(ephemeral random)* | Secret string hashed via SHA-256 to sign sessions, OAuth state, and live challenge nonces |
+| `VOKBENCH_TRUSTED_PROXIES` | `127.0.0.1,::1` | Comma-separated reverse-proxy IPs trusted for `X-Forwarded-For` rate limiting (`none` to disable) |
 | `VOKBENCH_GITHUB_CLIENT_ID` | *(empty)* | GitHub OAuth App Client ID (enables browser `"Sign in with GitHub"` and `vokbench login`) |
 | `VOKBENCH_GITHUB_CLIENT_SECRET` | *(empty)* | GitHub OAuth App Client Secret |
+| `VOKBENCH_GITHUB_AUTHORIZE_URL` | `https://github.com/login/oauth/authorize` | Override GitHub OAuth authorization endpoint (for GitHub Enterprise or testing) |
+| `VOKBENCH_GITHUB_TOKEN_URL` | `https://github.com/login/oauth/access_token` | Override GitHub OAuth token exchange endpoint |
+| `VOKBENCH_GITHUB_API_URL` | `https://api.github.com` | Override GitHub REST API base URL |
 | `VOKBENCH_ADMINS` | *(empty)* | Comma-separated lowercase GitHub usernames allowed to access `/moderate` and add curated benchmarks |
 | `VOKBENCH_INGEST_TOKEN` | *(empty)* | Bearer token authorizing `POST /api/v1/ingest` verified lab/CI imports |
 

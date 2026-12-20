@@ -46,7 +46,7 @@ function verifyDesktop(b: mut Browser): void throws string {
     b.until("document.querySelectorAll('.b-table tbody tr').length >= 10", 20000);
     // Mark the JS window context and scroll down to the table while keeping sort/tab controls in view.
     void(b.eval("window.__spaAlive = 42; window.scrollTo(0, 220);"));
-    Task.sleep(150);
+    b.until("Math.round(window.scrollY) >= 180", 2000);
     const scrollStart = b.eval("Math.round(window.scrollY)").valueOr(Json.number(0.0)).numberOr(0.0);
     if (scrollStart < 180.0) {
         throw `page did not scroll down before SPA test: scrollY=${scrollStart}`;
@@ -353,7 +353,7 @@ function verifyMobile(b: mut Browser, label: string, shotDir: string): void thro
 }
 
 function main(): i64 {
-    const tmp = `/tmp/vokbench-e2e-${sys.time()}`;
+    const tmp = `${sys.temporaryDir().temporaryPath()}/vokbench-e2e-${sys.time()}`;
     sys.makeDirectories(tmp);
     const dbPath = `${tmp}/bench.db`;
     const db = Store.openDatabase(dbPath);

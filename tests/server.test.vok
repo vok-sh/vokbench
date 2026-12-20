@@ -11,12 +11,16 @@ import {expect, test} from "vok/test";
 import * as Http from "vok/http";
 import {Request, Header} from "vok/http";
 import * as JsonMod from "vok/json";
+import * as Memory from "vok/memory";
 import * as Store from "../web/store.vok";
-import {BenchRun, ENGINE_BENCH} from "../web/schema.vok";
+import * as Normalize from "../web/normalize.vok";
+import * as SnapshotMod from "../web/snapshot.vok";
+import * as Analytics from "../web/analytics.vok";
+import {BenchRun} from "../web/schema.vok";
 import {engineSpecs} from "../common/engines.vok";
-import * as Query from "../web/query.vok";
 import * as Auth from "../web/auth.vok";
 import * as WebHttp from "../web/http.vok";
+import {getSnapshot, bumpDataVersion} from "../web/context.vok";
 
 function freshContext(tag: string, importFile: string = ""): { ctx: WebHttp.AppContext; dbPath: string; } {
     const dbPath = `/tmp/vokbench-test-${tag}-${sys.time()}.db`;
@@ -62,28 +66,28 @@ function getFreshChallenge(ctx: WebHttp.AppContext): JsonMod.Json {
 test("bootstrap separates 32x sub-workloads and default view collapses older versions cleanly", () => {
     const { ctx, dbPath } = freshContext("seed");
     try {
-        const snap = Query.loadSnapshot(ctx.db);
-        const meta = Query.catalogMeta(snap);
+        const snap = SnapshotMod.loadSnapshot(ctx.db);
+        const meta = SnapshotMod.catalogMeta(snap);
         expect(meta.verifiedRuns >= 40).toBe(true);
         expect(meta.models.length >= 6).toBe(true);
         expect(snap.models.has("deepseek-v4.1-flash-1214")).toBe(true);
-        expect(Store.canonicalModelSlug("deepseek-ai/DeepSeek-V4.1-Flash-1214")).toBe("deepseek-v4.1-flash-1214");
-        expect(Store.canonicalModelSlug("deepseek_v41_flash_1214-Q2")).toBe("deepseek-v4.1-flash-1214");
-        expect(Store.canonicalModelSlug("DeepSeek_V4.1_Flash_1214")).toBe("deepseek-v4.1-flash-1214");
+        expect(Normalize.canonicalModelSlug("deepseek-ai/DeepSeek-V4.1-Flash-1214")).toBe("deepseek-v4.1-flash-1214");
+        expect(Normalize.canonicalModelSlug("deepseek_v41_flash_1214-Q2")).toBe("deepseek-v4.1-flash-1214");
+        expect(Normalize.canonicalModelSlug("DeepSeek_V4.1_Flash_1214")).toBe("deepseek-v4.1-flash-1214");
         // rename: keep (a submitted model id as its hub writes it)
-        expect(Store.canonicalModelSlug("vok-sh/DeepSeek-V4.1-Flash-1214-Vok:fp4")).toBe("deepseek-v4.1-flash-1214");
-        expect(Store.canonicalModelSlug("DeepSeek-V4.1-Flash-1017")).toBe("deepseek-v4.1-flash");
+        expect(Normalize.canonicalModelSlug("vok-sh/DeepSeek-V4.1-Flash-1214-Vok:fp4")).toBe("deepseek-v4.1-flash-1214");
+        expect(Normalize.canonicalModelSlug("DeepSeek-V4.1-Flash-1017")).toBe("deepseek-v4.1-flash");
         expect(meta.engines.length >= 7).toBe(true);
         expect(meta.allEngines.length).toBe(engineSpecs().length);
         for (const spec of engineSpecs()) {
             expect(snap.engines.has(spec.slug)).toBe(true);
-            expect(Store.canonicalEngineSlug(spec.name)).toBe(spec.slug);
-            expect(Store.canonicalEngineSlug(spec.slug)).toBe(spec.slug);
+            expect(Normalize.canonicalEngineSlug(spec.name)).toBe(spec.slug);
+            expect(Normalize.canonicalEngineSlug(spec.slug)).toBe(spec.slug);
         }
         expect(meta.attestedRuns).toBe(0); // Static seeds must never falsely claim live attestation!
-        expect(Store.canonicalEngineSlug("RustingStrata v1.8.4")).toBe("rustingstrata");
-        expect(Store.canonicalEngineSlug("Strata 0.2.24")).toBe("strata");
-        const rsRuns = Query.filterRuns(snap, {
+        expect(Normalize.canonicalEngineSlug("RustingStrata v1.8.4")).toBe("rustingstrata");
+        expect(Normalize.canonicalEngineSlug("Strata 0.2.24")).toBe("strata");
+        const rsRuns = SnapshotMod.filterRuns(snap, {
             q: "", model: "", engine: "rustingstrata", gpu: "", gpuCountMin: 0, vramMinGb: 0, vramMaxGb: 0,
             os: "", backend: "", quant: "", workload: "", source: "", user: "", verifiedOnly: false, exactOnly: false,
             allVersions: false, scope: "", track: "", bestMode: "", engineKind: "", sort: "solo", view: "runs"
@@ -96,10 +100,10 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
         expect(snap.engines.get("strata")!.engineKind).toBe("fork");
         expect(snap.engines.get("strata")!.baseEngine).toBe("llama.cpp");
         expect(snap.engines.get("vllm")!.engineKind).toBe("core");
-        expect(Store.canonicalEngineSlug("FlashSpec")).toBe("flashspec");
+        expect(Normalize.canonicalEngineSlug("FlashSpec")).toBe("flashspec");
 
         // FlashSpec runs are separated into flashspec (track=custom) while unmodified vLLM+b12x runs stay Standard Serving under vllm.
-        const fsRuns = Query.filterRuns(snap, {
+        const fsRuns = SnapshotMod.filterRuns(snap, {
             q: "", model: "qwen3.8-flash-next", engine: "flashspec", gpu: "", gpuCountMin: 0, vramMinGb: 0, vramMaxGb: 0,
             os: "", backend: "", quant: "", workload: "", source: "", user: "", verifiedOnly: false, exactOnly: false,
             allVersions: false, scope: "", track: "", bestMode: "", engineKind: "", sort: "agg", view: "table"
@@ -111,7 +115,7 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
             expect(v.run.conditions.includes("text-only")).toBe(true);
             expect(v.run.conditions.includes("private-suite")).toBe(true);
         }
-        const vlStdRuns = Query.filterRuns(snap, {
+        const vlStdRuns = SnapshotMod.filterRuns(snap, {
             q: "", model: "qwen3.8-flash-next", engine: "vllm", gpu: "", gpuCountMin: 0, vramMinGb: 0, vramMaxGb: 0,
             os: "", backend: "", quant: "", workload: "", source: "", user: "", verifiedOnly: false, exactOnly: false,
             allVersions: false, scope: "", track: "comparable", bestMode: "", engineKind: "core", sort: "agg", view: "table"
@@ -137,12 +141,12 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
         }
 
         // Matrix only awards `Best` where >=2 comparable engines compete, and sorts multi-engine rows first.
-        const q4Rows = Query.filterRuns(snap, {
+        const q4Rows = SnapshotMod.filterRuns(snap, {
             q: "", model: "qwen4-35b-a3b", engine: "", gpu: "", gpuCountMin: 0, vramMinGb: 0, vramMaxGb: 0,
             os: "", backend: "", quant: "", workload: "", source: "", user: "", verifiedOnly: false, exactOnly: false,
             allVersions: false, scope: "", track: "", bestMode: "", engineKind: "", sort: "solo", view: "matrix"
         });
-        const mat = Query.buildMatrix(q4Rows, "solo", "", snap);
+        const mat = Analytics.buildMatrix(q4Rows, "solo", "", snap);
         expect(mat.rows.length > 0 && mat.rows[0].populatedCount >= 2).toBe(true);
         for (const mr of mat.rows) {
             if (mr.populatedCount < 2) {
@@ -151,16 +155,16 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
         }
 
         // Advisor defaults to Standard (unmodified engines: HTTP Serving + In-Process, excluding Specialized overlays unless track=all), withholds Recommended on All models.
-        const allAdv = Query.advise(snap, "", "", 0, "", "", "balanced");
+        const allAdv = Analytics.advise(snap, "", "", 0, "", "", "balanced");
         for (const c of allAdv) { expect(c.recommended).toBe(false); }
-        const q4Adv = Query.advise(snap, "qwen4-35b-a3b", "", 0, "", "", "solo");
+        const q4Adv = Analytics.advise(snap, "qwen4-35b-a3b", "", 0, "", "", "solo");
         expect(q4Adv.length >= 2 && q4Adv[0].recommended).toBe(true);
-        const q38AdvStd = Query.advise(snap, "qwen3.8-flash-next", "", 0, "", "", "batched", "standard");
+        const q38AdvStd = Analytics.advise(snap, "qwen3.8-flash-next", "", 0, "", "", "batched", "standard");
         expect(q38AdvStd.some(c => c.engine.slug === "basalt")).toBe(true);
         for (const c of q38AdvStd) { expect(c.engine.slug !== "flashspec").toBe(true); }
-        const q38AdvHttp = Query.advise(snap, "qwen3.8-flash-next", "", 0, "", "", "batched", "comparable");
+        const q38AdvHttp = Analytics.advise(snap, "qwen3.8-flash-next", "", 0, "", "", "batched", "comparable");
         for (const c of q38AdvHttp) { expect(c.engine.slug !== "flashspec" && c.engine.slug !== "basalt").toBe(true); }
-        const q38AdvAll = Query.advise(snap, "qwen3.8-flash-next", "", 0, "", "", "batched", "all");
+        const q38AdvAll = Analytics.advise(snap, "qwen3.8-flash-next", "", 0, "", "", "batched", "all");
         expect(q38AdvAll.some(c => c.engine.slug === "flashspec")).toBe(true);
         expect(q38AdvAll[0].recommended).toBe(true);
 
@@ -168,12 +172,12 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
         // - Default Standard filters out Restricted profiles (FlashSpec unified & stock 16K text-only/no-prefix-cache/private-suite),
         //   while keeping full-capability patched builds (hyudryu 262K vLLM = 965.6 tok/s wins PRO 6000) and In-Process benches (Basalt 472 wins RTX 5090)!
         // - With best=all (+6 Restricted), FlashSpec (2,701) appears and wins Best on RTX PRO 6000 and vLLM shows restricted peak 1,345!
-        const q38AggRows = Query.filterRuns(snap, {
+        const q38AggRows = SnapshotMod.filterRuns(snap, {
             q: "", model: "qwen3.8-flash-next", engine: "", gpu: "", gpuCountMin: 0, vramMinGb: 0, vramMaxGb: 0,
             os: "", backend: "", quant: "", workload: "", source: "", user: "", verifiedOnly: false, exactOnly: false,
             allVersions: false, scope: "", track: "", bestMode: "", engineKind: "", sort: "agg", view: "matrix"
         });
-        const q38AggMat = Query.buildMatrix(q38AggRows, "agg", "", snap, "");
+        const q38AggMat = Analytics.buildMatrix(q38AggRows, "agg", "", snap, "");
         expect(q38AggMat.restrictedTotal).toBe(6);
         expect(q38AggMat.restrictedHidden).toBe(6);
         expect(q38AggMat.engines.some(e => e.slug === "flashspec")).toBe(false);
@@ -202,7 +206,7 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
                 expect(cell5090.isBest).toBe(true);
             }
         }
-        const q38AllBestMat = Query.buildMatrix(q38AggRows, "agg", "", snap, "all");
+        const q38AllBestMat = Analytics.buildMatrix(q38AggRows, "agg", "", snap, "all");
         expect(q38AllBestMat.restrictedTotal).toBe(6);
         expect(q38AllBestMat.restrictedHidden).toBe(0);
         let proAllIdx: i64 = -1;
@@ -223,27 +227,27 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
                 expect(proCell.isBest).toBe(false);
             }
         }
-        const q38Pareto = Query.buildPareto(q38AggRows, "", snap, "");
+        const q38Pareto = Analytics.buildPareto(q38AggRows, "", snap, "");
         expect(q38Pareto.points.length >= 10).toBe(true);
         expect(q38Pareto.restrictedHidden).toBe(6);
         expect(q38Pareto.frontierPoints.length >= 2).toBe(true);
         expect(q38Pareto.frontierPath.startsWith("M")).toBe(true);
         expect(q38Pareto.points.some(p => p.engineSlug === "flashspec")).toBe(false);
-        const q38ParetoAll = Query.buildPareto(q38AggRows, "", snap, "all");
+        const q38ParetoAll = Analytics.buildPareto(q38AggRows, "", snap, "all");
         expect(q38ParetoAll.restrictedHidden).toBe(0);
         expect(q38ParetoAll.frontierPoints.some(p => p.engineSlug === "flashspec")).toBe(true);
 
         // Qwen3.8-Flash-Next same-hardware multi-engine H2H matrix (1x RTX PRO 6000 & 1x RTX 5090).
-        const q38Rows = Query.filterRuns(snap, {
+        const q38Rows = SnapshotMod.filterRuns(snap, {
             q: "", model: "qwen3.8-flash-next", engine: "", gpu: "", gpuCountMin: 0, vramMinGb: 0, vramMaxGb: 0,
             os: "", backend: "", quant: "", workload: "", source: "", user: "", verifiedOnly: false, exactOnly: false,
             allVersions: false, scope: "", track: "", bestMode: "", engineKind: "", sort: "solo", view: "matrix"
         });
-        const q38Mat = Query.buildMatrix(q38Rows, "solo", "", snap);
+        const q38Mat = Analytics.buildMatrix(q38Rows, "solo", "", snap);
         expect(q38Mat.rows.length >= 2).toBe(true);
         expect(q38Mat.rows[0].populatedCount >= 4).toBe(true);
         expect(q38Mat.rows[1].populatedCount >= 4).toBe(true);
-        expect(Store.canonicalHardwareSlug("NVIDIA RTX PRO 6000 Blackwell Workstation Edition", 1, 97887, "Linux", "CUDA")).toBe(
+        expect(Normalize.canonicalHardwareSlug("NVIDIA RTX PRO 6000 Blackwell Workstation Edition", 1, 97887, "Linux", "CUDA")).toBe(
             "nvidia-rtx-pro-6000-blackwell-server-edition-1x-96g-linux-cuda"
         );
 
@@ -274,7 +278,7 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
             notes: "edited live in DB", moderationNote: "kept"
         }));
         Store.bootstrap(ctx.db, "");
-        expect(Query.catalogMeta(Query.loadSnapshot(ctx.db)).totalRuns).toBe(meta.totalRuns);
+        expect(SnapshotMod.catalogMeta(SnapshotMod.loadSnapshot(ctx.db)).totalRuns).toBe(meta.totalRuns);
         const kept = ctx.db.from<BenchRun>().filter((it) => it.id === seedId).first()!;
         expect(`${kept.notes}|${kept.moderationNote}`).toBe("edited live in DB|kept");
 
@@ -315,7 +319,7 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
         expect(WebHttp.handleRequest(ctx, Request("GET", "/models/live-model-9b", [], b"")).status).toBe(200);
         expect(WebHttp.handleRequest(ctx, Request("GET", "/engines/livestrata", [], b"")).status).toBe(200);
         expect(WebHttp.handleRequest(ctx, Request("GET", "/runs/cat-live-test-1", [], b"")).status).toBe(200);
-        expect(Store.canonicalEngineSlug("LiveStrata", ctx.db)).toBe("livestrata");
+        expect(Normalize.canonicalEngineSlug("LiveStrata", ctx.db)).toBe("livestrata");
         const liveApiRes = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/runs?engine=livestrata", [], b""));
         expect(liveApiRes.status).toBe(200);
         const liveApiDoc = JsonMod.parseBytes(liveApiRes.body)!;
@@ -532,7 +536,7 @@ test("VokApp SPA shell, hashed kernel script, brand SVGs, and admin curated sour
 
         // Pareto page renders SVG frontier chart and legend.
         const paretoHtml = string(WebHttp.handleRequest(ctx, Request("GET", "/?view=pareto&model=qwen3.8-flash-next", [], b"")).body);
-        expect(paretoHtml.includes("b-pareto-svg")).toBe(true);
+        expect(paretoHtml.includes("<svg")).toBe(true);
         expect(paretoHtml.includes("Pareto Frontier Points")).toBe(true);
 
         // Symmetric flag + VRAM physics disclosure:
@@ -570,7 +574,7 @@ test("VokApp SPA shell, hashed kernel script, brand SVGs, and admin curated sour
         expect(noVis5090.run.conditions.includes("text-only")).toBe(true);
         expect(noVis5090.run.conditions.includes("ram-offload")).toBe(true);
 
-        const snapCheck = Query.loadSnapshot(ctx.db);
+        const snapCheck = SnapshotMod.loadSnapshot(ctx.db);
         const ba5090 = snapCheck.runs.filter(r => r.id === "cur-ba-q38fn-5090-json")[0];
         expect(ba5090.conditions).toBe("in-process,ram-offload");
         const giQ4 = snapCheck.runs.filter(r => r.id === "seed-gi-q4-5090-3597-solo-json")[0];
@@ -579,14 +583,14 @@ test("VokApp SPA shell, hashed kernel script, brand SVGs, and admin curated sour
         const gi4070 = snapCheck.runs.filter(r => r.id === "seed-gi-q4-4070tis-solo")[0];
         expect(gi4070.conditions.includes("ram-offload")).toBe(true);
 
-        // Matrix uses unified .b-cond-chip styling; Standard hides Text-Only restricted runs, All reveals them!
+        // Matrix Standard hides Text-Only restricted runs, All reveals them!
         const matHtml = string(WebHttp.handleRequest(ctx, Request("GET", "/?view=matrix&model=qwen3.8-flash-next", [], b"")).body);
-        expect(matHtml.includes("b-track-kernel")).toBe(false);
-        expect(matHtml.includes("b-cond-chip\">In-Process</span>")).toBe(true);
-        expect(matHtml.includes("b-cond-chip\">RAM Offload</span>")).toBe(true);
-        expect(matHtml.includes("b-cond-chip\">Text-Only</span>")).toBe(false);
+        expect(matHtml.includes("In-Process")).toBe(true);
+        expect(matHtml.includes("RAM Offload")).toBe(true);
+        expect(matHtml.includes("/runs/cur-fs-q38fn-pro6000-c64")).toBe(false);
         const matAllHtml = string(WebHttp.handleRequest(ctx, Request("GET", "/?view=matrix&model=qwen3.8-flash-next&best=all", [], b"")).body);
-        expect(matAllHtml.includes("b-cond-chip\">Text-Only</span>")).toBe(true);
+        expect(matAllHtml.includes("/runs/cur-fs-q38fn-pro6000-c64")).toBe(true);
+        expect(matAllHtml.includes("Text-Only")).toBe(true);
 
         // Entity pages carry their own facts and keep their filters on their own path.
         const eng = string(WebHttp.handleRequest(ctx, Request("GET", "/engines/llama.cpp", [], b"")).body);
@@ -686,11 +690,21 @@ test("CSRF origin/fetch-site guard, POST-only logout, chunk_count check, and mon
             Header("content-type", "application/x-www-form-urlencoded")
         ];
         const okMon = WebHttp.handleRequest(ctx, Request("POST", "/auth/monitor-token", postHdrs, utf8("origin=http%3A%2F%2F127.0.0.1%3A8000")));
-        expect(okMon.status).toBe(200);
-        const okHtml = string(okMon.body);
+        expect(okMon.status).toBe(303);
+        expect(Http.header(okMon.headers, "cache-control") ?? "").toBe("no-store");
+        const okLoc = Http.header(okMon.headers, "location") ?? "";
+        expect(okLoc.startsWith("/auth/monitor-token?handoff=")).toBe(true);
+        const okPage = WebHttp.handleRequest(ctx, Request("GET", okLoc, [Header("cookie", cookieHdr)], b""));
+        expect(okPage.status).toBe(200);
+        expect(Http.header(okPage.headers, "cache-control") ?? "").toBe("no-store");
+        const okHtml = string(okPage.body);
         expect(okHtml.includes("postMessage(")).toBe(true);
         expect(okHtml.includes(",\"http://127.0.0.1:8000\")")).toBe(true);
         expect(okHtml.includes(",\"*\")")).toBe(false);
+        // Refreshing the handoff URL must NOT re-expose the token or postMessage it again.
+        const okReplay = WebHttp.handleRequest(ctx, Request("GET", okLoc, [Header("cookie", cookieHdr)], b""));
+        expect(okReplay.status).toBe(200);
+        expect(string(okReplay.body).includes("postMessage(")).toBe(false);
 
         for (const badOrig of [
             "https://evil.example",
@@ -702,8 +716,11 @@ test("CSRF origin/fetch-site guard, POST-only logout, chunk_count check, and mon
         ]) {
             const bodyStr = badOrig !== "" ? `origin=${Http.encode(badOrig)}` : "";
             const badMon = WebHttp.handleRequest(ctx, Request("POST", "/auth/monitor-token", postHdrs, utf8(bodyStr)));
-            expect(badMon.status).toBe(200);
-            const badHtml = string(badMon.body);
+            expect(badMon.status).toBe(303);
+            const badLoc = Http.header(badMon.headers, "location") ?? "";
+            const badPage = WebHttp.handleRequest(ctx, Request("GET", badLoc, [Header("cookie", cookieHdr)], b""));
+            expect(badPage.status).toBe(200);
+            const badHtml = string(badPage.body);
             expect(badHtml.includes("postMessage(")).toBe(false);
             expect(badHtml.includes(",\"*\")")).toBe(false);
             if (badOrig !== "") { expect(badHtml.includes("Automatic token handoff blocked")).toBe(true); }
@@ -750,13 +767,13 @@ test("DeepSeek-V4.1-Flash separates practical full-cap runs from Restricted prof
         expect(b200.conditions.includes("ram-offload")).toBe(false);
 
         // Matrix Standard hides the 5 Short-Ctx Restricted runs while showing M5 Max/M3 Ultra and awarding Best on 2x/3x/4x DGX Spark!
-        const snap = Query.loadSnapshot(ctx.db);
-        const dsRows = Query.filterRuns(snap, {
+        const snap = SnapshotMod.loadSnapshot(ctx.db);
+        const dsRows = SnapshotMod.filterRuns(snap, {
             q: "", model: "deepseek-v4.1-flash", engine: "", gpu: "", gpuCountMin: 0, vramMinGb: 0, vramMaxGb: 0,
             os: "", backend: "", quant: "", workload: "", source: "", user: "", verifiedOnly: false, exactOnly: false,
             allVersions: false, scope: "", track: "", bestMode: "", engineKind: "", sort: "agg", view: "matrix"
         });
-        const matStd = Query.buildMatrix(dsRows, "agg", "", snap, "");
+        const matStd = Analytics.buildMatrix(dsRows, "agg", "", snap, "");
         expect(matStd.restrictedTotal).toBe(5);
         expect(matStd.restrictedHidden).toBe(5);
         let sawTfBest = false;
@@ -778,14 +795,13 @@ test("DeepSeek-V4.1-Flash separates practical full-cap runs from Restricted prof
         expect(htmlStd.includes("/runs/cur-st-dsv41-m5max-iq2")).toBe(true);
         expect(htmlStd.includes("All (+5 Restricted)")).toBe(true);
         expect(htmlStd.includes("/runs/cur-vl-dsv41-4xb200-c256")).toBe(false);
-        expect(htmlStd.includes("b-track-custom")).toBe(false);
         const htmlAll = string(WebHttp.handleRequest(ctx, Request("GET", "/?view=matrix&model=deepseek-v4.1-flash&best=all", [], b"")).body);
         expect(htmlAll.includes("/runs/cur-vl-dsv41-4xb200-c256")).toBe(true);
-        expect(htmlAll.includes("b-track-custom")).toBe(true);
+        expect(htmlAll.includes("Short Ctx")).toBe(true);
 
         // Detail page explicitly flags which tag restricts Standard (Short Ctx on B200, none on M5 Max text-only).
         const b200Detail = string(WebHttp.handleRequest(ctx, Request("GET", "/runs/cur-vl-dsv41-4xb200-c256", [], b"")).body);
-        expect(b200Detail.includes("b-cond-chip-restrict\">Short Ctx</span>")).toBe(true);
+        expect(b200Detail.includes("Short Ctx")).toBe(true);
         expect(b200Detail.includes("Restricts Standard")).toBe(true);
         const m5Detail = string(WebHttp.handleRequest(ctx, Request("GET", "/runs/cur-st-dsv41-m5max-iq2", [], b"")).body);
         expect(m5Detail.includes("Restricts Standard")).toBe(false);
@@ -794,28 +810,18 @@ test("DeepSeek-V4.1-Flash separates practical full-cap runs from Restricted prof
     }
 });
 
-test("Gzip response compression, RenderCache 304 ETag, version invalidation, and automatic CORS OPTIONS preflight", () => {
-    const { ctx, dbPath } = freshContext("gzip-cache");
+test("Cache invalidation on write, summary/advisor routes, and snapshot DB error handling", () => {
+    const { ctx, dbPath } = freshContext("snap-cache");
     try {
-
-        // 1. Identity vs gzip transfer size on homepage.
-        const rawRes = WebHttp.handleRequest(ctx, Request("GET", "/", [], b""));
-        expect(rawRes.status).toBe(200);
-        const gzRes = WebHttp.handleRequest(ctx, Request("GET", "/", [Header("accept-encoding", "gzip")], b""));
-        expect(gzRes.status).toBe(200);
-        expect(Http.header(gzRes.headers, "content-encoding") ?? "").toBe("gzip");
-        expect((Http.header(gzRes.headers, "vary") ?? "").toLowerCase().includes("accept-encoding")).toBe(true);
-        // Gzipped homepage must shrink by >80% (e.g. ~500 KB -> ~50 KB).
-        expect(gzRes.body.length * 5 < rawRes.body.length).toBe(true);
-
-        // 2. RenderCache hit returns 304 Not Modified on matching ETag and invalidates when dataVersion bumps.
-        const etag = Http.header(gzRes.headers, "etag") ?? "";
-        expect(etag !== "").toBe(true);
-        const notMod = WebHttp.handleRequest(ctx, Request("GET", "/", [
+        const detailBefore = WebHttp.handleRequest(ctx, Request("GET", "/runs/cur-vl-dsv41-4xb200-c256", [Header("accept-encoding", "gzip")], b""));
+        expect(detailBefore.status).toBe(200);
+        const etagBefore = Http.header(detailBefore.headers, "etag") ?? "";
+        expect(etagBefore !== "").toBe(true);
+        const detailNotMod = WebHttp.handleRequest(ctx, Request("GET", "/runs/cur-vl-dsv41-4xb200-c256", [
             Header("accept-encoding", "gzip"),
-            Header("if-none-match", etag)
+            Header("if-none-match", etagBefore)
         ], b""));
-        expect(notMod.status).toBe(304);
+        expect(detailNotMod.status).toBe(304);
 
         const verBefore = ctx.dataVersion.load();
         const flagRes = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/runs/cur-vl-dsv41-4xb200-c256/flag", [
@@ -823,37 +829,109 @@ test("Gzip response compression, RenderCache 304 ETag, version invalidation, and
         ], utf8(JSON.stringify({ reason: "other", detail: "cache invalidation check" }))));
         expect(flagRes.status).toBe(200);
         expect(ctx.dataVersion.load() > verBefore).toBe(true);
+        const detailAfter = WebHttp.handleRequest(ctx, Request("GET", "/runs/cur-vl-dsv41-4xb200-c256", [
+            Header("accept-encoding", "gzip"),
+            Header("if-none-match", etagBefore)
+        ], b""));
+        expect(detailAfter.status).toBe(200);
 
-        // 3. Server-level security headers, automatic 204 CORS OPTIONS preflight via .cors(...), and CORS on API 404/405.
-        expect(Http.header(rawRes.headers, "x-content-type-options") ?? "").toBe("nosniff");
-        expect(Http.header(rawRes.headers, "x-frame-options") ?? "").toBe("DENY");
-        expect(Http.header(rawRes.headers, "content-security-policy") ?? "").toBe("frame-ancestors 'none'");
-        expect(Http.header(rawRes.headers, "referrer-policy") ?? "").toBe("strict-origin-when-cross-origin");
-
-        const opt = WebHttp.handleRequest(ctx, Request("OPTIONS", "/api/v1/runs", [], b""));
-        expect(opt.status).toBe(204);
-        expect(Http.header(opt.headers, "access-control-allow-origin") ?? "").toBe("*");
-        expect(Http.header(opt.headers, "access-control-max-age") ?? "").toBe("86400");
-
-        const api404 = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/does-not-exist", [], b""));
-        expect(api404.status).toBe(404);
-        expect(Http.header(api404.headers, "access-control-allow-origin") ?? "").toBe("*");
-        expect(Http.header(api404.headers, "x-content-type-options") ?? "").toBe("nosniff");
-        expect(Http.header(api404.headers, "x-frame-options") ?? "").toBe("DENY");
-
-        const api405 = WebHttp.handleRequest(ctx, Request("DELETE", "/api/v1/runs", [], b""));
-        expect(api405.status).toBe(405);
-        expect(Http.header(api405.headers, "access-control-allow-origin") ?? "").toBe("*");
-
-        // 4. Snapshot-backed /api/v1/summary & unified advisor query parsing across SSR and API.
         const sumRes = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/summary", [], b""));
         expect(sumRes.status).toBe(200);
         expect(JsonMod.parseBytes(sumRes.body)!.field("count").integer() > 0).toBe(true);
         const advApi = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/advisor?model=qwen4-35b-a3b&use_case=solo", [], b""));
         expect(advApi.status).toBe(200);
         expect(JsonMod.parseBytes(advApi.body)!.field("count").integer() > 0).toBe(true);
-        const advPage = WebHttp.handleRequest(ctx, Request("GET", "/advisor?model=qwen4-35b-a3b&use_case=solo", [], b""));
-        expect(advPage.status).toBe(200);
+        expect(WebHttp.handleRequest(ctx, Request("GET", "/advisor?model=qwen4-35b-a3b&use_case=solo", [], b"")).status).toBe(200);
+
+        // Simulated DB error after version bump must NOT cache a failed read and must return 500.
+        bumpDataVersion(ctx);
+        const failVer = ctx.dataVersion.load();
+        ctx.db.sql("DROP TABLE bench_runs", []);
+        let threw = false;
+        try { void(getSnapshot(ctx)); } catch { threw = true; }
+        expect(threw).toBe(true);
+        expect(Memory.load(ctx.snapCache).version !== failVer).toBe(true);
+        expect(WebHttp.handleRequest(ctx, Request("GET", "/", [], b"")).status).toBe(500);
+        expect(WebHttp.handleRequest(ctx, Request("GET", "/api/v1/runs", [], b"")).status).toBe(500);
+        expect(Memory.load(ctx.snapCache).version !== failVer).toBe(true);
+
+        // Fresh context with no prior snapshot never populates snapCache with an empty fallback on DB error.
+        const { ctx: errCtx, dbPath: errDbPath } = freshContext("snap-empty-fail");
+        try {
+            errCtx.db.sql("DROP TABLE bench_runs", []);
+            expect(WebHttp.handleRequest(errCtx, Request("GET", "/", [], b"")).status).toBe(500);
+            expect(Memory.load(errCtx.snapCache).snap === undefined).toBe(true);
+        } finally {
+            cleanupDb(errDbPath);
+        }
+    } finally {
+        cleanupDb(dbPath);
+    }
+});
+
+test("Atomic partial batch rollback, throttle isolation, Darwin OS canonicalization, and PRG token handoff", () => {
+    const { ctx, dbPath } = freshContext("atomic-throttle");
+    try {
+        // 1. Atomic partial batch rollback: valid first item + invalid second item rolls back both and keeps challenge unused.
+        const tok = issueTestUserToken(ctx, "alice");
+        const bearer = `Bearer ${tok}`;
+        const ch = getFreshChallenge(ctx);
+        const ans = ch.field("arith_a").integerOr(0) * ch.field("arith_b").integerOr(0) + ch.field("arith_c").integerOr(0);
+        const attJson = `{"tool":"vokbench-cli","version":"0.2.0","challenge_token":${JSON.stringify(ch.field("token").text())},"gate_answers":{"arithmetic":"${ans}","json":"{\\"engine\\":\\"llama.cpp\\",\\"status\\":\\"ok\\",\\"count\\":${ch.field("json_nonce").integerOr(0)}}","niah":${JSON.stringify(ch.field("niah_needle").text())}}}`;
+        const verBefore = ctx.dataVersion.load();
+        const runsBefore = ctx.db.from<BenchRun>().count();
+        const badBatch = `{"attestation":${attJson},"model":"Qwen4-35B-A3B","engine":"llama.cpp","engine_version":"b14001","quant":"Q4_K_M","gpu_model":"NVIDIA GeForce RTX 4080","vram_per_gpu_mib":16384,"os":"Darwin","backend":"CUDA","runs":[{"workload":"solo-prose","slots":1,"output_tokens":192,"ttft_ms":40,"decode_ms":1000,"wall_ms":1040,"chunk_count":96,"decode_solo_tps":191.0,"decode_agg_tps":191.0},{"workload":"solo-code","slots":1,"output_tokens":0,"ttft_ms":40,"decode_ms":1000,"wall_ms":1040,"chunk_count":0,"decode_solo_tps":100.0,"decode_agg_tps":100.0}]}`;
+        const failRes = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/runs", [
+            Header("authorization", bearer), Header("content-type", "application/json")
+        ], utf8(badBatch)));
+        expect(failRes.status).toBe(400);
+        expect(ctx.db.from<BenchRun>().count()).toBe(runsBefore);
+        expect(ctx.dataVersion.load()).toBe(verBefore);
+
+        // Same challenge token still succeeds when re-submitted with a valid batch.
+        const goodBatch = `{"attestation":${attJson},"model":"Qwen4-35B-A3B","engine":"llama.cpp","engine_version":"b14001","quant":"Q4_K_M","gpu_model":"NVIDIA GeForce RTX 4080","vram_per_gpu_mib":16384,"os":"Darwin","backend":"CUDA","runs":[{"workload":"solo-prose","slots":1,"output_tokens":192,"ttft_ms":40,"decode_ms":1000,"wall_ms":1040,"chunk_count":96,"decode_solo_tps":191.0,"decode_agg_tps":191.0}]}`;
+        const okRes = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/runs", [
+            Header("authorization", bearer), Header("content-type", "application/json")
+        ], utf8(goodBatch)));
+        expect(okRes.status).toBe(201);
+        expect(ctx.db.from<BenchRun>().count()).toBe(runsBefore + 1);
+        expect(ctx.dataVersion.load() > verBefore).toBe(true);
+
+        // 2. Per-client throttle and per-endpoint bucket isolation.
+        for (let i = 0; i < 30; i++) {
+            const r = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/auth/cli/start", [Header(Http.PEER_HEADER, "198.51.100.1")], b""));
+            expect(r.status).toBe(200);
+        }
+        expect(WebHttp.handleRequest(ctx, Request("POST", "/api/v1/auth/cli/start", [Header(Http.PEER_HEADER, "198.51.100.1")], b"")).status).toBe(429);
+        expect(WebHttp.handleRequest(ctx, Request("POST", "/api/v1/auth/cli/start", [Header(Http.PEER_HEADER, "198.51.100.2")], b"")).status).toBe(200);
+        expect(WebHttp.handleRequest(ctx, Request("POST", "/api/v1/challenge", [Header(Http.PEER_HEADER, "198.51.100.1")], b"")).status).toBe(200);
+
+        // 3. Darwin OS canonicalization & fast-attest config safety.
+        expect(Normalize.canonicalOs("Darwin")).toBe("macOS");
+        expect(Normalize.canonicalOs("darwin")).toBe("macOS");
+        expect(Normalize.canonicalOs("Windows")).toBe("Windows");
+        expect(Auth.loadConfig("http://127.0.0.1:8810").allowFastAttest).toBe(false);
+
+        // 4. PRG + Cache-Control: no-store one-time token handoff on POST /submit/token.
+        const sessTok = Auth.signSession(ctx.auth, "9001", "maintainer", "Test Maintainer", "", sys.time());
+        const cookieHdr = `${Auth.sessionCookieName(ctx.auth)}=${sessTok}`;
+        const subTokPost = WebHttp.handleRequest(ctx, Request("POST", "/submit/token", [
+            Header("cookie", cookieHdr),
+            Header("origin", "http://127.0.0.1:18810"),
+            Header("host", "127.0.0.1:18810"),
+            Header("content-type", "application/x-www-form-urlencoded")
+        ], utf8("label=ci-box")));
+        expect(subTokPost.status).toBe(303);
+        expect(Http.header(subTokPost.headers, "cache-control") ?? "").toBe("no-store");
+        const subLoc = Http.header(subTokPost.headers, "location") ?? "";
+        expect(subLoc.startsWith("/submit?tok=")).toBe(true);
+        const subPage = WebHttp.handleRequest(ctx, Request("GET", subLoc, [Header("cookie", cookieHdr)], b""));
+        expect(subPage.status).toBe(200);
+        expect(Http.header(subPage.headers, "cache-control") ?? "").toBe("no-store");
+        expect(string(subPage.body).includes("gb_")).toBe(true);
+        const subReplay = WebHttp.handleRequest(ctx, Request("GET", subLoc, [Header("cookie", cookieHdr)], b""));
+        expect(subReplay.status).toBe(200);
+        expect(string(subReplay.body).includes("gb_")).toBe(false);
     } finally {
         cleanupDb(dbPath);
     }

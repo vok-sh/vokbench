@@ -11,12 +11,12 @@ Written end-to-end in [Vok](https://github.com/vok-sh/vok) (Apache-2.0) as a sin
 
 ## Features
 
-- **Cross-Engine CLI Runner (`vokbench run`)**: Auto-discovers engine, version, model, quantization, KV cache, drafter, slots, context, and VRAM across **Vok**, **llama.cpp**, **Ollama**, **vLLM**, **SGLang**, **MLX**, **Basalt**, **seppia**, **PolyStrata**, **RustingStrata**, **Strata**, **ExLlamaV2/V3**, **TensorFold**, **Infernix**, and **TensorRT-LLM**, then runs standardized OpenAI SSE workloads (`suite-v1`: `quick`, `full`, or auto-scaling `swarm` up to `1,024` concurrent agents) with automatic `stream_options` fallback, live `/monitor/data` sampling, and TTFT/duration percentiles.
+- **Cross-Engine CLI Runner (`vokbench run`)**: Auto-discovers model, engine, version, quant, KV cache, drafter, slots, context, and VRAM — using dedicated probes for **Vok**, **RustingStrata**, **llama.cpp**, **Ollama**, **vLLM**, and **SGLang**, and OpenAI `/v1/models` heuristics for **MLX**, **Basalt**, **seppia**, **PolyStrata**, **Strata**, **ExLlamaV2/V3**, **TensorFold**, **Infernix**, and **TensorRT-LLM** — then runs standardized OpenAI SSE workloads (`suite-v1`: `quick`, `full`, or auto-scaling `swarm` parallel runs up to `1,024` streams via `--concs`) with automatic `stream_options` / `chat_template_kwargs` fallback, live `@vok/hw/device` + `/monitor/data` telemetry sampling, and TTFT/duration percentiles.
 - **Native Live Studio, 1.0× Real-Time Video & Thumbnails (`--ui`, `--record`, `--thumb`)**: Zero-dependency live adaptive browser dashboard (auto-scales grid layout from `1×1` to `32×32` for any concurrency), 1.0× real-time 1080p H.264 MP4 recording via Chrome CDP + `ffmpeg`, and 1280×720 publication thumbnails rendered directly from verified run metrics.
 - **Attested Official-Tool Submissions**: No manual raw-number web form. Every submission to the public leaderboard requires **GitHub authentication** (`read:user`, zero repository access) and a **4-layer live challenge attestation** (`POST /api/v1/challenge` single-use HMAC nonce, server wall-clock elapsed check, dynamic arithmetic/JSON/NIAH correctness gates, and SSE telemetry coherence), paired with **3× outlier auto-quarantine** and moderation review.
 - **Automatic Config Deduplication & Version History**: Re-running the same configuration on the same `engine_version` updates the existing row in place (slot-key upsert). Upgrading to a new `engine_version` creates a distinct row, while the default leaderboard shows the latest version per config with an optional `"Show older versions"` view.
 - **Explicit Provenance**: Official-tool runs display the authenticated GitHub `@username` and avatar; curated internet benchmarks (Reddit, GitHub, vendor reports) require an explicit source label and clickable source URL.
-- **Automatic Hardware & Power Telemetry (`vokbench probe`)**: Detects OS, CPU, RAM, GPU vendor/model/architecture/VRAM/multi-GPU count, and live GPU wattage (`tok/s/W`) and temperature across Linux, macOS, and Windows.
+- **Automatic Hardware & Power Telemetry (`vokbench probe`)**: Detects OS, CPU, RAM, GPU vendor/model/architecture/VRAM/multi-GPU count across Linux, macOS, and Windows via `@vok/hw/device` and system probes, plus live GPU wattage (`tok/s/W`) and temperature on NVIDIA (NVML) and Linux AMD (`hwmon`/ROCm).
 - **Public Leaderboard & Engine Advisor (`vokbench serve`)**:
   - Zero-reload SPA morphing UI powered by `@vok/app` with fixed table geometry (zero scroll jump, zero column jitter)
   - One run explorer (**Runs Table** + **Hardware × Engine Matrix**) on the leaderboard and on every entity page
@@ -113,37 +113,43 @@ All `/api/*` endpoints include `Access-Control-Allow-Origin: *`:
 
 ```text
 vokbench/
-├── main.vok               # Unified CLI & server entrypoint (serve, run, probe, login, whoami, logout)
+├── main.vok               # Unified CLI & server entrypoint (serve, run, submit, sync, probe, login, whoami, logout)
 ├── data/
 │   ├── engines.json       # Single source of truth for canonical engine slugs, aliases, lineage & metadata
 │   └── catalog.json       # Declarative seed & curated benchmark catalog (same schema as /api/v1/admin/catalog)
 ├── common/
 │   ├── engines.vok        # Shared engine registry loader & matcher backed by data/engines.json
+│   ├── format.vok         # Shared constants (VERSION, MAX_SLOTS), date/text hygiene, OS/vendor/backend canonicalizers & formatters
+│   ├── gates.vok          # Shared correctness gate verifier (reasoning strip, exact integer match, JSON schema, NIAH)
 │   ├── http_client.vok    # Shared HTTP/TLS JSON & URL request client
-│   └── cdp.vok            # Chrome DevTools Protocol driver for Live Studio & browser E2E
+│   └── wire.vok           # Canonical JSON wire records decoded via Json.decode
 ├── workloads/suite_v1.vok # Versioned suite-v1 prompts (systems + 1,024-unique polyglot pool), dynamic suites, and correctness gates
 ├── cli/
-│   ├── probe.vok          # Cross-platform OS/CPU/RAM/GPU/power/temperature detector
+│   ├── probe.vok          # Cross-platform OS/CPU/RAM/GPU/power/temperature detector over @vok/hw/device
 │   ├── engines.vok        # Runtime auto-discovery adapters over common/engines.vok
 │   ├── auth_cli.vok       # Local ~/.config/vokbench/auth.json & GitHub browser/gh CLI login flow
-│   ├── runner.vok         # OpenAI SSE streaming runner with live telemetry sampling, percentiles, and attestation
+│   ├── runner.vok         # OpenAI SSE streaming runner with live telemetry sampling, vok/stats percentiles, and attestation
 │   ├── studio.vok         # Unified Live Studio: adaptive web UI (--ui), 1.0x MP4 recorder (--record), and thumbnailer (--thumb)
-│   └── report.vok         # Canonical JSON report encoder, Markdown renderer, attested batch submitter
+│   └── report.vok         # Canonical JSON report encoder/decoder, Markdown renderer, attested batch submitter
 ├── web/
 │   ├── schema.vok         # Normalized VokModel @Table definitions & physics-based run classification
 │   ├── attest.vok         # 4-layer HMAC challenge, elapsed wall-time, dynamic gate & telemetry verifier
 │   ├── auth.vok           # GitHub-only OAuth 2.0 (read:user), signed sessions, revocable gb_* API tokens
-│   ├── normalize.vok      # Canonical slug/text hygiene, slot-key hashing & DB-aware run classification
+│   ├── normalize.vok      # Canonical slug normalization, slot-key hashing & DB-aware run classification
 │   ├── catalog.vok        # Declarative JSON catalog sync & round-trip exporter (/api/v1/admin/catalog)
 │   ├── seed.vok           # Compile-time loader applying data/engines.json + data/catalog.json via applyCatalog
 │   ├── store.vok          # Bootstrap, JSON/JSONL import, slot-key upsert, outlier flagging, moderation
 │   ├── snapshot.vok       # DB snapshot loader, formatters, entity index/pages & version-collapsed run filter
 │   ├── analytics.vok      # Hardware × Engine matrix, Pareto frontier, peer runs & Engine Advisor ranking
-│   ├── query.vok          # Public read-query facade & compiler-native JSON wire serializers
-│   ├── http.vok           # VokApp Server.shell/page SPA routes, REST API, CORS, rate limiting, /install.sh
+│   ├── query.vok          # Public JSON wire serializers (/api/v1/summary, /api/v1/runs)
+│   ├── context.vok        # AppContext, single-flight Snapshot/RenderCache, throttling & one-time PRG handoffs
+│   ├── input.vok          # Query filter parsing & typed wire input adapters
+│   ├── routes_api.vok     # REST API routes (/api/v1/*)
+│   ├── routes_web.vok     # SSR & SPA web routes
+│   ├── http.vok           # VokApp Server.shell composition root & request dispatcher
 │   ├── layout.vhtml       # VokBench chrome inside VokApp SPA shell + light/dark SVG logos
 │   ├── views/             # Modular SSR views (leaderboard, explorer, advisor, detail, pages, format)
-│   ├── style.css          # Responsive design system with fixed table column geometry (zero jitter)
+│   ├── styles/            # Modular CSS stylesheets (base.css, explorer.css, pages.css)
 │   └── logo-{light,dark}.svg, mark.svg # Official VokBench vector brand assets
 ├── tests/                 # Unit, CLI mock-server, and real Chrome CDP browser E2E tests
 └── docs/                  # Suite methodology and self-hosting guide

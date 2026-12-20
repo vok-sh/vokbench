@@ -4,18 +4,18 @@ VokBench standardizes local LLM throughput measurements across inference engines
 
 ## 1. Versioned Workload Suite (`suite-v1`)
 
-Every CLI run is tagged with `suite_version: "suite-v1"` and uses `temperature = 0` over standard OpenAI `/v1/chat/completions` streaming SSE (with automatic fallback when an engine does not support `stream_options`):
+Every CLI run is tagged with `suite_version: "suite-v1"` and uses `temperature = 0` for solo, prefill, and parallel workloads (`temperature = 0.7` for `agents-Nx`) over standard OpenAI `/v1/chat/completions` streaming SSE (with automatic fallback when an engine does not support `stream_options` or `chat_template_kwargs`):
 
 | Workload ID | Concurrency | Prompt Profile | Target Metric |
 | --- | ---: | --- | --- |
-| `solo-conv` | 1 | Open-ended multi-turn explanation | Single-stream decode (`tok/s`), `TTFT (ms)` |
-| `solo-prose` | 1 | High-entropy creative prose (`256`–`512` tok) | Single-stream decode (`tok/s`), `TTFT (ms)` |
-| `solo-code` | 1 | Systems code generation (`512` tok) | Single-stream decode (`tok/s`), `TTFT (ms)` |
-| `solo-json` | 1 | Strict JSON schema output (`512` tok) | Single-stream decode (`tok/s`), `TTFT (ms)` |
-| `parallel-4x` / `8x` / `16x` | 4–16 | Distinct prompts per stream (prevents shared-prefix collapse) | Aggregate decode (`tok/s`), per-stream `tok/s`, TTFT p50/p95/max |
-| `parallel-32x-jsonl` / `prose` / `h2h` | 32 | Separated 32× profiles (JSONL, Prose, Head-to-Head) so distinct suites never collide | Aggregate decode (`tok/s`), per-stream `tok/s` |
-| `parallel-64x` / `128x` / `256x` / `Nx` (`--suite swarm`) | 2–1,024 | 3-axis polyglot coding pool (16 languages × 16 systems modules × 4 variants = 1,024 unique prompts), auto-scaling to server slots or `--concs` | Sustained avg & live peak `tok/s`, active GPU lanes, exact token sum, TTFT p50/p95/max |
-| `prefill-2k` / `prefill-16k` / `prefill-40k` | 1 | Long-context haystack containing dynamic or canonical needle | Cold prefill (`tok/s`), warm prefix-cache `TTFT (ms)` |
+| `solo-conv` | 1 | Open-ended multi-turn systems explanation (`192` tok quick / `384` tok full) | Single-stream decode (`tok/s`), `TTFT (ms)` |
+| `solo-prose` | 1 | High-entropy technical prose (`192` tok quick / `384` tok full) | Single-stream decode (`tok/s`), `TTFT (ms)` |
+| `solo-code` | 1 | Systems code generation (`192` tok quick / `384` tok full) | Single-stream decode (`tok/s`), `TTFT (ms)` |
+| `solo-json` | 1 | Strict JSONL telemetry output (`192` tok quick / `384` tok full) | Single-stream decode (`tok/s`), `TTFT (ms)` |
+| `prefill-2k` / `prefill-16k` | 1 | Long-context technical design log summarization (`64` tok out, cold + warm repeat) | Cold prefill (`tok/s`), warm prefix-cache `TTFT (ms)` |
+| `parallel-Nx` (`4x` quick; `4x/8x/16x/32x` full) | 4–32 | Distinct prompts per stream (`128` tok quick / `256` tok full; prevents shared-prefix collapse) | Aggregate decode (`tok/s`), per-stream `tok/s`, TTFT p50/p95/max |
+| `parallel-Nx` (`--suite swarm`) | 2–1,024 | 3-axis polyglot coding pool (`16` langs × `16` modules × `4` variants = `1,024` unique prompts; `420` tok out), auto-scaling to server slots (default `64`) or `--concs` (`--prompt-set systems` supported) | Sustained avg & live peak `tok/s`, active GPU lanes, exact token sum, TTFT p50/p95/max |
+| `agents-Nx` (`--suite full`, largest `--concs`) | 2–1,024 | Staggered (`250 ms`) independent agent lanes at `temperature = 0.7` (chat, prose, code, JSON, 1K–2K context; `256` tok out) | Aggregate decode (`tok/s`), per-stream `tok/s`, TTFT p50/p95/max |
 
 A first-party Lab row states its method in `suite_version`, and every run in VokBench carries an explicit **comparability track** (`track`) and **condition disclosures** (`conditions`):
 
@@ -52,7 +52,7 @@ Manual web submission of raw numbers is disabled (`POST /submit` returns `405`).
 
 ## 4. Power Efficiency (`tok/s/W`), Live Telemetry & Provenance
 
-- During execution, `cli/runner.vok` continuously polls `/monitor/data` (when exposed by the target server) and `cli/probe.vok` (`nvidia-smi` / `rocm-smi`) every 200 ms to capture sustained board power (`watts`), `tok_per_w = throughput / watts`, peak VRAM (`vram_used_mib`), peak active GPU lanes (`active_slots_peak`), and live peak decode rate (`peak_agg_tps`).
+- During execution, `cli/runner.vok` samples `/monitor/data` (when exposed by a Vok server) and `@vok/hw/device` telemetry via `cli/probe.vok` (NVML on NVIDIA GPUs, Linux `hwmon`/sysfs on AMD GPUs) every 200 ms to capture sustained board power (`watts`), `tok_per_w = throughput / watts`, peak VRAM (`vram_used_mib`), peak active GPU lanes (`active_slots_peak`), and live peak decode rate (`peak_agg_tps`).
 - Passing `--ui`, `--record out.mp4`, or `--thumb out.png` streams the exact same runner telemetry through `cli/studio.vok` to render an adaptive live grid, wall-clock 1.0× H.264 1080p MP4 recording, and 1280×720 thumbnail with zero duplicate measurement paths.
 - Official-tool runs (`cli`, `monitor`) link directly to the authenticated submitter's GitHub `@username` and avatar.
 - Curated external reports (`curated`) — such as Reddit, GitHub, or vendor benchmarks — require an explicit `source_label` and clickable HTTP(S) `source_url`, added only by moderators via `/moderate` or `POST /api/v1/ingest`.

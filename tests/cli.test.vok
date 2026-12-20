@@ -16,6 +16,8 @@ import * as Engines from "../cli/engines.vok";
 import * as Runner from "../cli/runner.vok";
 import * as Report from "../cli/report.vok";
 import * as Studio from "../cli/studio.vok";
+import * as AuthCli from "../cli/auth_cli.vok";
+import * as Gates from "../common/gates.vok";
 import * as Store from "../web/store.vok";
 import * as Schema from "../web/schema.vok";
 import * as Seed from "../web/seed.vok";
@@ -28,8 +30,19 @@ test("dynamic challenge correctness verifiers pass matching outputs and reject s
 
     expect(Suite.verifyGate(gates[0], "The result is 554.").passed).toBe(true);
     expect(Suite.verifyGate(gates[0], "482").passed).toBe(false);
+    // Exact integer matching rejects substrings inside larger/decimal numbers.
+    expect(Suite.verifyGate(gates[0], "5540").passed).toBe(false);
+    expect(Suite.verifyGate(gates[0], "1554").passed).toBe(false);
+    expect(Suite.verifyGate(gates[0], "554.5").passed).toBe(false);
+
+    // Reasoning blocks are stripped and long answers (>512 bytes) preserve client/server parity.
+    const longArith = "<think>5540 wrong</think>554\n" + "step ".repeat(140);
+    const longRes = Suite.verifyGate(gates[0], longArith);
+    expect(longRes.passed).toBe(true);
+    expect(Gates.verifyGateAnswer("arithmetic", longRes.rawOutput, "554", 0).passed).toBe(true);
 
     expect(Suite.verifyGate(gates[1], `{"engine":"vllm","status":"ok","count":777}`).passed).toBe(true);
+    expect(Suite.verifyGate(gates[1], `<think>{"bad":1}</think>{"engine":"vllm","status":"ok","count":777}`).passed).toBe(true);
     expect(Suite.verifyGate(gates[1], `{"engine":"vllm","status":"ok","count":42}`).passed).toBe(false);
 
     expect(Suite.verifyGate(gates[2], "Passkey: VOK-COBALT-5511").passed).toBe(true);
@@ -340,6 +353,11 @@ test("swarm suite scales dynamically to any concurrency up to MAX_SLOTS with uni
     expect(swarm512[0].slots).toBe(512);
     expect(swarm512[0].maxTokens).toBe(300);
 
+    // Explicit --prompt-set systems is honored in swarm mode.
+    const swarmSystems = Suite.buildSuite("swarm", [4], "systems", 0, 0);
+    expect(swarmSystems.length).toBe(1);
+    expect(swarmSystems[0].prompts[0].startsWith("Request #1")).toBe(true);
+
     expect(Schema.defaultWorkloadForSlots(512)).toBe("parallel-512x");
     expect(Schema.defaultWorkloadForSlots(256)).toBe("parallel-256x");
     expect(Schema.defaultWorkloadForSlots(96)).toBe("parallel-96x");
@@ -380,13 +398,85 @@ test("live studio computes adaptive grids for any concurrency and serves live st
         ev.totalSlots = 64;
         ev.tokens = 420;
         h.events.push(ev);
+        // workload_done alone must NOT mark the recording finished before suite_done.
+        let wdone = Runner.emptyLiveEvent("workload_done");
+        wdone.workloadId = "parallel-64x";
+        wdone.done = true;
+        h.events.push(wdone);
         Task.sleep(100);
+        expect(h.finishedFlag.load()).toBe(0);
         const dash = Studio.studioDashboardHtml();
         const thumb = Studio.studioThumbHtml();
         expect(dash.includes("/state")).toBe(true);
         expect(thumb.includes("/mid.png")).toBe(true);
     } finally {
+        // finishStudio without suite_done must set stopFlag and return promptly without hanging.
         expect(Studio.finishStudio(h)).toBe("");
+        expect(h.stopFlag.load()).toBe(1);
+    }
+});
+
+test("endpoint-bound saved token, 400 fallback, missing usage approx tokens, and agents stagger exclusion", () => {
+    const saved: AuthCli.SavedAuth = {
+        endpoint: "https://bench.vok.sh", token: "gb_test_abc", login: "alice", name: "Alice", avatarUrl: ""
+    };
+    expect(AuthCli.resolveTokenForEndpoint("", "https://bench.vok.sh/", saved)).toBe("gb_test_abc");
+    expect(AuthCli.resolveTokenForEndpoint("", "https://other.example", saved)).toBe("");
+
+    let sawNoThinking = false;
+    let overflowCalls: i64 = 0;
+    let fallbackCalls: i64 = 0;
+    const l = sys.listen("127.0.0.1", 0);
+    const p = l.port();
+    const t = Task.spawn((): i64 => {
+        try {
+            Http.serve(l, (req: Request): Response => {
+                if (Http.pathOf(req) === "/v1/chat/completions") {
+                    const body = string(req.body);
+                    if (body.includes("OVERFLOW_TEST")) {
+                        overflowCalls += 1;
+                        return Http.json(400, utf8(`{"error":"maximum context length exceeded"}`));
+                    }
+                    if (body.includes("FALLBACK_TEST")) {
+                        fallbackCalls += 1;
+                        if (body.includes("chat_template_kwargs")) {
+                            return Http.json(400, utf8(`{"error":"unknown field chat_template_kwargs"}`));
+                        }
+                        sawNoThinking = !body.includes("chat_template_kwargs");
+                        return Http.json(200, utf8(`{"choices":[{"message":{"content":"hello world from fallback"}}]}`));
+                    }
+                    if (body.includes("NO_USAGE_SSE")) {
+                        const sse = [
+                            `data: {"choices":[{"delta":{"content":"one two three four five six seven eight"}}]}`,
+                            `data: [DONE]`,
+                            ""
+                        ].join("\n\n");
+                        return { status: 200, headers: [Header("content-type", "text/event-stream")], body: utf8(sse) };
+                    }
+                }
+                return Http.text(404, "not found");
+            });
+        } catch {}
+        return 0;
+    });
+
+    try {
+        const over = Runner.streamChat(`http://127.0.0.1:${p}`, "", "m", "OVERFLOW_TEST", 32, true);
+        expect(over.ok).toBe(false);
+        expect(overflowCalls).toBe(1);
+
+        const fb = Runner.streamChat(`http://127.0.0.1:${p}`, "", "m", "FALLBACK_TEST", 32, true);
+        expect(fb.ok).toBe(true);
+        expect(fallbackCalls).toBe(2);
+        expect(sawNoThinking).toBe(true);
+
+        const sseNoUsage = Runner.streamChat(`http://127.0.0.1:${p}`, "", "m", "NO_USAGE_SSE", 32, false);
+        expect(sseNoUsage.ok).toBe(true);
+        expect(sseNoUsage.chunkCount).toBe(1);
+        expect(sseNoUsage.completionTokens > 1).toBe(true);
+    } finally {
+        l.dispose();
+        void(t);
     }
 });
 test("a single lane keeps solo and prefill workloads without queueing parallel requests", () => {
