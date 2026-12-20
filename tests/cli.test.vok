@@ -23,6 +23,7 @@ import * as Schema from "../web/schema.vok";
 import * as Seed from "../web/seed.vok";
 import * as Auth from "../web/auth.vok";
 import * as WebServer from "../web/server.vok";
+import {vokbenchApp} from "../main.vok";
 
 test("dynamic challenge correctness verifiers pass matching outputs and reject stale/wrong values", () => {
     const gates = Suite.dynamicCorrectnessGates(true, 19, 27, 41, 777, "VOK-COBALT-5511");
@@ -496,4 +497,34 @@ test("the full suite ends with agents: every lane its own prompt, at the largest
     const seen = new Set<string>();
     for (const p of last.prompts) { expect(seen.add(p.byteSlice(0, 40))).toBe(true); }
     expect(Suite.buildSuite("quick", [4]).some(w => w.kind === "agents")).toBe(false);
+});
+
+test("vokbench declarative CLI supports help, version, bounds, choice validation, and typo hints", () => {
+    const app = vokbenchApp();
+    const helpRes = app.exec(["--help"]);
+    expect(helpRes.code).toBe(0);
+    expect(helpRes.out.includes("vokbench")).toBe(true);
+    expect(helpRes.out.includes("serve")).toBe(true);
+    expect(helpRes.out.includes("run")).toBe(true);
+
+    const verRes = app.exec(["--version"]);
+    expect(verRes.code).toBe(0);
+    expect(verRes.out.includes("vokbench")).toBe(true);
+
+    const runHelp = app.exec(["run", "--help"]);
+    expect(runHelp.code).toBe(0);
+    expect(runHelp.out.includes("--suite")).toBe(true);
+    expect(runHelp.out.includes("--prompt-set")).toBe(true);
+
+    const badSuite = app.exec(["run", "--url", "http://127.0.0.1:8000", "--suite", "invalid"]);
+    expect(badSuite.code).toBe(2);
+    expect(badSuite.err.includes("--suite")).toBe(true);
+
+    const badPort = app.exec(["serve", "--port", "70000"]);
+    expect(badPort.code).toBe(2);
+    expect(badPort.err.includes("--port")).toBe(true);
+
+    const typo = app.exec(["proeb"]);
+    expect(typo.code).toBe(2);
+    expect(typo.err.includes("probe")).toBe(true);
 });

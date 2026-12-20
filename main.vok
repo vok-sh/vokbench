@@ -17,7 +17,7 @@ import * as Task from "vok/task";
 import * as Http from "vok/http";
 import * as JsonMod from "vok/json";
 import * as Text from "vok/text";
-import * as Flags from "vok/flags";
+import * as Cli from "vok/cli";
 import * as Probe from "./cli/probe.vok";
 import * as Runner from "./cli/runner.vok";
 import * as Report from "./cli/report.vok";
@@ -30,56 +30,7 @@ import * as WebServer from "./web/server.vok";
 
 const DEFAULT_ENDPOINT = "https://bench.vok.sh";
 
-function printHelp(): void {
-    console.log(
-        `vokbench ${VERSION} — Open-Source Cross-Engine LLM Inference Benchmark Platform\n\n` +
-        "Usage:\n" +
-        "  vokbench login  [--gh | --github-token TOK] [--endpoint https://bench.vok.sh]\n" +
-        "  vokbench whoami\n" +
-        "  vokbench logout\n" +
-        "  vokbench run    --url http://127.0.0.1:8000 [options]\n" +
-        "  vokbench probe  [--json]\n" +
-        "  vokbench serve  [--port 8810] [--listen 127.0.0.1] [--db bench.db] [--import PATH] [--origin URL]\n" +
-        "  vokbench submit <report.json> [--endpoint https://bench.vok.sh] [--token TOKEN]\n" +
-        "  vokbench sync   <catalog.json> | --pull [--all] [--out FILE] [--endpoint URL] [--token TOKEN]\n" +
-        "  vokbench help\n\n" +
-        "Run options (all metadata auto-detected from Vok, llama.cpp, Ollama, vLLM, SGLang, MLX, Basalt…):\n" +
-        "  --url URL            Target OpenAI-compatible server base URL (required)\n" +
-        "  --model ID           Override auto-detected model identifier\n" +
-        "  --engine NAME        Override auto-detected engine name\n" +
-        "  --engine-version V   Override auto-detected engine version or commit\n" +
-        "  --quant Q            Override auto-detected quantization (NVFP4, MX4, FP8, Q4_K_M, MLX-4bit…)\n" +
-        "  --kv K               Override KV cache format (auto, F16, FP8, Q8, Q4, NV4)\n" +
-        "  --draft D            Override speculative / draft method (DFlash 2, MTP, n-gram, none)\n" +
-        "  --suite quick|full|swarm  Benchmark suite profile (default: quick; swarm auto-scales to server slots)\n" +
-        "  --prompt-set NAME         Prompt pool: systems | polyglot (16 langs x 16 modules x 4 variants = 1,024 unique)\n" +
-        "  --max-tokens N            Override per-request max_tokens\n" +
-        "  --no-thinking             Pass chat_template_kwargs.enable_thinking=false (default for swarm)\n" +
-        `  --concs "4,8,16,32"       Concurrency levels (1..${MAX_SLOTS}). Use 1 for solo and prefill only.\n` +
-        "  --api-key KEY        Optional Bearer API key for the target LLM server\n" +
-        "  --submitter HANDLE   Optional submitter label recorded in local JSON report\n" +
-        "  --command CMD        Reproducible launch command recorded in report\n" +
-        "  --notes TEXT         Methodology notes recorded in report\n" +
-        "  --out FILE                Write canonical JSON report to FILE\n" +
-        "  --md                      Print Markdown benchmark report table to stdout\n" +
-        "  --ui [--ui-port PORT]     Launch live adaptive browser dashboard during run\n" +
-        "  --record FILE.mp4         Record 1.0x real-time 1080p MP4 video via Chrome CDP + ffmpeg\n" +
-        "  --record-page URL         Record that page (such as the server's /monitor) instead of the Studio dashboard\n" +
-        "  --thumb FILE.png          Render 1280x720 publication thumbnail PNG with verified metrics\n" +
-        "  --submit                  Run live server challenge attestation and submit to --endpoint (requires `vokbench login`)\n" +
-        "  --endpoint URL       VokBench server URL (default: https://bench.vok.sh)\n" +
-        "  --token TOKEN        Personal VokBench token (`gb_...`; defaults to ~/.config/vokbench/auth.json)\n"
-    );
-}
-
-function parseFlagsOrFail(args: Vec<string>, valued: Vec<string>, switches: Vec<string>): Flags.Flags {
-    try {
-        return Flags.parse(args, valued, [...switches, "-h", "--help"]);
-    } catch (e) {
-        sys.fail(e);
-        return { words: [], names: [], values: [] };
-    }
-}
+function failMsg(ctx: Cli.Context, msg: string): i64 { ctx.error(`error: ${msg}`); return 1; }
 
 function parseConcs(raw: string): Vec<i64> throws string {
     let out: Vec<i64> = [];
@@ -96,414 +47,345 @@ function parseConcs(raw: string): Vec<i64> throws string {
     return out;
 }
 
-function cmdLogin(args: Vec<string>): void {
-    const f = parseFlagsOrFail(args, ["--endpoint", "--github-token"], ["--gh"]);
-    if (f.has("-h") || f.has("--help")) { printHelp(); return; }
-    if (f.words.length > 0) { sys.fail(`Unexpected login argument: ${f.words[0]}`); return; }
-    const endpoint = f.text("--endpoint", (sys.environment("VOKBENCH_ENDPOINT") ?? DEFAULT_ENDPOINT).trim());
-    const useGh = f.has("--gh");
-    const ghToken = f.text("--github-token", "");
+function cmdLogin(ctx: Cli.Context): i64 throws string {
+    const endpoint = ctx.text("endpoint").trim();
+    const useGh = ctx.flag("gh");
+    const ghToken = ctx.text("github-token");
     try {
         const auth = ghToken !== ""
             ? AuthCli.loginWithGithubToken(endpoint, ghToken)
             : (useGh ? AuthCli.loginViaGhCli(endpoint) : AuthCli.loginViaBrowser(endpoint));
-        console.log(`Signed in to ${auth.endpoint} as @${auth.login} (${auth.name}).`);
-        console.log(`Credentials saved to ${AuthCli.authFilePath()}`);
+        ctx.line(`Signed in to ${auth.endpoint} as @${auth.login} (${auth.name}).`);
+        ctx.line(`Credentials saved to ${AuthCli.authFilePath()}`);
+        return 0;
     } catch (e) {
-        sys.fail(`Login failed: ${e}`);
+        return failMsg(ctx, `Login failed: ${e}`);
     }
 }
 
-function cmdWhoami(): void {
+function cmdWhoami(ctx: Cli.Context): i64 throws string {
     const saved = AuthCli.loadSavedAuth();
     if (saved === undefined) {
-        console.log("Not signed in. Run `vokbench login` (browser GitHub sign-in) or `vokbench login --gh`.");
-        return;
+        ctx.line("Not signed in. Run `vokbench login` (browser GitHub sign-in) or `vokbench login --gh`.");
+        return 0;
     }
     const s = saved!;
-    console.log(`GitHub user: @${s.login} (${s.name})`);
-    console.log(`Endpoint:    ${s.endpoint}`);
-    console.log(`Auth file:   ${AuthCli.authFilePath()}`);
+    ctx.line(`GitHub user: @${s.login} (${s.name})`);
+    ctx.line(`Endpoint:    ${s.endpoint}`);
+    ctx.line(`Auth file:   ${AuthCli.authFilePath()}`);
+    return 0;
 }
 
-function cmdLogout(): void {
+function cmdLogout(ctx: Cli.Context): i64 throws string {
     const res = AuthCli.logout();
     if (!res.hadCredentials) {
-        console.log("No saved VokBench credentials found.");
+        ctx.line("No saved VokBench credentials found.");
     } else if (res.revokedRemote) {
-        console.log("Signed out and revoked saved VokBench token.");
+        ctx.line("Signed out and revoked saved VokBench token.");
     } else {
-        console.log("Signed out locally (remote token revocation was not confirmed).");
+        ctx.line("Signed out locally (remote token revocation was not confirmed).");
     }
+    return 0;
 }
 
-function cmdProbe(args: Vec<string>): void {
-    const f = parseFlagsOrFail(args, [], ["--json"]);
-    if (f.has("-h") || f.has("--help")) { printHelp(); return; }
-    if (f.words.length > 0) { sys.fail(`Unexpected probe argument: ${f.words[0]}`); return; }
+function cmdProbe(ctx: Cli.Context): i64 throws string {
     const hw = Probe.probeHardware();
-    if (f.has("--json")) {
-        console.log(Probe.encodeHardwareJson(hw));
-    } else {
-        console.log(Probe.formatHardwareText(hw));
-    }
+    ctx.line(ctx.json ? Probe.encodeHardwareJson(hw) : Probe.formatHardwareText(hw));
+    return 0;
 }
 
-function cmdServe(args: Vec<string>): void {
-    const f = parseFlagsOrFail(args, ["--port", "--listen", "--db", "--import", "--origin"], []);
-    if (f.has("-h") || f.has("--help")) { printHelp(); return; }
-    if (f.words.length > 0) { sys.fail(`Unexpected serve argument: ${f.words[0]}`); return; }
-
-    const envPortRaw = (sys.environment("VOKBENCH_PORT") ?? "8810").trim();
-    const envPort = Text.parseI64(envPortRaw).valueOr(-1);
-    if (envPort < 1 || envPort > 65535) { sys.fail(`Invalid VOKBENCH_PORT: ${envPortRaw}`); return; }
-    let port = envPort;
-    try {
-        if (f.has("--port")) { port = f.whole("--port", envPort); }
-    } catch (e) { sys.fail(e); return; }
-    if (port < 1 || port > 65535) { sys.fail(`--port must be between 1 and 65535, not ${port}`); return; }
-
-    const listen = f.text("--listen", (sys.environment("VOKBENCH_LISTEN") ?? "127.0.0.1").trim());
-    const dbPath = f.text("--db", (sys.environment("VOKBENCH_DB") ?? "bench.db").trim());
-    const importPath = f.text("--import", (sys.environment("VOKBENCH_IMPORT_FILE") ?? sys.environment("VOKBENCH_IMPORT") ?? "").trim());
-    const originArg = f.text("--origin", "");
-
+function cmdServe(ctx: Cli.Context): i64 throws string {
+    const port = ctx.int("port");
+    const listen = ctx.text("listen").trim();
+    const dbPath = ctx.text("db").trim();
+    let importPath = ctx.text("import").trim();
+    if (importPath === "") { importPath = (sys.environment("VOKBENCH_IMPORT") ?? "").trim(); }
+    const originArg = ctx.text("origin");
     let store: Sql.Database;
-    try {
-        store = Sql.open(dbPath);
-    } catch (e) { sys.fail(e.message); return; }
-
+    try { store = Sql.open(dbPath); } catch (e) { return failMsg(ctx, e.message); }
     const defaultOrigin = originArg !== "" ? originArg : `http://${listen === "0.0.0.0" ? "127.0.0.1" : listen}:${port}`;
     const authCfg = Auth.loadConfig(defaultOrigin);
     let built: WebServer.BuiltBench;
-    try {
-        built = WebServer.buildApplication(store, "data", importPath, authCfg);
-    } catch (e) { sys.fail(e); return; }
+    try { built = WebServer.buildApplication(store, "data", importPath, authCfg); } catch (e) { return failMsg(ctx, e); }
     Task.pause();
     void(Task.spawn((): void => {
-        while (true) {
-            void(Auth.refreshRepoStars(authCfg.githubApiUrl, "vok-sh/vokbench"));
-            Task.sleep(600000);
-        }
+        while (true) { void(Auth.refreshRepoStars(authCfg.githubApiUrl, "vok-sh/vokbench")); Task.sleep(600000); }
     }));
     void(Task.spawn((): bool => Track.runTrackWorker()));
-
     const configuredHost = sys.environment("LISTEN") ?? sys.environment("HOST") ?? "127.0.0.1";
     const configuredPort = Text.parseI64((sys.environment("PORT") ?? "").trim()).valueOr(-1);
     if (listen === configuredHost && (configuredPort <= 0 || configuredPort === port)) {
-        console.log(`VokBench ${VERSION} listening on http://${listen}:${port} (db=${dbPath}, origin=${authCfg.origin})`);
+        ctx.line(`VokBench ${VERSION} listening on http://${listen}:${port} (db=${dbPath}, origin=${authCfg.origin})`);
         const code = built.app.listen(port);
-        if (code !== 0) { sys.fail(`Server exited with status ${code}`); }
-        return;
+        if (code !== 0) { return failMsg(ctx, `Server exited with status ${code}`); }
+        return 0;
     }
-
     let listener: Listener;
     try { listener = sys.listen(listen, port); } catch (e) {
-        sys.fail(`Could not listen on ${listen}:${port}: ${e.message()}`);
-        return;
+        return failMsg(ctx, `Could not listen on ${listen}:${port}: ${e.message()}`);
     }
     const hosted = built.app.hosted();
-    console.log(`VokBench ${VERSION} listening on http://${listen}:${port} (db=${dbPath}, origin=${authCfg.origin})`);
-    try {
-        void(Http.serve(listener, Http.whole(hosted.answer)));
-    } catch (e) {
-        sys.fail(`Server stopped with error: ${e.message()}`);
+    ctx.line(`VokBench ${VERSION} listening on http://${listen}:${port} (db=${dbPath}, origin=${authCfg.origin})`);
+    try { void(Http.serve(listener, Http.whole(hosted.answer))); } catch (e) {
+        return failMsg(ctx, `Server stopped with error: ${e.message()}`);
     }
+    return 0;
 }
 
-function printReceipts(receipts: Vec<Report.SubmitReceipt>): bool {
+function printReceipts(ctx: Cli.Context, receipts: Vec<Report.SubmitReceipt>): bool {
     let allOk = true;
     for (const r of receipts) {
         if (r.ok) {
             const mode = r.updated ? "updated" : "new";
             const flagStr = r.autoFlagged ? " (auto-flagged for review)" : "";
-            console.log(`Submitted ${r.workload}: ${r.id} [${mode}, ${r.status}]${flagStr} -> ${r.url}`);
+            ctx.line(`Submitted ${r.workload}: ${r.id} [${mode}, ${r.status}]${flagStr} -> ${r.url}`);
         } else {
             allOk = false;
-            sys.printError(`Failed submitting ${r.workload}: ${r.error}`);
+            ctx.error(`Failed submitting ${r.workload}: ${r.error}`);
         }
     }
     return allOk;
 }
 
-function cmdRun(args: Vec<string>): void {
-    const f = parseFlagsOrFail(
-        args,
-        [
-            "--url", "--model", "--engine", "--engine-version", "--quant", "--kv", "--draft",
-            "--suite", "--prompt-set", "--max-tokens", "--concs", "--api-key", "--submitter",
-            "--command", "--notes", "--out", "--ui-port", "--record", "--record-page", "--thumb",
-            "--endpoint", "--token"
-        ],
-        ["--no-thinking", "--ui", "--md", "--submit"]
-    );
-    if (f.has("-h") || f.has("--help")) { printHelp(); return; }
-    if (f.words.length > 0) { sys.fail(`Unexpected run argument: ${f.words[0]}`); return; }
+function startRunStudio(
+    doUi: bool, uiPort: i64, recordPath: string, recordPage: string, thumbPath: string
+): Option<Studio.StudioHandle> throws string {
+    if (!doUi && recordPath === "" && thumbPath === "") { return undefined; }
+    const h = Studio.startStudio({ ui: doUi, uiPort, recordPath, recordPage, thumbPath });
+    sys.printError(`[vokbench] Live Studio UI: http://127.0.0.1:${h.port}`);
+    if (recordPath !== "") { sys.printError(`[vokbench] Recording 1.0x real-time 1080p MP4 -> ${recordPath}`); }
+    if (thumbPath !== "") { sys.printError(`[vokbench] Rendering 1280x720 thumbnail -> ${thumbPath}`); }
+    if (recordPath !== "" || thumbPath !== "") { Task.sleep(1000); }
+    return h;
+}
 
-    const url = f.text("--url", "");
-    const model = f.text("--model", "");
-    const engine = f.text("--engine", "");
-    const engineVersion = f.text("--engine-version", "");
-    const quant = f.text("--quant", "");
-    const kvFormat = f.text("--kv", "");
-    const draftMethod = f.text("--draft", "");
-    const suite = f.text("--suite", "quick").trim().toLowerCase();
-    if (!["quick", "full", "swarm"].includes(suite)) {
-        sys.fail(`Unknown --suite "${suite}" (expected quick, full, or swarm).`);
-        return;
-    }
-    const promptSet = f.text("--prompt-set", "").trim().toLowerCase();
-    if (promptSet !== "" && promptSet !== "systems" && promptSet !== "polyglot") {
-        sys.fail(`Unknown --prompt-set "${promptSet}" (expected systems or polyglot).`);
-        return;
-    }
-
-    let maxTokensOverride: i64 = 0;
-    try {
-        if (f.has("--max-tokens")) {
-            maxTokensOverride = f.whole("--max-tokens", 0);
-            if (maxTokensOverride < 1) { sys.fail("--max-tokens must be at least 1."); return; }
-        }
-    } catch (e) { sys.fail(e); return; }
-
-    let concs: Vec<i64> = [];
-    if (f.has("--concs")) {
-        try { concs = parseConcs(f.text("--concs", "")); } catch (e) { sys.fail(e); return; }
-    }
-    if (suite === "swarm" && concs.length === 1 && concs[0] === 1) {
-        sys.fail("The swarm suite needs concurrency of at least 2.");
-        return;
-    }
-
-    let uiPort: i64 = 0;
-    try {
-        if (f.has("--ui-port")) {
-            uiPort = f.whole("--ui-port", 0);
-            if (uiPort < 1 || uiPort > 65535) { sys.fail(`--ui-port must be between 1 and 65535, not ${uiPort}`); return; }
-        }
-    } catch (e) { sys.fail(e); return; }
-
-    const doUi = f.has("--ui") || f.has("--ui-port");
-    const noThinkingSet = f.has("--no-thinking");
-    const apiKey = f.text("--api-key", (sys.environment("OPENAI_API_KEY") ?? "").trim());
-    const submitter = f.text("--submitter", "");
-    const command = f.text("--command", "");
-    const notes = f.text("--notes", "");
-    const outPath = f.text("--out", "");
-    const showMd = f.has("--md");
-    const recordPath = f.text("--record", "");
-    const thumbPath = f.text("--thumb", "");
-    const recordPage = f.text("--record-page", "");
-    const doSubmit = f.has("--submit");
-    const endpoint = f.text("--endpoint", (sys.environment("VOKBENCH_ENDPOINT") ?? DEFAULT_ENDPOINT).trim());
-    const flagToken = f.text("--token", "");
-
-    if (url.trim() === "") {
-        sys.fail("Missing required --url http://127.0.0.1:8000 argument. Run `vokbench help` for usage.");
-        return;
-    }
-
-    const token = AuthCli.resolveTokenForEndpoint(flagToken, endpoint);
-    if (doSubmit && token === "") {
-        sys.fail(`GitHub sign-in for ${endpoint} is required to submit benchmarks. Run \`vokbench login --endpoint ${endpoint}\` first.`);
-        return;
-    }
-
-    let studio: Option<Studio.StudioHandle> = undefined;
-    if (doUi || recordPath !== "" || thumbPath !== "") {
+function writeAndSubmitReport(
+    ctx: Cli.Context, report: Runner.BenchReport, outPath: string, showMd: bool, doSubmit: bool, endpoint: string, token: string
+): i64 {
+    const encoded = Report.encodeReport(report);
+    if (outPath !== "") {
         try {
-            const h = Studio.startStudio({ ui: doUi, uiPort, recordPath, recordPage, thumbPath });
-            studio = h;
-            sys.printError(`[vokbench] Live Studio UI: http://127.0.0.1:${h.port}`);
-            if (recordPath !== "") { sys.printError(`[vokbench] Recording 1.0x real-time 1080p MP4 -> ${recordPath}`); }
-            if (thumbPath !== "") { sys.printError(`[vokbench] Rendering 1280x720 thumbnail -> ${thumbPath}`); }
-            if (recordPath !== "" || thumbPath !== "") { Task.sleep(1000); }
-        } catch (e) {
-            sys.fail(`Studio failed to start: ${e}`);
-            return;
-        }
+            sys.replaceFile(outPath, utf8(`${encoded}\n`));
+            sys.printError(`Wrote canonical JSON report to ${outPath}`);
+        } catch (e) { return failMsg(ctx, `Could not write ${outPath}: ${e.message()}`); }
     }
+    ctx.line(showMd || outPath !== "" ? Report.renderMarkdown(report) : encoded);
+    if (doSubmit) {
+        try {
+            const receipts = Report.submitReport(report, endpoint, token);
+            if (!printReceipts(ctx, receipts)) { return 1; }
+        } catch (e) { return failMsg(ctx, `Submission failed: ${e}`); }
+    }
+    if (report.exactPass <= 0) { return failMsg(ctx, "Correctness gate verification failed (exact_pass=0)."); }
+    return 0;
+}
 
+function cmdRun(ctx: Cli.Context): i64 throws string {
+    const url = ctx.text("url").trim();
+    if (url === "") { return failMsg(ctx, "Missing required --url http://127.0.0.1:8000 argument."); }
+    const suite = ctx.text("suite").trim().toLowerCase();
+    const promptSet = ctx.text("prompt-set").trim().toLowerCase();
+    const maxTokensOverride = ctx.int("max-tokens", 0);
+    let concs: Vec<i64> = [];
+    if (ctx.has("concs")) { try { concs = parseConcs(ctx.text("concs")); } catch (e) { return failMsg(ctx, e); } }
+    if (suite === "swarm" && concs.length === 1 && concs[0] === 1) {
+        return failMsg(ctx, "The swarm suite needs concurrency of at least 2.");
+    }
+    const doSubmit = ctx.flag("submit");
+    const endpoint = ctx.text("endpoint").trim();
+    const token = AuthCli.resolveTokenForEndpoint(ctx.text("token"), endpoint);
+    if (doSubmit && token === "") {
+        return failMsg(ctx, `GitHub sign-in for ${endpoint} is required to submit benchmarks. Run \`vokbench login --endpoint ${endpoint}\` first.`);
+    }
+    const recordPath = ctx.text("record");
+    const thumbPath = ctx.text("thumb");
+    let studio: Option<Studio.StudioHandle> = undefined;
+    try {
+        studio = startRunStudio(ctx.flag("ui") || ctx.has("ui-port"), ctx.int("ui-port", 0), recordPath, ctx.text("record-page"), thumbPath);
+    } catch (e) { return failMsg(ctx, `Studio failed to start: ${e}`); }
     const chalFetcher: Option<() => Runner.ChallengeParams throws string> = doSubmit
         ? ((): Runner.ChallengeParams throws string => {
             sys.printError(`[vokbench] requesting live anti-tamper challenge from ${endpoint}...`);
             return Report.fetchChallenge(endpoint, token);
         })
         : undefined;
-
     let report: Runner.BenchReport;
     try {
         report = Runner.runSuite({
-            url, model, engine, engineVersion, quant, kvFormat, draftMethod,
-            suite, concs, apiKey, submitter, command, notes, quiet: false,
-            challenge: undefined,
-            challengeFetcher: chalFetcher,
+            url, model: ctx.text("model"), engine: ctx.text("engine"), engineVersion: ctx.text("engine-version"),
+            quant: ctx.text("quant"), kvFormat: ctx.text("kv"), draftMethod: ctx.text("draft"), suite, concs,
+            apiKey: ctx.text("api-key").trim(), submitter: ctx.text("submitter"), command: ctx.text("command"),
+            notes: ctx.text("notes"), quiet: false, challenge: undefined, challengeFetcher: chalFetcher,
             promptSet: promptSet !== "" ? promptSet : undefined,
             maxTokensOverride: maxTokensOverride > 0 ? maxTokensOverride : undefined,
-            noThinking: noThinkingSet ? true : undefined,
+            noThinking: ctx.flag("no-thinking") ? true : undefined,
             events: studio !== undefined ? studio!.events : undefined
         });
     } catch (e) {
         if (studio !== undefined) { void(Studio.finishStudio(studio!)); }
-        sys.fail(`Benchmark failed: ${e}`);
-        return;
+        return failMsg(ctx, `Benchmark failed: ${e}`);
     }
-
     if (studio !== undefined) {
         const sErr = Studio.finishStudio(studio!);
-        if (sErr !== "") {
-            sys.printError(`[vokbench] Studio media warning: ${sErr}`);
-        } else {
+        if (sErr !== "") { sys.printError(`[vokbench] Studio media warning: ${sErr}`); }
+        else {
             if (recordPath !== "") { sys.printError(`[vokbench] Saved 1.0x real-time video: ${recordPath}`); }
             if (thumbPath !== "") { sys.printError(`[vokbench] Saved thumbnail: ${thumbPath}`); }
         }
     }
-
-    const encoded = Report.encodeReport(report);
-    if (outPath !== "") {
-        try {
-            sys.replaceFile(outPath, utf8(`${encoded}\n`));
-            sys.printError(`Wrote canonical JSON report to ${outPath}`);
-        } catch (e) {
-            sys.fail(`Could not write ${outPath}: ${e.message()}`);
-            return;
-        }
-    }
-
-    if (showMd) {
-        console.log(Report.renderMarkdown(report));
-    } else if (outPath === "") {
-        console.log(encoded);
-    } else {
-        console.log(Report.renderMarkdown(report));
-    }
-
-    if (doSubmit) {
-        try {
-            const receipts = Report.submitReport(report, endpoint, token);
-            if (!printReceipts(receipts)) { sys.exit(1); return; }
-        } catch (e) {
-            sys.fail(`Submission failed: ${e}`);
-            return;
-        }
-    }
-
-    if (report.exactPass <= 0) {
-        sys.fail("Correctness gate verification failed (exact_pass=0).");
-    }
+    return writeAndSubmitReport(ctx, report, ctx.text("out"), ctx.flag("md"), doSubmit, endpoint, token);
 }
 
-function cmdSubmit(args: Vec<string>): void {
-    const f = parseFlagsOrFail(args, ["--endpoint", "--token"], []);
-    if (f.has("-h") || f.has("--help")) { printHelp(); return; }
-    if (f.words.length > 1) { sys.fail(`Unexpected submit argument: ${f.words[1]}`); return; }
-    const reportPath = f.words.length > 0 ? f.words[0] : "";
-    const endpoint = f.text("--endpoint", (sys.environment("VOKBENCH_ENDPOINT") ?? DEFAULT_ENDPOINT).trim());
-    const flagToken = f.text("--token", "");
-
-    if (reportPath === "") {
-        sys.fail("Usage: vokbench submit <report.json> [--endpoint https://bench.vok.sh] [--token TOKEN]");
-        return;
-    }
-    const token = AuthCli.resolveTokenForEndpoint(flagToken, endpoint);
+function cmdSubmit(ctx: Cli.Context): i64 throws string {
+    const reportPath = ctx.arg("report");
+    const endpoint = ctx.text("endpoint").trim();
+    const token = AuthCli.resolveTokenForEndpoint(ctx.text("token"), endpoint);
     if (token === "") {
-        sys.fail(`GitHub sign-in for ${endpoint} is required. Run \`vokbench login --endpoint ${endpoint}\` first.`);
-        return;
+        return failMsg(ctx, `GitHub sign-in for ${endpoint} is required. Run \`vokbench login --endpoint ${endpoint}\` first.`);
     }
-    if (!sys.exists(reportPath)) {
-        sys.fail(`Report file not found: ${reportPath}`);
-        return;
-    }
+    if (!sys.exists(reportPath)) { return failMsg(ctx, `Report file not found: ${reportPath}`); }
     let raw = "";
-    try { raw = string(sys.readFile(reportPath)); } catch (e) { sys.fail(`Could not read ${reportPath}: ${e.message()}`); return; }
+    try { raw = string(sys.readFile(reportPath)); } catch (e) { return failMsg(ctx, `Could not read ${reportPath}: ${e.message()}`); }
     let report: Runner.BenchReport;
-    try { report = Report.parseReport(raw); } catch (e) { sys.fail(e); return; }
+    try { report = Report.parseReport(raw); } catch (e) { return failMsg(ctx, e); }
     if (report.challengeToken === "") {
-        sys.fail("This report has no live server challenge attestation. Run `vokbench run --url <server> --submit` so results are attested live.");
-        return;
+        return failMsg(ctx, "This report has no live server challenge attestation. Run `vokbench run --url <server> --submit` so results are attested live.");
     }
     try {
         const receipts = Report.submitReport(report, endpoint, token);
-        if (!printReceipts(receipts)) { sys.exit(1); }
-    } catch (e) {
-        sys.fail(`Submission failed: ${e}`);
-    }
+        return printReceipts(ctx, receipts) ? 0 : 1;
+    } catch (e) { return failMsg(ctx, `Submission failed: ${e}`); }
 }
 
-function cmdSync(args: Vec<string>): void {
-    const f = parseFlagsOrFail(args, ["--endpoint", "--token", "--out"], ["--pull", "--all"]);
-    if (f.has("-h") || f.has("--help")) { printHelp(); return; }
-    if (f.words.length > 1) { sys.fail(`Unexpected sync argument: ${f.words[1]}`); return; }
-    const catalogPath = f.words.length > 0 ? f.words[0] : "";
-    const doPull = f.has("--pull");
-    const includeAll = f.has("--all");
-    const outPath = f.text("--out", "");
-    const endpoint = f.text("--endpoint", (sys.environment("VOKBENCH_ENDPOINT") ?? DEFAULT_ENDPOINT).trim());
-    const flagToken = f.text("--token", "");
-
-    const token = AuthCli.resolveTokenForEndpoint(flagToken, endpoint);
+function cmdSync(ctx: Cli.Context): i64 throws string {
+    const catalogPath = ctx.arg("catalog");
+    const doPull = ctx.flag("pull");
+    const includeAll = ctx.flag("all");
+    const outPath = ctx.text("out");
+    const endpoint = ctx.text("endpoint").trim();
+    const token = AuthCli.resolveTokenForEndpoint(ctx.text("token"), endpoint);
     if (token === "") {
-        sys.fail(`Admin sign-in for ${endpoint} is required. Run \`vokbench login --endpoint ${endpoint}\` (or pass --token / VOKBENCH_TOKEN).`);
-        return;
+        return failMsg(ctx, `Admin sign-in for ${endpoint} is required. Run \`vokbench login --endpoint ${endpoint}\` (or pass --token / VOKBENCH_TOKEN).`);
     }
-
     if (doPull) {
         try {
             const pulled = Report.pullCatalog(endpoint, token, includeAll);
             if (outPath !== "") {
                 sys.replaceFile(outPath, utf8(`${pulled}\n`));
-                console.log(`Saved live DB catalog from ${endpoint} to ${outPath}`);
+                ctx.line(`Saved live DB catalog from ${endpoint} to ${outPath}`);
             } else {
-                console.log(pulled);
+                ctx.line(pulled);
             }
-        } catch (e) {
-            sys.fail(`${e}`);
-        }
-        return;
+            return 0;
+        } catch (e) { return failMsg(ctx, `${e}`); }
     }
-
     if (catalogPath === "") {
-        sys.fail("Usage: vokbench sync <catalog.json> [--endpoint https://bench.vok.sh] [--token TOKEN]\n   or: vokbench sync --pull [--all] [--out catalog.json]");
-        return;
+        return failMsg(ctx, "Pass CATALOG or --pull (run `vokbench sync --help`).");
     }
-    if (!sys.exists(catalogPath)) {
-        sys.fail(`Catalog file not found: ${catalogPath}`);
-        return;
-    }
+    if (!sys.exists(catalogPath)) { return failMsg(ctx, `Catalog file not found: ${catalogPath}`); }
     let raw = "";
-    try { raw = string(sys.readFile(catalogPath)); } catch (e) { sys.fail(`Could not read ${catalogPath}: ${e.message()}`); return; }
-    if (JsonMod.parse(raw).maybe() === undefined) {
-        sys.fail(`Invalid JSON in ${catalogPath}`);
-        return;
-    }
+    try { raw = string(sys.readFile(catalogPath)); } catch (e) { return failMsg(ctx, `Could not read ${catalogPath}: ${e.message()}`); }
+    if (JsonMod.parse(raw).maybe() === undefined) { return failMsg(ctx, `Invalid JSON in ${catalogPath}`); }
     try {
         const r = Report.syncCatalog(endpoint, token, raw);
-        console.log(
+        ctx.line(
             `Synced ${catalogPath} -> ${endpoint} (models=${r.models}, engines=${r.engines}, hardware=${r.hardware}, ` +
             `runs_created=${r.runsCreated}, runs_updated=${r.runsUpdated}, runs_removed=${r.runsRemoved})`
         );
-    } catch (e) {
-        sys.fail(`${e}`);
-    }
+        return 0;
+    } catch (e) { return failMsg(ctx, `${e}`); }
 }
 
-function main(): void {
+function runOptions(): Vec<Cli.Opt> {
+    return [
+        Cli.text("url", "Target OpenAI-compatible server base URL.", { required: true }),
+        Cli.text("model", "Override auto-detected model identifier."),
+        Cli.text("engine", "Override auto-detected engine name."),
+        Cli.text("engine-version", "Override auto-detected engine version or commit."),
+        Cli.text("quant", "Override auto-detected quantization (NVFP4, MX4, FP8, Q4_K_M, MLX-4bit…)."),
+        Cli.text("kv", "Override KV cache format (auto, F16, FP8, Q8, Q4, NV4)."),
+        Cli.text("draft", "Override speculative / draft method (DFlash 2, MTP, n-gram, none)."),
+        Cli.choice("suite", ["quick", "full", "swarm"], "Benchmark suite profile.", { defaultText: "quick" }),
+        Cli.choice("prompt-set", ["systems", "polyglot"], "Prompt pool: systems or polyglot."),
+        Cli.int("max-tokens", "Override per-request max_tokens.", { min: 1 }),
+        Cli.flag("no-thinking", "Pass chat_template_kwargs.enable_thinking=false."),
+        Cli.text("concs", `Concurrency levels (1..${MAX_SLOTS}).`),
+        Cli.text("api-key", "Optional Bearer API key for the target LLM server.", { env: "OPENAI_API_KEY" }),
+        Cli.text("submitter", "Optional submitter label recorded in local JSON report."),
+        Cli.text("command", "Reproducible launch command recorded in report."),
+        Cli.text("notes", "Methodology notes recorded in report."),
+        Cli.path("out", "Write canonical JSON report to FILE."),
+        Cli.flag("md", "Print Markdown benchmark report table to stdout."),
+        Cli.flag("ui", "Launch live adaptive browser dashboard during run."),
+        Cli.int("ui-port", "Live adaptive Studio HTTP port.", { min: 1, max: 65535 }),
+        Cli.path("record", "Record 1.0x real-time 1080p MP4 video via Chrome CDP + ffmpeg."),
+        Cli.text("record-page", "Record that page instead of the Studio dashboard."),
+        Cli.path("thumb", "Render 1280x720 publication thumbnail PNG with verified metrics."),
+        Cli.flag("submit", "Run live challenge attestation and submit to --endpoint."),
+        Cli.text("endpoint", "VokBench server URL.", { env: "VOKBENCH_ENDPOINT", defaultText: DEFAULT_ENDPOINT }),
+        Cli.text("token", "Personal VokBench token.")
+    ];
+}
+
+function endpointOpts(): Vec<Cli.Opt> {
+    return [
+        Cli.text("endpoint", "VokBench server URL.", { env: "VOKBENCH_ENDPOINT", defaultText: DEFAULT_ENDPOINT }),
+        Cli.text("token", "Personal VokBench token.")
+    ];
+}
+
+/** Declarative CLI application for VokBench. */
+export function vokbenchApp(): Cli.Cmd {
+    const loginSub = Cli.cmd("login", "Sign in to VokBench.", {
+        options: [
+            Cli.text("endpoint", "VokBench server URL.", { env: "VOKBENCH_ENDPOINT", defaultText: DEFAULT_ENDPOINT }),
+            Cli.flag("gh", "Sign in using GitHub CLI."),
+            Cli.text("github-token", "Sign in directly using a GitHub token.", { conflicts: ["gh"] })
+        ],
+        run: cmdLogin
+    });
+    const serveSub = Cli.cmd("serve", "Run the VokBench web server and leaderboard API.", {
+        options: [
+            Cli.int("port", "Listen TCP port.", { env: "VOKBENCH_PORT", defaultInt: 8810, min: 1, max: 65535 }),
+            Cli.text("listen", "Bind address.", { env: "VOKBENCH_LISTEN", defaultText: "127.0.0.1" }),
+            Cli.path("db", "SQLite database path.", { env: "VOKBENCH_DB", defaultText: "bench.db" }),
+            Cli.path("import", "Import catalog JSON on startup.", { env: "VOKBENCH_IMPORT_FILE" }),
+            Cli.text("origin", "Public origin URL.")
+        ],
+        run: cmdServe
+    });
+    const runSub = Cli.cmd("run", "Run an inference benchmark suite.", { options: runOptions(), run: cmdRun });
+    const submitSub = Cli.cmd("submit", "Submit a benchmark report JSON file.", {
+        args: [Cli.arg("report", "Path to canonical JSON report.", { required: true })],
+        options: endpointOpts(),
+        run: cmdSubmit
+    });
+    const syncSub = Cli.cmd("sync", "Push or pull catalog JSON.", {
+        args: [Cli.arg("catalog", "Path to catalog.json.", { required: false })],
+        options: endpointOpts().concat([
+            Cli.flag("pull", "Pull live catalog from server."),
+            Cli.flag("all", "Include all catalog entries when pulling."),
+            Cli.path("out", "Write pulled JSON catalog to FILE.")
+        ]),
+        run: cmdSync
+    });
+    return Cli.app("vokbench", "Open-source cross-engine LLM inference benchmark platform.", {
+        version: VERSION,
+        subcommands: [
+            loginSub, Cli.cmd("whoami", "Show the current VokBench sign-in.", { run: cmdWhoami }),
+            Cli.cmd("logout", "Sign out and revoke saved credentials.", { run: cmdLogout }),
+            Cli.cmd("probe", "Probe local hardware and runtimes.", { json: true, run: cmdProbe }),
+            serveSub, runSub, submitSub, syncSub
+        ]
+    });
+}
+
+function main(): i64 {
+    const app = vokbenchApp();
     const args = sys.arguments();
     if (args.length === 0) {
-        printHelp();
-        return;
+        try { sys.stdout().write(utf8(Cli.help(app))); } catch {}
+        return 0;
     }
-    const cmd = args[0];
-    const rest = args.slice(1, args.length);
-    if (cmd === "serve") { cmdServe(rest); }
-    else if (cmd === "run") { cmdRun(rest); }
-    else if (cmd === "submit") { cmdSubmit(rest); }
-    else if (cmd === "sync") { cmdSync(rest); }
-    else if (cmd === "login") { cmdLogin(rest); }
-    else if (cmd === "whoami") { cmdWhoami(); }
-    else if (cmd === "logout") { cmdLogout(); }
-    else if (cmd === "probe") { cmdProbe(rest); }
-    else if (cmd === "help" || cmd === "-h" || cmd === "--help") { printHelp(); }
-    else if (cmd === "--version" || cmd === "-V") { console.log(`vokbench ${VERSION}`); }
-    else { sys.fail(`Unknown command "${cmd}". Run \`vokbench help\` for usage.`); }
+    return app.dispatch(args);
 }
