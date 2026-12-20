@@ -18,11 +18,11 @@ import * as Report from "../cli/report.vok";
 import * as Studio from "../cli/studio.vok";
 import * as AuthCli from "../cli/auth_cli.vok";
 import * as Gates from "../common/gates.vok";
-import * as Store from "../web/store.vok";
+import {Auth as AppAuth} from "@vok/app";
 import * as Schema from "../web/schema.vok";
 import * as Seed from "../web/seed.vok";
 import * as Auth from "../web/auth.vok";
-import * as WebHttp from "../web/http.vok";
+import * as WebServer from "../web/server.vok";
 
 test("dynamic challenge correctness verifiers pass matching outputs and reject stale/wrong values", () => {
     const gates = Suite.dynamicCorrectnessGates(true, 19, 27, 41, 777, "VOK-COBALT-5511");
@@ -179,9 +179,8 @@ test("multi-engine discovery auto-detects llama.cpp, Ollama, vLLM, and Vok metad
 
 test("CLI runner fetches live challenge, passes dynamic gates, and submits attested batch cleanly", () => {
     // Embedded VokBench server
-    const dbPath = `/tmp/vokbench-cli-e2e-${sys.time()}.db`;
-    const db = Store.openDatabase(dbPath);
-    Store.bootstrap(db, "");
+    using tmpDir = sys.temporaryDir();
+    const dbPath = `${tmpDir.temporaryPath()}/vokbench-cli-e2e-${sys.time()}.db`;
     const benchListener = sys.listen("127.0.0.1", 0);
     const benchPort = benchListener.port();
     const benchOrigin = `http://127.0.0.1:${benchPort}`;
@@ -194,14 +193,15 @@ test("CLI runner fetches live challenge, passes dynamic gates, and submits attes
         githubApiUrl: "https://api.github.com",
         admins: ["maintainer"], ingestToken: "ci", allowFastAttest: true
     };
-    const ctx = WebHttp.createContext(db, cfg);
-    const cliUser: Auth.User = {
-        sub: "github:9001", githubId: "9001", login: "benchdev", name: "Bench Dev",
-        avatarUrl: "https://avatars.githubusercontent.com/u/9001?v=4", admin: false
-    };
-    const cliToken = Auth.issueApiToken(db, cliUser, "cli-test", sys.time()).token;
+    const bench = WebServer.createHostedApp(dbPath, "", cfg);
+    const now = sys.time();
+    const pid = Auth.ensureGithubAccount(
+        bench.db.inSchema("auth"), bench.db, "9001", "benchdev", "Bench Dev",
+        "https://avatars.githubusercontent.com/u/9001?v=4", now
+    );
+    const cliToken = AppAuth.newApiToken(bench.db.inSchema("auth"), pid, "cli-test", 0, now);
     const benchTask = Task.spawn((): i64 => {
-        try { Http.serve(benchListener, (req: Request): Response => WebHttp.handleRequest(ctx, req)); } catch {}
+        try { void(Http.serve(benchListener, (req: Request): Response => bench.answer(req))); } catch {}
         return 0;
     });
 

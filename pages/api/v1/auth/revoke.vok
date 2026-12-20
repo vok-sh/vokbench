@@ -1,0 +1,11 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+import * as Http from "vok/http";
+import * as Pages from "@vok/app/pages";
+import * as Auth from "../../../../web/auth.vok";
+import {noStoreJson} from "../../../../web/api_util.vok";
+
+export function POST(props: Pages.Props): Http.Response {
+    return noStoreJson({ ok: Auth.revokeBearerToken(props) });
+}

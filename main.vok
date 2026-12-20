@@ -11,7 +11,8 @@
 //   vokbench sync   <catalog.json> | --pull [--all] [--out FILE] [--endpoint URL] [--token TOKEN]
 //   vokbench probe  [--json]
 //   vokbench serve  [--port 8810] [--listen 127.0.0.1] [--db bench.db] [--import PATH] [--origin URL]
-import * as Data from "@vok/model/data";
+import * as Sql from "vok/sql";
+import * as Memory from "vok/memory";
 import {Listener} from "vok/system";
 import * as Task from "vok/task";
 import * as Http from "vok/http";
@@ -24,9 +25,8 @@ import * as Report from "./cli/report.vok";
 import * as Studio from "./cli/studio.vok";
 import * as AuthCli from "./cli/auth_cli.vok";
 import {VERSION, MAX_SLOTS} from "./common/format.vok";
-import * as Store from "./web/store.vok";
 import * as Auth from "./web/auth.vok";
-import * as WebHttp from "./web/http.vok";
+import * as WebServer from "./web/server.vok";
 
 const DEFAULT_ENDPOINT = "https://bench.vok.sh";
 
@@ -168,14 +168,17 @@ function cmdServe(args: Vec<string>): void {
     const importPath = f.text("--import", (sys.environment("VOKBENCH_IMPORT_FILE") ?? sys.environment("VOKBENCH_IMPORT") ?? "").trim());
     const originArg = f.text("--origin", "");
 
-    let db: Data.Db;
-    try { db = Store.openDatabase(dbPath); } catch (e) { sys.fail(e); return; }
-    let imported: i64 = 0;
-    try { imported = Store.bootstrap(db, importPath); } catch (e) { sys.fail(e); return; }
+    let store: Sql.Database;
+    try {
+        store = Sql.open(dbPath);
+    } catch (e) { sys.fail(e.message); return; }
 
     const defaultOrigin = originArg !== "" ? originArg : `http://${listen === "0.0.0.0" ? "127.0.0.1" : listen}:${port}`;
     const authCfg = Auth.loadConfig(defaultOrigin);
-    const ctx = WebHttp.createContext(db, authCfg);
+    let built: WebServer.BuiltBench;
+    try {
+        built = WebServer.buildApplication(store, "data", importPath, authCfg);
+    } catch (e) { sys.fail(e); return; }
     Task.pause();
     void(Task.spawn((): void => {
         while (true) {
@@ -184,14 +187,25 @@ function cmdServe(args: Vec<string>): void {
         }
     }));
 
+    const configuredHost = sys.environment("LISTEN") ?? sys.environment("HOST") ?? "127.0.0.1";
+    const configuredPort = Text.parseI64((sys.environment("PORT") ?? "").trim()).valueOr(-1);
+    if (listen === configuredHost && (configuredPort <= 0 || configuredPort === port)) {
+        console.log(`VokBench ${VERSION} listening on http://${listen}:${port} (db=${dbPath}, origin=${authCfg.origin})`);
+        const code = built.app.listen(port);
+        if (code !== 0) { sys.fail(`Server exited with status ${code}`); }
+        return;
+    }
+
     let listener: Listener;
     try { listener = sys.listen(listen, port); } catch (e) {
         sys.fail(`Could not listen on ${listen}:${port}: ${e.message()}`);
         return;
     }
-    console.log(`VokBench ${VERSION} listening on http://${listen}:${port} (db=${dbPath}, origin=${authCfg.origin}${imported > 0 ? `, imported=${imported}` : ""})`);
+    const hosted = built.app.hosted();
+    Memory.store(built.rt.shell, hosted.shell);
+    console.log(`VokBench ${VERSION} listening on http://${listen}:${port} (db=${dbPath}, origin=${authCfg.origin})`);
     try {
-        Http.serve(listener, (request: Http.Request): Http.Response => WebHttp.handleRequest(ctx, request));
+        void(Http.serve(listener, Http.whole(hosted.answer)));
     } catch (e) {
         sys.fail(`Server stopped with error: ${e.message()}`);
     }

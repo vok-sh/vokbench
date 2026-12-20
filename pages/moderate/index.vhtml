@@ -1,0 +1,221 @@
+<!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<script>
+import * as Http from "vok/http";
+import {BenchRun, BenchFlag, workloads, workloadLabel, statusLabel} from "../../web/schema.vok";
+import * as Catalog from "../../web/catalog_query.vok";
+import * as Store from "../../web/store.vok";
+import * as Input from "../../web/input.vok";
+import {resolveContextUser} from "../../web/auth.vok";
+import {runtimeFor, invalidateCatalog} from "../../web/api_util.vok";
+import {
+    ModItem, statusBadgeClass, sourceBadgeClass,
+    osOptions, backendOptions, displaySourceText
+} from "../../web/format.vok";
+import {isoDay} from "../../common/format.vok";
+
+let cModel = "";
+let cEngine = "Vok";
+let cEngineVer = "";
+let cGpu = "";
+let cGpuCount = 1;
+let cVramGb = 32;
+let cOs = "Linux";
+let cBackend = "CUDA";
+let cQuant = "NVFP4";
+let cWorkload = "solo-prose";
+let cSlots = 1;
+let cSolo = 0.0;
+let cAgg = 0.0;
+let cPrefill = 0.0;
+let cTtft = 0;
+let cSourceLabel = "";
+let cSourceUrl = "";
+let cSubmitter = "";
+let cNotes = "";
+let modNote = "";
+let banner = "";
+
+const runsTbl = table<BenchRun>();
+const rt = runtimeFor(runsTbl.context);
+const user = resolveContextUser(runsTbl.context, rt.auth);
+const isAdmin = user !== undefined && user!.admin;
+const q = Http.queryOf(request);
+const tabRaw = q.get("state").trim().toLowerCase();
+const tab = (tabRaw === "unverified" || tabRaw === "removed" || tabRaw === "all") ? tabRaw : "flagged";
+
+function publishCurated(): void {
+    if (!isAdmin) { banner = "Admin access required."; return; }
+    const db = runsTbl.context.scoped!.trusted();
+    const sUrl = cSourceUrl.trim();
+    const sLbl = cSourceLabel.trim();
+    if (sUrl === "" || sLbl === "" || (!sUrl.startsWith("https://") && !sUrl.startsWith("http://"))) {
+        banner = "Could not publish curated run — check required fields and URL.";
+        return;
+    }
+    const now = sys.time();
+    const input: Store.SubmitInput = {
+        modelName: cModel, modelHfRepo: "", engineName: cEngine, engineVersion: cEngineVer,
+        quant: cQuant, kvFormat: "auto", draftMethod: "none",
+        os: cOs, osVersion: "", backend: cBackend, gpuVendor: "", gpuModel: cGpu, gpuArch: "",
+        gpuCount: cGpuCount > 0 ? cGpuCount : 1, vramPerGpuMib: cVramGb > 0 ? cVramGb * 1024 : 0,
+        cpuModel: "", hostRamMib: 0, topology: "",
+        workload: cWorkload !== "" ? cWorkload : "solo-prose", suiteVersion: "",
+        promptTokens: 0, cachedTokens: 0, outputTokens: 0, contextLen: 0,
+        slots: cSlots > 0 ? cSlots : 1,
+        decodeSolo: cSolo, decodeAgg: cAgg, prefillTps: cPrefill, ttftMs: cTtft,
+        watts: 0, tokPerW: 0.0, exactPass: 0, vramUsedMib: 0, ramUsedMib: 0,
+        command: "", notes: cNotes,
+        submitter: cSubmitter !== "" ? cSubmitter : sLbl, submitterId: "", submitterAvatar: "",
+        sourceKind: "curated", sourceLabel: sLbl, sourceUrl: sUrl,
+        attested: false, measuredDay: isoDay(now), verified: true
+    };
+    try {
+        const res = Store.submit(db, input, now, true);
+        invalidateCatalog(runsTbl.context);
+        banner = `Published curated run ${res.run.id}.`;
+        cModel = ""; cGpu = ""; cSourceLabel = ""; cSourceUrl = ""; cNotes = "";
+    } catch (why) {
+        banner = `Could not publish curated run: ${why}`;
+    }
+}
+
+function moderateItem(runId: string, action: string): void {
+    if (!isAdmin) { banner = "Admin access required."; return; }
+    const moderator = user !== undefined ? `@${user!.login}` : "admin";
+    try {
+        void(Store.moderateRun(runsTbl.context.scoped!.trusted(), runId, action, modNote, moderator, sys.time()));
+        invalidateCatalog(runsTbl.context);
+        banner = Input.moderationNoticeMessage(action);
+    } catch (why) {
+        banner = why;
+    }
+}
+
+function filterModItems(cat: Catalog.Catalog, flagsByRun: Map<string, Vec<BenchFlag>>, activeTab: string): Vec<ModItem> {
+    let list: Vec<ModItem> = [];
+    for (const r of cat.runs) {
+        const matchTab = activeTab === "all" || r.status === activeTab || (activeTab === "flagged" && r.flagCount > 0 && r.status !== "removed");
+        if (matchTab) { list.push({ view: Catalog.hydrate(cat, r), flags: flagsByRun.get(r.id) ?? [] }); }
+    }
+    list.sort((a, b) => a.view.run.updated > b.view.run.updated);
+    return list;
+}
+
+const cat = Catalog.loadCatalog(runsTbl.context, true);
+const meta = Catalog.catalogMeta(runsTbl.context, cat);
+const flagsByRun = Catalog.allFlagsByRun(runsTbl.context.scoped!);
+const items = filterModItems(cat, flagsByRun, tab);
+</script>
+
+<title>Moderation · VokBench</title>
+<div class="bench-hub">
+    <section class="b-hero">
+        <div class="b-hero-top">
+            <div>
+                <p class="b-eyebrow">Admin Moderation &amp; Curated Sources</p>
+                <h1>Moderate Benchmark Submissions</h1>
+                <p class="b-lede">Review flagged outliers, verify attested submissions, or add cited benchmarks from published internet reports (Reddit, GitHub, official engine docs).</p>
+            </div>
+            <div class="b-hero-actions">
+                <a class="ui-button" href="/">Back to Leaderboard</a>
+            </div>
+        </div>
+    </section>
+
+    <div if={banner !== ""} class="b-callout" role="status"><p>{banner}</p></div>
+
+    <section class="ui-card b-section">
+        <div class="in">
+            <details class="b-flag-fold">
+                <summary>Add Curated Internet Benchmark (requires Source URL &amp; Citation Label)</summary>
+                <form onsubmit={publishCurated()} class="b-form b-flag-form">
+                    <div class="b-grid-3">
+                        <label>Model *<input value={cModel} required maxlength="120" placeholder="e.g. Qwen4-35B-A3B"/></label>
+                        <label>Engine *
+                            <select value={cEngine}>
+                                <option each={e of meta.allEngines} value={e.name}>{e.name}</option>
+                            </select>
+                        </label>
+                        <label>Engine Version *<input value={cEngineVer} required maxlength="64" placeholder="e.g. v0.7.2 or b13047"/></label>
+                    </div>
+                    <div class="b-grid-3">
+                        <label>GPU Model *<input value={cGpu} required maxlength="96" placeholder="e.g. NVIDIA GeForce RTX 5090"/></label>
+                        <label>GPU Count<input type="number" min="1" max="16" value={cGpuCount}/></label>
+                        <label>VRAM per GPU (GB)<input type="number" min="0" max="1024" value={cVramGb}/></label>
+                    </div>
+                    <div class="b-grid-3">
+                        <label>OS<select value={cOs}><option each={o of osOptions()} value={o}>{o}</option></select></label>
+                        <label>Backend<select value={cBackend}><option each={b of backendOptions()} value={b}>{b}</option></select></label>
+                        <label>Quantization<input value={cQuant} maxlength="32"/></label>
+                    </div>
+                    <div class="b-grid-3">
+                        <label>Workload<select value={cWorkload}><option each={w of workloads()} value={w.id}>{w.label}</option></select></label>
+                        <label>Slots (C)<input type="number" min="1" max="1024" value={cSlots}/></label>
+                        <label>Solo tok/s<input type="number" step="0.1" min="0" value={cSolo}/></label>
+                    </div>
+                    <div class="b-grid-3">
+                        <label>Aggregate tok/s<input type="number" step="0.1" min="0" value={cAgg}/></label>
+                        <label>Prefill tok/s<input type="number" step="0.1" min="0" value={cPrefill}/></label>
+                        <label>TTFT (ms)<input type="number" min="0" value={cTtft}/></label>
+                    </div>
+                    <div class="b-grid-3">
+                        <label>Source Citation Label *<input value={cSourceLabel} required maxlength="60" placeholder="e.g. Reddit r/LocalLLaMA"/></label>
+                        <label>Source URL *<input type="url" value={cSourceUrl} required maxlength="240" placeholder="https://www.reddit.com/r/LocalLLaMA/…"/></label>
+                        <label>Author / Reporter<input value={cSubmitter} maxlength="60" placeholder="e.g. u/username or Author"/></label>
+                    </div>
+                    <label>Command &amp; Notes<input value={cNotes} maxlength="500" placeholder="Hardware topology, exact flags, context length…"/></label>
+                    <div><button class="ui-button pri sm" type="submit">Publish Curated Benchmark</button></div>
+                </form>
+            </details>
+        </div>
+    </section>
+
+    <nav class="b-tabs" aria-label="Moderation queues">
+        <a class={tab === "flagged" ? "b-tab active" : "b-tab"} href="/moderate?state=flagged" data-keep-scroll="">{"Flagged (" + string(meta.flaggedRuns) + ")"}</a>
+        <a class={tab === "unverified" ? "b-tab active" : "b-tab"} href="/moderate?state=unverified" data-keep-scroll="">Unverified</a>
+        <a class={tab === "removed" ? "b-tab active" : "b-tab"} href="/moderate?state=removed" data-keep-scroll="">Removed</a>
+        <a class={tab === "all" ? "b-tab active" : "b-tab"} href="/moderate?state=all" data-keep-scroll="">All Runs</a>
+    </nav>
+
+    <section if={items.length === 0} class="ui-card b-empty">
+        <h3>Queue is clear</h3>
+        <p class="hint">No benchmark runs are waiting in the "{tab}" queue.</p>
+    </section>
+
+    <section each={item of items} data-k={"mod-" + item.view.run.id} class="ui-card b-section">
+        <div class="in">
+            <div class="b-detail-top b-mod-top">
+                <div>
+                    <div class="b-badges">
+                        <span class={statusBadgeClass(item.view.run.status)}>{statusLabel(item.view.run.status)}</span>
+                        <span if={item.view.run.attested} class="b-pill b-attested">Attested</span>
+                        <span class={sourceBadgeClass(item.view.run.sourceKind)}>{displaySourceText(item.view.run)}</span>
+                        <span class="b-chip">{workloadLabel(item.view.run.workload)}</span>
+                        <span if={item.view.run.flagCount > 0} class="b-pill b-flagged">{string(item.view.run.flagCount) + " flag(s)"}</span>
+                    </div>
+                    <h3 class="b-mod-title"><a href={"/runs/" + item.view.run.id}>{item.view.model.name + " · " + item.view.engine.name + " on " + Catalog.gpuShortLabel(item.view.hw)}</a></h3>
+                    <p class="muted small mono">
+                        {"Solo: " + Catalog.fmtTpsX10(item.view.run.decodeSoloX10) + " · Agg: " + Catalog.fmtTpsX10(item.view.run.decodeAggX10) + " · Prefill: " + Catalog.fmtTpsX10(item.view.run.prefillX10) + " · By: " + (item.view.run.submitter !== "" ? item.view.run.submitter : "—") + " · ID: " + item.view.run.id}
+                    </p>
+                </div>
+            </div>
+            <p if={item.view.run.moderationNote !== ""} class="small muted"><strong>Note:</strong> {item.view.run.moderationNote}</p>
+            <div if={item.flags.length > 0}>
+                <ul class="b-guide-list">
+                    <li each={fl of item.flags}><strong>{fl.reason}</strong>{fl.detail !== "" ? ": " + fl.detail : ""}</li>
+                </ul>
+            </div>
+            <div class="b-form">
+                <input value={modNote} placeholder={item.view.run.moderationNote !== "" ? item.view.run.moderationNote : "Audit note…"} aria-label="Audit note" maxlength="280"/>
+                <div class="b-mod-buttons">
+                    <button class="ui-button pri sm" type="button" onclick={moderateItem(item.view.run.id, "verify")}>Verify</button>
+                    <button class="ui-button sm" type="button" onclick={moderateItem(item.view.run.id, "unverify")}>Unverify</button>
+                    <button class="ui-button sm" type="button" onclick={moderateItem(item.view.run.id, "flag")}>Flag</button>
+                    <button class="ui-button danger sm" type="button" onclick={moderateItem(item.view.run.id, "remove")}>Remove</button>
+                    <button if={item.view.run.status === "removed"} class="ui-button sm" type="button" onclick={moderateItem(item.view.run.id, "restore")}>Restore</button>
+                </div>
+            </div>
+        </div>
+    </section>
+</div>

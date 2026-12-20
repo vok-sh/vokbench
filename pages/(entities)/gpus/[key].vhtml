@@ -1,0 +1,23 @@
+<!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<script>
+import * as Http from "vok/http";
+import * as Pages from "@vok/app/pages";
+import {BenchRun} from "../../../web/schema.vok";
+import * as Input from "../../../web/input.vok";
+import {loadEntityOrNotFound} from "../../../web/page_util.vok";
+import * as EntityView from "../../../components/EntityView.vhtml";
+
+export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
+
+const runsTbl = table<BenchRun>();
+const key = params.get("key");
+const data = loadEntityOrNotFound(
+    runsTbl.context, request, "gpu", "gpus", key,
+    Input.filterFromQuery(Http.queryOf(request), runsTbl.context.scoped!),
+    "GPU not found", `No GPU named "${key}" has benchmark runs on VokBench.`
+);
+</script>
+<title>{data !== undefined ? data!.entity.title + " · VokBench" : "GPU not found · VokBench"}</title>
+<template if={data !== undefined}>{EntityView.entityBody(data!.meta, data!.entity, data!.f, data!.rows, data!.matrix, data!.pareto)}</template>
+<template if={data === undefined}>{EntityView.notFoundSection("404 · Not Found", "GPU not found", `No GPU named "${key}" has benchmark runs on VokBench.`)}</template>

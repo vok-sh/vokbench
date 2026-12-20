@@ -1,0 +1,37 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+import * as Http from "vok/http";
+import * as Pages from "@vok/app/pages";
+import * as Store from "../../../../../web/store.vok";
+import * as Auth from "../../../../../web/auth.vok";
+import {MAX_BODY_BYTES, runtimeFor, noStoreJson, errJson, invalidateCatalog, isCrossSite} from "../../../../../web/api_util.vok";
+
+type ModerateBody = { action: string; note: string; };
+
+export function POST(props: Pages.Props): Http.Response {
+    try {
+        const rt = runtimeFor(props.context);
+        if (
+            (Http.header(props.request.headers, "authorization") ?? "") === ""
+            && isCrossSite(props.request, rt.auth.origin)
+        ) {
+            return errJson(Http.STATUS_FORBIDDEN, "Cross-site request blocked.");
+        }
+        const user = Auth.resolveContextUser(props.context, rt.auth);
+        if (!Auth.isAdmin(rt.auth, props.request, user)) {
+            return errJson(Http.STATUS_FORBIDDEN, "Admin access is required.");
+        }
+        const moderator = user !== undefined ? `@${user!.login}` : "bearer-admin";
+        let body: ModerateBody;
+        try { body = Http.jsonBody<ModerateBody>(props.request, MAX_BODY_BYTES); } catch (errResp: Http.Response) { return errResp; }
+        const updated = Store.moderateRun(
+            props.context.scoped!.trusted(), props.params.get("id"),
+            body.action, body.note, moderator, sys.time()
+        );
+        invalidateCatalog(props.context);
+        return noStoreJson({ ok: true, id: updated.id, status: updated.status, moderation_note: updated.moderationNote });
+    } catch (why: string) {
+        return errJson(Http.STATUS_BAD_REQUEST, why);
+    }
+}

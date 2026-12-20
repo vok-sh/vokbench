@@ -1,0 +1,27 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+import * as Http from "vok/http";
+import * as Pages from "@vok/app/pages";
+import {resolveContextUser} from "../../web/auth.vok";
+import {runtimeFor} from "../../web/api_util.vok";
+
+/** Requires an authenticated VokBench admin for `/moderate`. */
+export function before(props: Pages.Props): Option<Http.Response> {
+    try {
+        const rt = runtimeFor(props.context);
+        const user = resolveContextUser(props.context, rt.auth);
+        if (user === undefined) {
+            if (props.request.method === "GET" || props.request.method === "HEAD") {
+                return Http.redirect(Http.STATUS_SEE_OTHER, "/auth/login?next=/moderate");
+            }
+            return Http.text(Http.STATUS_UNAUTHORIZED, "Sign in required.");
+        }
+        if (!user!.admin) {
+            return Http.text(Http.STATUS_FORBIDDEN, "Admin access is required to moderate benchmarks.");
+        }
+        return undefined;
+    } catch {
+        return Http.text(Http.STATUS_INTERNAL_ERROR, "Admin authorization check failed.");
+    }
+}

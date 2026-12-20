@@ -1,0 +1,19 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+import * as Http from "vok/http";
+import * as Pages from "@vok/app/pages";
+import * as Auth from "../../../../web/auth.vok";
+import {runtimeFor, noStoreJson} from "../../../../web/api_util.vok";
+
+export function GET(props: Pages.Props): Http.Response {
+    try {
+        const rt = runtimeFor(props.context);
+        const user = Auth.resolveContextUser(props.context, rt.auth);
+        if (user === undefined) { return noStoreJson({ authenticated: false }); }
+        const u = user!;
+        return noStoreJson({ authenticated: true, login: u.login, name: u.name, avatar_url: u.avatarUrl, admin: u.admin });
+    } catch {
+        return noStoreJson({ authenticated: false });
+    }
+}

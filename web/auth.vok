@@ -1,30 +1,21 @@
 // SPDX-FileCopyrightText: 2026 Giz Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// GitHub-only OAuth 2.0 authentication, signed session cookies, and revocable personal CLI tokens (`gb_*`) for VokBench.
-// Uses minimal scope `read:user` (no private repo or email access required).
+// VokBench auth helpers built on VokApp Auth (Pages.People, OAuth.github, Auth.ApiToken, Auth.startDevice/claimDevice)
+// plus GitHub profile metadata (`bench_profiles`) and repository star counter.
 import * as Http from "vok/http";
-import {Request, Response, Header} from "vok/http";
+import {Request, Header} from "vok/http";
 import * as Tls from "vok/tls";
 import * as Crypto from "vok/crypto";
-import * as Security from "vok/security";
-import * as Text from "vok/text";
 import * as JsonMod from "vok/json";
 import {Json} from "vok/json";
 import * as Data from "@vok/model/data";
+import * as Security from "vok/security";
 import * as Task from "vok/task";
-import {BenchApiToken, BenchCliAuth} from "./schema.vok";
-import {USER_AGENT} from "../common/format.vok";
-
-const SESSION_PURPOSE = "vokbench gh session v1";
-const FLOW_PURPOSE = "vokbench gh oauth flow v1";
-const SESSION_LIFE_SECONDS: i64 = 604800; // 7 days
-const OAUTH_FLOW_LIFE_SECONDS: i64 = 600; // 10 minutes
-const CLI_AUTH_TTL_MS: i64 = 600000; // 10 minutes
-const LOCAL_FLOW_COOKIE = "vokbench_oauth";
-const HOST_FLOW_COOKIE = "__Host-ghoauth";
-const LOCAL_SESSION_COOKIE = "vokbench_s";
-const HOST_SESSION_COOKIE = "__Host-bench";
+import {Auth, OAuth, Person, Pages, ProviderLink} from "@vok/app";
+import * as Table from "@vok/app/table";
+import {BenchProfile} from "./schema.vok";
+import {USER_AGENT, trimTrailingSlash} from "../common/format.vok";
 
 export type AuthConfig = {
     origin: string;
@@ -51,10 +42,7 @@ export type User = {
 
 /** Loads GitHub OAuth, session secret, admin login allowlist, and CI ingest token from environment. */
 export function loadConfig(defaultOrigin: string): AuthConfig {
-    const rawOrigin = (sys.environment("VOKBENCH_ORIGIN") ?? defaultOrigin).trim();
-    const origin = rawOrigin.endsWith("/") && rawOrigin.byteLength > 1
-        ? rawOrigin.byteSlice(0, rawOrigin.byteLength - 1)
-        : rawOrigin;
+    const origin = trimTrailingSlash((sys.environment("VOKBENCH_ORIGIN") ?? defaultOrigin).trim());
     const secure = origin.startsWith("https://");
     const envSecret = (sys.environment("VOKBENCH_SECRET") ?? "").trim();
     const secret = envSecret !== ""
@@ -87,14 +75,6 @@ export function githubEnabled(cfg: AuthConfig): bool {
     return cfg.githubClientId !== "" && cfg.githubClientSecret !== "";
 }
 
-export function sessionCookieName(cfg: AuthConfig): string {
-    return cfg.secure ? HOST_SESSION_COOKIE : LOCAL_SESSION_COOKIE;
-}
-
-export function flowCookieName(cfg: AuthConfig): string {
-    return cfg.secure ? HOST_FLOW_COOKIE : LOCAL_FLOW_COOKIE;
-}
-
 export function isAdminLogin(cfg: AuthConfig, login: string): bool {
     let clean = login.trim().toLowerCase();
     if (clean.startsWith("@")) { clean = clean.byteSlice(1, clean.byteLength); }
@@ -102,72 +82,16 @@ export function isAdminLogin(cfg: AuthConfig, login: string): bool {
     return cfg.admins.includes(clean);
 }
 
-type SessionClaims = { sub: string; gid: string; login: string; name: string; avatar: string; exp: i64; };
-type OAuthFlowClaims = { s: string; to: string; e: i64; };
-
-/** Signs a GitHub user session cookie payload with HMAC-SHA256 via typed `Security.signClaims<T>`. */
-export function signSession(
-    cfg: AuthConfig, githubId: string, login: string, name: string, avatarUrl: string, now: i64
-): string {
-    const exp = now + SESSION_LIFE_SECONDS * 1000;
-    const cleanLogin = login.trim();
-    const claims: SessionClaims = {
-        sub: `github:${githubId.trim()}`,
-        gid: githubId.trim(),
-        login: cleanLogin,
-        name: name.trim() !== "" ? name.trim() : cleanLogin,
-        avatar: avatarUrl.trim(),
-        exp
-    };
-    return Security.signClaims(Security.purposeKey(cfg.secret, SESSION_PURPOSE), claims);
-}
-
-function fallbackCookie(name: string, value: string, maxAge: i64, secure: bool): string {
-    const sec = secure ? "; Secure" : "";
-    return `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${sec}`;
-}
-
-export function setSessionCookieHeader(cfg: AuthConfig, token: string): string {
-    return Http.setCookie(sessionCookieName(cfg), token, SESSION_LIFE_SECONDS, cfg.secure)
-        .valueOr(fallbackCookie(sessionCookieName(cfg), token, SESSION_LIFE_SECONDS, cfg.secure));
-}
-
-export function clearSessionCookieHeader(cfg: AuthConfig): string {
-    return Http.setCookie(sessionCookieName(cfg), "", 0, cfg.secure)
-        .valueOr(fallbackCookie(sessionCookieName(cfg), "", 0, cfg.secure));
-}
-
-function setFlowCookieHeader(cfg: AuthConfig, cookieVal: string): string {
-    return Http.setCookie(flowCookieName(cfg), cookieVal, OAUTH_FLOW_LIFE_SECONDS, cfg.secure)
-        .valueOr(fallbackCookie(flowCookieName(cfg), cookieVal, OAUTH_FLOW_LIFE_SECONDS, cfg.secure));
-}
-
-function clearFlowCookieHeader(cfg: AuthConfig): string {
-    return Http.setCookie(flowCookieName(cfg), "", 0, cfg.secure)
-        .valueOr(fallbackCookie(flowCookieName(cfg), "", 0, cfg.secure));
-}
-
-/** Verifies the signed GitHub session cookie on `request` via typed `Security.verifyClaims<T>`. */
-export function currentUser(cfg: AuthConfig, request: Request): Option<User> {
-    const raw = Http.cookie(request, sessionCookieName(cfg));
-    if (raw === undefined || raw! === "") { return undefined; }
-    const verified = Security.verifyClaims<SessionClaims>(Security.purposeKey(cfg.secret, SESSION_PURPOSE), raw!);
-    if (verified === undefined) { return undefined; }
-    const c = verified!;
-    if (c.exp <= 0 || c.exp <= sys.time()) { return undefined; }
-    const login = c.login.trim();
-    const gid = c.gid.trim();
-    const sub = c.sub.trim();
-    const name = c.name.trim();
-    const avatarUrl = c.avatar.trim();
-    if (login === "" || sub === "") { return undefined; }
+/** VokApp `Pages.People` configuration (GitHub-only `read:user` OAuth + device-code flow). */
+export function peopleConfig(cfg: AuthConfig): Pages.People {
     return {
-        sub,
-        githubId: gid,
-        login,
-        name: name !== "" ? name : login,
-        avatarUrl,
-        admin: isAdminLogin(cfg, login)
+        title: "VokBench",
+        origin: cfg.origin,
+        secret: cfg.secret,
+        owner: "owner",
+        providers: githubEnabled(cfg) ? [OAuth.github(cfg.githubClientId, cfg.githubClientSecret, ["read:user"])] : [],
+        email: false,
+        device: true
     };
 }
 
@@ -179,101 +103,118 @@ export function isAdminBearer(cfg: AuthConfig, request: Request): bool {
     return Crypto.equal(utf8(tok), utf8(cfg.ingestToken));
 }
 
-/** Authenticates a personal CLI Bearer token (`gb_...`) from `bench_api_tokens`. */
-export function userFromBearer(db: Data.Db, cfg: AuthConfig, request: Request): Option<User> {
-    const tok = Http.bearer(request);
-    if (!tok.startsWith("gb_") || tok.byteLength < 24) { return undefined; }
-    const hash = Text.hexEncode(Crypto.sha256(utf8(tok)));
-    let rec: Option<BenchApiToken> = undefined;
-    try {
-        rec = db.from<BenchApiToken>().filter((it) => it.tokenHash === hash && it.revoked === false).first();
-    } catch { return undefined; }
-    if (rec === undefined) { return undefined; }
-    const t = rec!;
-    const now = sys.time();
-    try {
-        db.from<BenchApiToken>().filter((it) => it.id === t.id).update(() => ({ lastUsed: now }));
-    } catch (e) {
-        sys.printError(`[vokbench] failed updating lastUsed for token ${t.id}: ${e.message}`);
-    }
-    return {
-        sub: `github:${t.githubId}`,
-        githubId: t.githubId,
-        login: t.githubLogin,
-        name: t.githubName !== "" ? t.githubName : t.githubLogin,
-        avatarUrl: t.avatarUrl,
-        admin: isAdminLogin(cfg, t.githubLogin)
-    };
-}
-
-/** Resolves the authenticated GitHub user from either session cookie or `Authorization: Bearer gb_...`. */
-export function authenticateRequest(db: Data.Db, cfg: AuthConfig, request: Request): Option<User> {
-    const bearerUser = userFromBearer(db, cfg, request);
-    if (bearerUser !== undefined) { return bearerUser; }
-    return currentUser(cfg, request);
-}
-
 export function isAdmin(cfg: AuthConfig, request: Request, user: Option<User>): bool {
     return (user !== undefined && user!.admin) || isAdminBearer(cfg, request);
 }
 
-/** Creates and stores a new revocable personal `gb_...` API token for a verified GitHub user. */
-export function issueApiToken(db: Data.Db, user: User, label: string, now: i64): { id: string; token: string; } throws string {
-    const rand = sys.randomBytes(28).valueOr(Crypto.sha256(utf8(`tok-${user.githubId}-${now}`)).slice(0, 28));
-    const token = `gb_${Text.hexEncode(rand)}`;
-    const tokenHash = Text.hexEncode(Crypto.sha256(utf8(token)));
-    const id = `tok-${Data.newKey()}`;
-    const cleanLabel = label.trim() !== "" ? label.trim().slice(0, 64) : "vokbench CLI";
+/** Ensures a VokApp Auth Person + ProviderLink + BenchProfile exist for a verified GitHub account, returning `personId`. */
+export function ensureGithubAccount(
+    authDb: Data.Db, appDb: Data.Db, githubId: string, login: string, name: string, avatarUrl: string, now: i64
+): string throws string {
+    const gid = githubId.trim();
+    const cleanLogin = login.trim();
+    const displayName = name.trim() !== "" ? name.trim() : cleanLogin;
+    let person: Person;
     try {
-        db.insert<BenchApiToken>({
-            id, tokenHash,
-            githubId: user.githubId,
-            githubLogin: user.login,
-            githubName: user.name,
-            avatarUrl: user.avatarUrl,
-            label: cleanLabel,
-            revoked: false,
-            lastUsed: 0,
-            created: now
-        });
-    } catch (e) {
-        throw `Could not save API token: ${e.message}`;
+        person = Auth.signInWithIdentity(
+            authDb,
+            { provider: "github", subject: gid, email: "", name: displayName, access: "", expires: 0 },
+            now
+        );
+    } catch (r) {
+        throw `Could not link GitHub account: ${r.message}`;
     }
-    return { id, token };
-}
-
-export function listUserTokens(db: Data.Db, githubId: string): Vec<BenchApiToken> {
+    const pid = person.id;
     try {
-        return db.from<BenchApiToken>()
-            .filter((it) => it.githubId === githubId && it.revoked === false)
-            .sorted((it) => it.created, true)
-            .rows();
-    } catch { return []; }
+        const trusted = appDb.trusted();
+        const existing = trusted.from<BenchProfile>().filter((it) => it.personId === pid).first();
+        if (existing === undefined) {
+            trusted.insert<BenchProfile>({
+                personId: pid,
+                githubId: gid,
+                login: cleanLogin,
+                name: displayName,
+                avatarUrl: avatarUrl.trim(),
+                updated: now
+            });
+        } else {
+            trusted.from<BenchProfile>().filter((it) => it.personId === pid).update(() => ({
+                githubId: gid,
+                login: cleanLogin,
+                name: displayName,
+                avatarUrl: avatarUrl.trim(),
+                updated: now
+            }));
+        }
+    } catch (e) {
+        throw `Could not store profile: ${e.message}`;
+    }
+    return person.id;
 }
 
-export function revokeTokenById(db: Data.Db, githubId: string, tokenId: string): bool {
+/** Resolves the VokBench `User` for a signed-in VokApp person ID (`person:<id>`). */
+export function resolvePersonUser(authDb: Option<Data.Db>, appDb: Option<Data.Db>, cfg: AuthConfig, me: string): Option<User> {
+    if (!me.startsWith("person:") || appDb === undefined) { return undefined; }
+    const pid = me.byteSlice(7, me.byteLength).trim();
+    if (pid === "" || pid === "public") { return undefined; }
     try {
-        const hit = db.from<BenchApiToken>().filter((it) => it.id === tokenId && it.githubId === githubId).first();
-        if (hit === undefined) { return false; }
-        db.from<BenchApiToken>().filter((it) => it.id === tokenId).update(() => ({ revoked: true }));
-        return true;
-    } catch { return false; }
-}
-
-export function revokeRawToken(db: Data.Db, rawToken: string): bool {
-    if (!rawToken.startsWith("gb_")) { return false; }
-    const hash = Text.hexEncode(Crypto.sha256(utf8(rawToken)));
+        const prof = appDb!.trusted().from<BenchProfile>().filter((it) => it.personId === pid).first();
+        if (prof !== undefined) {
+            const p = prof!;
+            return {
+                sub: `github:${p.githubId}`,
+                githubId: p.githubId,
+                login: p.login,
+                name: p.name !== "" ? p.name : p.login,
+                avatarUrl: p.avatarUrl,
+                admin: isAdminLogin(cfg, p.login) || pid === "owner"
+            };
+        }
+    } catch { /* fall through to auth schema lookup */ }
+    if (authDb === undefined) { return undefined; }
     try {
-        const hit = db.from<BenchApiToken>().filter((it) => it.tokenHash === hash).first();
-        if (hit === undefined) { return false; }
-        db.from<BenchApiToken>().filter((it) => it.id === hit!.id).update(() => ({ revoked: true }));
-        return true;
-    } catch { return false; }
+        const person = Auth.personById(authDb!, pid);
+        if (person === undefined) { return undefined; }
+        const links: Vec<ProviderLink> = Auth.linksOf(authDb!, pid);
+        let gid = pid;
+        for (const l of links) {
+            if (l.provider === "github" && l.subject !== "") { gid = l.subject; break; }
+        }
+        const handle = person!.name.trim() !== "" ? person!.name.trim() : gid;
+        return {
+            sub: `github:${gid}`,
+            githubId: gid,
+            login: handle,
+            name: handle,
+            avatarUrl: "",
+            admin: isAdminLogin(cfg, handle) || pid === "owner"
+        };
+    } catch { return undefined; }
 }
 
-function safeNext(raw: string): string {
-    const t = raw.trim();
-    return t !== "" && Http.localPath(t) ? t : "/";
+/** Resolves the authenticated VokBench user from `Table.Context` (`props.context`). */
+export function resolveContextUser(context: Table.Context, cfg: AuthConfig): Option<User> {
+    if (context.scoped === undefined) { return undefined; }
+    const db = context.scoped!.trusted();
+    let adb: Option<Data.Db> = undefined;
+    try { adb = db.inSchema("auth"); } catch { adb = undefined; }
+    return resolvePersonUser(adb, db, cfg, context.me);
+}
+
+/** Revokes the caller's Bearer API token (`Authorization: Bearer t....`). */
+export function revokeBearerToken(props: Pages.Props): bool {
+    const me = props.context.me;
+    if (!me.startsWith("person:")) { return false; }
+    const pid = me.byteSlice(7, me.byteLength).trim();
+    const rawTok = Http.bearer(props.request);
+    if (pid === "" || rawTok === "") { return false; }
+    const adb = Pages.authDb(props);
+    if (adb === undefined) { return false; }
+    try {
+        return Auth.revokeApiToken(adb!, pid, Security.digest(utf8(rawTok)), sys.time());
+    } catch {
+        return false;
+    }
 }
 
 function fetchGithubJson(
@@ -311,9 +252,7 @@ function fetchGithubJson(
 export function verifyGithubAccessToken(cfg: AuthConfig, accessToken: string): User throws string {
     const tok = accessToken.trim();
     if (tok === "") { throw "Missing GitHub access token."; }
-    const base = cfg.githubApiUrl.endsWith("/")
-        ? cfg.githubApiUrl.byteSlice(0, cfg.githubApiUrl.byteLength - 1)
-        : cfg.githubApiUrl;
+    const base = trimTrailingSlash(cfg.githubApiUrl);
     const profile = fetchGithubJson(
         `${base}/user`,
         "GET",
@@ -341,213 +280,6 @@ export function verifyGithubAccessToken(cfg: AuthConfig, accessToken: string): U
         avatarUrl,
         admin: isAdminLogin(cfg, login)
     };
-}
-
-/** Initiates GitHub OAuth 2.0 sign-in (`GET /auth/login`). */
-export function handleLogin(cfg: AuthConfig, request: Request): Response {
-    const q = Http.query(request).valueOr(Http.Params([], []));
-    const next = safeNext(q.get("next"));
-    if (!githubEnabled(cfg)) {
-        return Http.redirect(Http.STATUS_SEE_OTHER, "/submit?auth_notice=unconfigured");
-    }
-    const state = Text.hexEncode(sys.randomBytes(24).valueOr(Crypto.sha256(utf8(`st-${sys.time()}`)).slice(0, 24)));
-    const flowClaims: OAuthFlowClaims = { s: state, to: next, e: sys.time() + OAUTH_FLOW_LIFE_SECONDS * 1000 };
-    const flowCookie = Security.signClaims(Security.purposeKey(cfg.secret, FLOW_PURPOSE), flowClaims);
-    const callback = `${cfg.origin}/auth/callback`;
-    const authUrl = `${cfg.githubAuthorizeUrl}?client_id=${Http.encode(cfg.githubClientId)}` +
-        `&redirect_uri=${Http.encode(callback)}&scope=${Http.encode("read:user")}&state=${Http.encode(state)}`;
-    return Response(Http.STATUS_SEE_OTHER, [
-        Header("location", authUrl),
-        Header("set-cookie", setFlowCookieHeader(cfg, flowCookie)),
-        Header("cache-control", "no-store")
-    ], b"");
-}
-
-/** Completes GitHub OAuth 2.0 callback (`GET /auth/callback`), exchanges code for user profile, sets signed cookie. */
-export function handleCallback(cfg: AuthConfig, request: Request): Response {
-    const clearFlow = Header("set-cookie", clearFlowCookieHeader(cfg));
-    if (!githubEnabled(cfg)) {
-        return Response(Http.STATUS_SEE_OTHER, [Header("location", "/"), clearFlow, Header("cache-control", "no-store")], b"");
-    }
-    const q = Http.query(request).valueOr(Http.Params([], []));
-    const errParam = q.get("error").trim();
-    if (errParam !== "") {
-        return Response(Http.STATUS_SEE_OTHER, [
-            Header("location", "/?auth_notice=declined"),
-            clearFlow, Header("cache-control", "no-store")
-        ], b"");
-    }
-    const code = q.get("code").trim();
-    const state = q.get("state").trim();
-    const flowRaw = Http.cookie(request, flowCookieName(cfg)) ?? "";
-    const flowClaims = flowRaw !== "" ? Security.verifyClaims<OAuthFlowClaims>(Security.purposeKey(cfg.secret, FLOW_PURPOSE), flowRaw) : undefined;
-    if (code === "" || state === "" || flowClaims === undefined) {
-        return Response(Http.STATUS_SEE_OTHER, [
-            Header("location", "/?auth_notice=expired"),
-            clearFlow, Header("cache-control", "no-store")
-        ], b"");
-    }
-    const fc = flowClaims!;
-    if (fc.e <= sys.time() || !Crypto.equal(utf8(fc.s), utf8(state))) {
-        return Response(Http.STATUS_SEE_OTHER, [
-            Header("location", "/?auth_notice=mismatch"),
-            clearFlow, Header("cache-control", "no-store")
-        ], b"");
-    }
-    const callback = `${cfg.origin}/auth/callback`;
-    try {
-        const body = Http.encodeForm(
-            ["client_id", "client_secret", "code", "redirect_uri"],
-            [cfg.githubClientId, cfg.githubClientSecret, code, callback]
-        );
-        const tokenDoc = fetchGithubJson(
-            cfg.githubTokenUrl,
-            "POST",
-            [
-                Header("content-type", "application/x-www-form-urlencoded"),
-                Header("accept", "application/json"),
-                Header("user-agent", USER_AGENT)
-            ],
-            body,
-            !cfg.secure
-        );
-        const access = tokenDoc.field("access_token").text().trim();
-        if (access === "") {
-            const ghErr = tokenDoc.field("error_description").text().trim();
-            throw ghErr !== "" ? ghErr : "GitHub did not return an access_token.";
-        }
-        const user = verifyGithubAccessToken(cfg, access);
-        const sessionTok = signSession(cfg, user.githubId, user.login, user.name, user.avatarUrl, sys.time());
-        const target = safeNext(fc.to);
-        return Response(Http.STATUS_SEE_OTHER, [
-            Header("location", target),
-            clearFlow,
-            Header("set-cookie", setSessionCookieHeader(cfg, sessionTok)),
-            Header("cache-control", "no-store")
-        ], b"");
-    } catch (why) {
-        sys.printError(`[vokbench] GitHub OAuth callback failed: ${why}`);
-        return Response(Http.STATUS_SEE_OTHER, [
-            Header("location", "/?auth_notice=failed"),
-            clearFlow, Header("cache-control", "no-store")
-        ], b"");
-    }
-}
-
-/** Clears the VokBench session cookie (`POST /auth/logout` only to prevent cross-site GET logout CSRF). */
-export function handleLogout(cfg: AuthConfig, request: Request): Response {
-    if (request.method !== "POST") {
-        return Response(Http.STATUS_METHOD_NOT_ALLOWED, [Header("allow", "POST")], utf8("Use POST /auth/logout."));
-    }
-    const q = Http.query(request).valueOr(Http.Params([], []));
-    const next = safeNext(q.get("next"));
-    return Response(Http.STATUS_SEE_OTHER, [
-        Header("location", next),
-        Header("set-cookie", clearSessionCookieHeader(cfg)),
-        Header("cache-control", "no-store")
-    ], b"");
-}
-
-function makeUserCode(): string {
-    const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    const r = sys.randomBytes(8).valueOr(Crypto.sha256(utf8(`uc-${sys.time()}`)).slice(0, 8));
-    let out = "";
-    for (const i of range(0, 8)) {
-        if (i === 4) { out += "-"; }
-        const idx = i64(r[i]) % alphabet.byteLength;
-        out += alphabet.byteSlice(idx, idx + 1);
-    }
-    return out;
-}
-
-/** Purges expired `bench_cli_auth` rows so stale codes/tokens cannot accumulate. */
-export function purgeExpiredCliAuth(db: Data.Db, now: i64): void {
-    try {
-        void(db.from<BenchCliAuth>().filter((it) => it.expiresAt <= now).remove());
-    } catch { /* non-fatal cleanup */ }
-}
-
-/** Starts a browser-mediated CLI login session (`POST /api/v1/auth/cli/start`). */
-export function startCliAuth(db: Data.Db, cfg: AuthConfig, now: i64): {
-    deviceCode: string; userCode: string; verifyUrl: string; expiresInSec: i64;
-} throws string {
-    purgeExpiredCliAuth(db, now);
-    const devBytes = sys.randomBytes(20).valueOr(Crypto.sha256(utf8(`dev-${now}`)).slice(0, 20));
-    const deviceCode = Text.hexEncode(devBytes);
-    const userCode = makeUserCode();
-    try {
-        db.insert<BenchCliAuth>({
-            deviceCode, userCode, status: "pending", issuedToken: "",
-            githubLogin: "", githubName: "", avatarUrl: "",
-            expiresAt: now + CLI_AUTH_TTL_MS, created: now
-        });
-    } catch (e) {
-        throw `Could not start CLI login: ${e.message}`;
-    }
-    return {
-        deviceCode,
-        userCode,
-        verifyUrl: `${cfg.origin}/auth/cli?code=${Http.encode(userCode)}`,
-        expiresInSec: CLI_AUTH_TTL_MS / 1000
-    };
-}
-
-/** Approves a pending CLI login request as the signed-in GitHub user, issuing a personal `gb_...` token. */
-export function approveCliAuth(db: Data.Db, userCode: string, user: User, now: i64): bool throws string {
-    const clean = userCode.trim().toUpperCase();
-    if (clean === "") { throw "Missing verification code."; }
-    let row: Option<BenchCliAuth> = undefined;
-    try {
-        row = db.from<BenchCliAuth>().filter((it) => it.userCode === clean && it.status === "pending").first();
-    } catch (e) { throw `Lookup failed: ${e.message}`; }
-    if (row === undefined) { throw "Verification code not found or already used."; }
-    if (row!.expiresAt <= now) { throw "Verification code expired. Run `vokbench login` again."; }
-    const issued = issueApiToken(db, user, `CLI (${clean})`, now);
-    try {
-        db.from<BenchCliAuth>().filter((it) => it.deviceCode === row!.deviceCode).update(() => ({
-            status: "approved",
-            issuedToken: issued.token,
-            githubLogin: user.login,
-            githubName: user.name,
-            avatarUrl: user.avatarUrl
-        }));
-    } catch (e) {
-        throw `Could not approve CLI session: ${e.message}`;
-    }
-    return true;
-}
-
-/** Polls a CLI login request (`GET /api/v1/auth/cli/poll?code=<device_code>`). Clears plaintext token upon delivery. */
-export function pollCliAuth(db: Data.Db, deviceCode: string, now: i64): {
-    status: string; token: string; login: string; name: string; avatarUrl: string;
-} {
-    const clean = deviceCode.trim();
-    if (clean === "") { return { status: "invalid", token: "", login: "", name: "", avatarUrl: "" }; }
-    let row: Option<BenchCliAuth> = undefined;
-    try {
-        row = db.from<BenchCliAuth>().filter((it) => it.deviceCode === clean).first();
-    } catch { return { status: "invalid", token: "", login: "", name: "", avatarUrl: "" }; }
-    if (row === undefined) { return { status: "invalid", token: "", login: "", name: "", avatarUrl: "" }; }
-    const r = row!;
-    if (r.expiresAt <= now) {
-        try {
-            void(db.from<BenchCliAuth>().filter((it) => it.deviceCode === clean).remove());
-        } catch {}
-        return { status: "expired", token: "", login: "", name: "", avatarUrl: "" };
-    }
-    if (r.status === "pending") { return { status: "pending", token: "", login: "", name: "", avatarUrl: "" }; }
-    if (r.status === "approved" && r.issuedToken !== "") {
-        const tok = r.issuedToken;
-        try {
-            db.from<BenchCliAuth>().filter((it) => it.deviceCode === clean).update(() => ({
-                status: "delivered", issuedToken: ""
-            }));
-        } catch (e) {
-            sys.printError(`[vokbench] failed clearing delivered CLI auth token: ${e.message}`);
-        }
-        return { status: "approved", token: tok, login: r.githubLogin, name: r.githubName, avatarUrl: r.avatarUrl };
-    }
-    return { status: "consumed", token: "", login: "", name: "", avatarUrl: "" };
 }
 
 const cachedRepoStars = Task.atomic(-1);

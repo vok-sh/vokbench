@@ -1,0 +1,66 @@
+<!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<script>
+import * as Http from "vok/http";
+import {Auth} from "@vok/app";
+import {BenchProfile} from "../../web/schema.vok";
+import * as Input from "../../web/input.vok";
+import {resolveContextUser} from "../../web/auth.vok";
+import {runtimeFor} from "../../web/api_util.vok";
+import {requireAuthRedirect} from "../../web/page_util.vok";
+
+let issuedToken = "";
+let authError = "";
+
+const profTbl = table<BenchProfile>();
+const rt = runtimeFor(profTbl.context);
+const user = resolveContextUser(profTbl.context, rt.auth);
+const pid = profTbl.context.me.startsWith("person:") ? profTbl.context.me.byteSlice(7, profTbl.context.me.byteLength) : "";
+const rawOrigin = Http.queryOf(request).get("origin").trim();
+const targetOrigin = Input.validateMonitorOrigin(rawOrigin, rt.auth.origin);
+const rejectedOrigin = rawOrigin !== "" && targetOrigin === "";
+const nextPath = targetOrigin !== "" ? `/auth/monitor-token?origin=${Http.encode(targetOrigin)}` : "/auth/monitor-token";
+const authorized = requireAuthRedirect(profTbl.context, user, pid, nextPath);
+
+function authorizeMonitor(): void {
+    if (user === undefined || pid === "") { return; }
+    try {
+        const adb = profTbl.context.scoped!.trusted().inSchema("auth");
+        issuedToken = Auth.newApiToken(adb, pid, "Vok /monitor", 0, sys.time());
+        authError = "";
+    } catch (r) {
+        authError = r.message;
+    }
+}
+</script>
+
+<title>Connect /monitor · VokBench</title>
+<section class="ui-card b-auth-card">
+    <div class="in">
+        <p class="b-eyebrow">Vok /monitor Connection</p>
+        <h1 class="b-auth-h1">Connect /monitor to VokBench</h1>
+        <div if={authError !== ""} class="b-callout warn" role="alert"><p>{authError}</p></div>
+        <div if={rejectedOrigin} class="b-callout warn" role="alert">
+            <p><strong>Automatic token handoff blocked:</strong> only local loopback origins (<code>127.0.0.1</code>, <code>localhost</code>, <code>[::1]</code>) or <code>vok.sh</code> can receive tokens via popup messaging. You can still copy the token manually below.</p>
+        </div>
+        <div if={issuedToken !== "" && user !== undefined}>
+            <div class="b-callout good">
+                <p if={targetOrigin !== ""}><strong>Connected as {"@" + user!.login}!</strong> Sending token strictly to <code>{targetOrigin}</code>…</p>
+                <p if={targetOrigin === ""}><strong>Token created as {"@" + user!.login}!</strong> Copy this token into your Vok <code>/monitor</code> tab:</p>
+            </div>
+            <p if={targetOrigin !== ""} class="hint">If the window did not close automatically, copy this token into <code>/monitor</code>:</p>
+            <div class="ui-code"><div class="bar"><span>token</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code id="monitor-issued-token">{issuedToken}</code></pre></div>
+            <bench-monitor-handoff if={targetOrigin !== ""} data-token={issuedToken} data-origin={targetOrigin} data-login={user!.login}></bench-monitor-handoff>
+        </div>
+        <div if={issuedToken === "" && user !== undefined}>
+            <p if={targetOrigin !== ""} class="hint">Allow <code>{targetOrigin}</code> (your local Vok <code>/monitor</code>) to submit live challenge-attested benchmarks under your GitHub identity <strong>{"@" + user!.login}</strong>?</p>
+            <p if={targetOrigin === ""} class="hint">Create a personal VokBench token for Vok <code>/monitor</code> under your GitHub identity <strong>{"@" + user!.login}</strong>? (No automatic popup handoff will run without a verified local origin.)</p>
+            <form onsubmit={authorizeMonitor()}>
+                <div class="b-submit-actions">
+                    <button class="ui-button pri" type="submit">Authorize /monitor as {"@" + user!.login}</button>
+                    <a class="ui-button" href="/">Cancel</a>
+                </div>
+            </form>
+        </div>
+    </div>
+</section>

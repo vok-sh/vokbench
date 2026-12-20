@@ -1,0 +1,7 @@
+<!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<script>
+import * as EntityView from "../components/EntityView.vhtml";
+</script>
+<title>Page not found · VokBench</title>
+{EntityView.notFoundSection("404 · Not Found", "Page not found", "The page you requested does not exist on VokBench.")}

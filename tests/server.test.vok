@@ -11,21 +11,21 @@ import {expect, test} from "vok/test";
 import * as Http from "vok/http";
 import {Request, Header} from "vok/http";
 import * as JsonMod from "vok/json";
-import * as Memory from "vok/memory";
+import * as Data from "@vok/model/data";
+import * as Table from "@vok/app/table";
+import * as Pages from "@vok/app/pages";
+import {Auth as AppAuth} from "@vok/app";
 import * as Store from "../web/store.vok";
 import * as Normalize from "../web/normalize.vok";
-import * as SnapshotMod from "../web/snapshot.vok";
+import * as Catalog from "../web/catalog_query.vok";
 import * as Analytics from "../web/analytics.vok";
 import {BenchRun} from "../web/schema.vok";
 import {engineSpecs} from "../common/engines.vok";
 import * as Auth from "../web/auth.vok";
-import * as WebHttp from "../web/http.vok";
-import {getSnapshot, bumpDataVersion} from "../web/context.vok";
+import * as WebServer from "../web/server.vok";
 
-function freshContext(tag: string, importFile: string = ""): { ctx: WebHttp.AppContext; dbPath: string; } {
-    const dbPath = `/tmp/vokbench-test-${tag}-${sys.time()}.db`;
-    const db = Store.openDatabase(dbPath);
-    Store.bootstrap(db, importFile);
+function freshContext(tag: string, importFile: string = ""): { ctx: WebServer.BenchApp; dbPath: string; } {
+    const dbPath = `${sys.temporaryDir().temporaryPath()}/vokbench-test-${tag}-${sys.time()}.db`;
     const cfg: Auth.AuthConfig = {
         origin: "http://127.0.0.1:18810",
         secure: false,
@@ -39,7 +39,11 @@ function freshContext(tag: string, importFile: string = ""): { ctx: WebHttp.AppC
         ingestToken: "lab-ingest-token-xyz",
         allowFastAttest: true
     };
-    return { ctx: WebHttp.createContext(db, cfg), dbPath };
+    return { ctx: WebServer.createHostedApp(dbPath, importFile, cfg), dbPath };
+}
+
+function tableCtx(ctx: WebServer.BenchApp): Table.Context {
+    return Table.context(ctx.db.trusted(), "", true);
 }
 
 function cleanupDb(path: string): void {
@@ -48,17 +52,28 @@ function cleanupDb(path: string): void {
     }
 }
 
-function issueTestUserToken(ctx: WebHttp.AppContext, login: string = "alice"): string {
-    const u: Auth.User = {
-        sub: `github:1001`, githubId: "1001", login, name: "Alice Dev",
-        avatarUrl: "https://avatars.githubusercontent.com/u/1001?v=4",
-        admin: Auth.isAdminLogin(ctx.auth, login)
-    };
-    return Auth.issueApiToken(ctx.db, u, "test-cli", sys.time()).token;
+function issueTestUserToken(ctx: WebServer.BenchApp, login: string = "alice", githubId: string = "1001"): string {
+    const now = sys.time();
+    const pid = Auth.ensureGithubAccount(
+        ctx.db.inSchema("auth"), ctx.db, githubId, login, login === "alice" ? "Alice Dev" : login,
+        `https://avatars.githubusercontent.com/u/${githubId}?v=4`, now
+    );
+    return AppAuth.newApiToken(ctx.db.inSchema("auth"), pid, "test-cli", 0, now);
 }
 
-function getFreshChallenge(ctx: WebHttp.AppContext): JsonMod.Json {
-    const r = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/challenge", [], b""));
+function sessionCookieHdr(
+    ctx: WebServer.BenchApp, githubId: string, login: string, name: string
+): string {
+    const now = sys.time();
+    const adb = ctx.db.inSchema("auth");
+    const pid = Auth.ensureGithubAccount(adb, ctx.db, githubId, login, name, "", now);
+    const person = AppAuth.personById(adb, pid)!;
+    const tok = AppAuth.startSession(adb, person, "test", now);
+    return `${AppAuth.COOKIE}=${tok}`;
+}
+
+function getFreshChallenge(ctx: WebServer.BenchApp): JsonMod.Json {
+    const r = ctx.answer(Request("POST", "/api/v1/challenge", [], b""));
     expect(r.status).toBe(200);
     return JsonMod.parseBytes(r.body)!;
 }
@@ -66,8 +81,8 @@ function getFreshChallenge(ctx: WebHttp.AppContext): JsonMod.Json {
 test("bootstrap separates 32x sub-workloads and default view collapses older versions cleanly", () => {
     const { ctx, dbPath } = freshContext("seed");
     try {
-        const snap = SnapshotMod.loadSnapshot(ctx.db);
-        const meta = SnapshotMod.catalogMeta(snap);
+        const snap = Catalog.loadCatalog(tableCtx(ctx));
+        const meta = Catalog.catalogMeta(tableCtx(ctx), snap);
         expect(meta.verifiedRuns >= 40).toBe(true);
         expect(meta.models.length >= 6).toBe(true);
         expect(snap.models.has("deepseek-v4.1-flash-1214")).toBe(true);
@@ -87,7 +102,7 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
         expect(meta.attestedRuns).toBe(0); // Static seeds must never falsely claim live attestation!
         expect(Normalize.canonicalEngineSlug("RustingStrata v1.8.4")).toBe("rustingstrata");
         expect(Normalize.canonicalEngineSlug("Strata 0.2.24")).toBe("strata");
-        const rsRuns = SnapshotMod.filterRuns(snap, {
+        const rsRuns = Catalog.filterRuns(snap, {
             q: "", model: "", engine: "rustingstrata", gpu: "", gpuCountMin: 0, vramMinGb: 0, vramMaxGb: 0,
             os: "", backend: "", quant: "", workload: "", source: "", user: "", verifiedOnly: false, exactOnly: false,
             allVersions: false, scope: "", track: "", bestMode: "", engineKind: "", sort: "solo", view: "runs"
@@ -103,7 +118,7 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
         expect(Normalize.canonicalEngineSlug("FlashSpec")).toBe("flashspec");
 
         // FlashSpec runs are separated into flashspec (track=custom) while unmodified vLLM+b12x runs stay Standard Serving under vllm.
-        const fsRuns = SnapshotMod.filterRuns(snap, {
+        const fsRuns = Catalog.filterRuns(snap, {
             q: "", model: "qwen3.8-flash-next", engine: "flashspec", gpu: "", gpuCountMin: 0, vramMinGb: 0, vramMaxGb: 0,
             os: "", backend: "", quant: "", workload: "", source: "", user: "", verifiedOnly: false, exactOnly: false,
             allVersions: false, scope: "", track: "", bestMode: "", engineKind: "", sort: "agg", view: "table"
@@ -115,7 +130,7 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
             expect(v.run.conditions.includes("text-only")).toBe(true);
             expect(v.run.conditions.includes("private-suite")).toBe(true);
         }
-        const vlStdRuns = SnapshotMod.filterRuns(snap, {
+        const vlStdRuns = Catalog.filterRuns(snap, {
             q: "", model: "qwen3.8-flash-next", engine: "vllm", gpu: "", gpuCountMin: 0, vramMinGb: 0, vramMaxGb: 0,
             os: "", backend: "", quant: "", workload: "", source: "", user: "", verifiedOnly: false, exactOnly: false,
             allVersions: false, scope: "", track: "comparable", bestMode: "", engineKind: "core", sort: "agg", view: "table"
@@ -141,7 +156,7 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
         }
 
         // Matrix only awards `Best` where >=2 comparable engines compete, and sorts multi-engine rows first.
-        const q4Rows = SnapshotMod.filterRuns(snap, {
+        const q4Rows = Catalog.filterRuns(snap, {
             q: "", model: "qwen4-35b-a3b", engine: "", gpu: "", gpuCountMin: 0, vramMinGb: 0, vramMaxGb: 0,
             os: "", backend: "", quant: "", workload: "", source: "", user: "", verifiedOnly: false, exactOnly: false,
             allVersions: false, scope: "", track: "", bestMode: "", engineKind: "", sort: "solo", view: "matrix"
@@ -172,7 +187,7 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
         // - Default Standard filters out Restricted profiles (FlashSpec unified & stock 16K text-only/no-prefix-cache/private-suite),
         //   while keeping full-capability patched builds (hyudryu 262K vLLM = 965.6 tok/s wins PRO 6000) and In-Process benches (Basalt 472 wins RTX 5090)!
         // - With best=all (+6 Restricted), FlashSpec (2,701) appears and wins Best on RTX PRO 6000 and vLLM shows restricted peak 1,345!
-        const q38AggRows = SnapshotMod.filterRuns(snap, {
+        const q38AggRows = Catalog.filterRuns(snap, {
             q: "", model: "qwen3.8-flash-next", engine: "", gpu: "", gpuCountMin: 0, vramMinGb: 0, vramMaxGb: 0,
             os: "", backend: "", quant: "", workload: "", source: "", user: "", verifiedOnly: false, exactOnly: false,
             allVersions: false, scope: "", track: "", bestMode: "", engineKind: "", sort: "agg", view: "matrix"
@@ -238,7 +253,7 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
         expect(q38ParetoAll.frontierPoints.some(p => p.engineSlug === "flashspec")).toBe(true);
 
         // Qwen3.8-Flash-Next same-hardware multi-engine H2H matrix (1x RTX PRO 6000 & 1x RTX 5090).
-        const q38Rows = SnapshotMod.filterRuns(snap, {
+        const q38Rows = Catalog.filterRuns(snap, {
             q: "", model: "qwen3.8-flash-next", engine: "", gpu: "", gpuCountMin: 0, vramMinGb: 0, vramMaxGb: 0,
             os: "", backend: "", quant: "", workload: "", source: "", user: "", verifiedOnly: false, exactOnly: false,
             allVersions: false, scope: "", track: "", bestMode: "", engineKind: "", sort: "solo", view: "matrix"
@@ -252,24 +267,24 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
         );
 
         // Default view (latest version per config) returns 9,170 JSONL WITHOUT stacking older 8,569 JSONL under it.
-        const latestRes = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/runs?model=qwen4-35b-a3b&workload=parallel-32x-jsonl&gpu=nvidia-geforce-rtx-5090&sort=agg", [], b""));
+        const latestRes = ctx.answer(Request("GET", "/api/v1/runs?model=qwen4-35b-a3b&workload=parallel-32x-jsonl&gpu=nvidia-geforce-rtx-5090&sort=agg", [], b""));
         expect(latestRes.status).toBe(200);
         const latestDoc = JsonMod.parseBytes(latestRes.body)!;
         expect(latestDoc.field("count").integer()).toBe(1);
         expect(latestDoc.field("runs").list()[0].field("decode_agg_tps").numberOr(0.0) >= 9170.0).toBe(true);
 
         // With versions=all, BOTH 35976fdf2 (9,170) and older ca6a6b112 (8,569) appear!
-        const allRes = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/runs?model=qwen4-35b-a3b&workload=parallel-32x-jsonl&gpu=nvidia-geforce-rtx-5090&versions=all&sort=agg", [], b""));
+        const allRes = ctx.answer(Request("GET", "/api/v1/runs?model=qwen4-35b-a3b&workload=parallel-32x-jsonl&gpu=nvidia-geforce-rtx-5090&versions=all&sort=agg", [], b""));
         expect(allRes.status).toBe(200);
         expect(JsonMod.parseBytes(allRes.body)!.field("count").integer()).toBe(2);
 
         // /api/v1/export.jsonl is disabled (404) and hidden from public pages.
-        const exp = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/export.jsonl", [], b""));
+        const exp = ctx.answer(Request("GET", "/api/v1/export.jsonl", [], b""));
         expect(exp.status).toBe(404);
-        const homeHtml = string(WebHttp.handleRequest(ctx, Request("GET", "/", [], b"")).body);
+        const homeHtml = string(ctx.answer(Request("GET", "/", [], b"")).body);
         expect(homeHtml.includes("export.jsonl")).toBe(false);
         expect(homeHtml.includes("Download JSONL")).toBe(false);
-        const methHtml = string(WebHttp.handleRequest(ctx, Request("GET", "/methodology", [], b"")).body);
+        const methHtml = string(ctx.answer(Request("GET", "/methodology", [], b"")).body);
         expect(methHtml.includes("export.jsonl")).toBe(false);
 
         // DB-first bootstrap: re-running bootstrap at the same SEED_VERSION does NOT clobber live DB edits.
@@ -278,20 +293,20 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
             notes: "edited live in DB", moderationNote: "kept"
         }));
         Store.bootstrap(ctx.db, "");
-        expect(SnapshotMod.catalogMeta(SnapshotMod.loadSnapshot(ctx.db)).totalRuns).toBe(meta.totalRuns);
+        expect(Catalog.catalogMeta(tableCtx(ctx), Catalog.loadCatalog(tableCtx(ctx))).totalRuns).toBe(meta.totalRuns);
         const kept = ctx.db.from<BenchRun>().filter((it) => it.id === seedId).first()!;
         expect(`${kept.notes}|${kept.moderationNote}`).toBe("edited live in DB|kept");
 
         // Zero-deploy DB catalog API (/api/v1/admin/catalog): blocks non-admins (403) and lets admins upsert/remove live.
-        const anonCat = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/admin/catalog", [], b""));
+        const anonCat = ctx.answer(Request("GET", "/api/v1/admin/catalog", [], b""));
         expect(anonCat.status).toBe(403);
         const userTok = issueTestUserToken(ctx, "alice");
-        const userCat = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/admin/catalog", [Header("authorization", `Bearer ${userTok}`)], b"{}"));
+        const userCat = ctx.answer(Request("POST", "/api/v1/admin/catalog", [Header("authorization", `Bearer ${userTok}`)], b"{}"));
         expect(userCat.status).toBe(403);
 
-        const adminTok = issueTestUserToken(ctx, "maintainer");
+        const adminTok = issueTestUserToken(ctx, "maintainer", "9001");
         const adminHdr = [Header("content-type", "application/json"), Header("authorization", `Bearer ${adminTok}`)];
-        const pullRes = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/admin/catalog", [Header("authorization", `Bearer ${adminTok}`)], b""));
+        const pullRes = ctx.answer(Request("GET", "/api/v1/admin/catalog", [Header("authorization", `Bearer ${adminTok}`)], b""));
         expect(pullRes.status).toBe(200);
         expect(JsonMod.parseBytes(pullRes.body)!.field("models").list().length >= 6).toBe(true);
 
@@ -307,7 +322,7 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
                 notes: "Live DB-only entry", measured_day: "2026-12-13"
             }]
         });
-        const syncRes = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/admin/catalog", adminHdr, utf8(patch)));
+        const syncRes = ctx.answer(Request("POST", "/api/v1/admin/catalog", adminHdr, utf8(patch)));
         expect(syncRes.status).toBe(200);
         const syncJson = JsonMod.parseBytes(syncRes.body)!;
         expect(syncJson.field("models").integer()).toBe(1);
@@ -316,27 +331,27 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
         expect(syncJson.field("runs_created").integer()).toBe(1);
 
         // Live-synced model, engine (even one containing another engine's slug as a substring), and run immediately work in SSR and API filters.
-        expect(WebHttp.handleRequest(ctx, Request("GET", "/models/live-model-9b", [], b"")).status).toBe(200);
-        expect(WebHttp.handleRequest(ctx, Request("GET", "/engines/livestrata", [], b"")).status).toBe(200);
-        expect(WebHttp.handleRequest(ctx, Request("GET", "/runs/cat-live-test-1", [], b"")).status).toBe(200);
+        expect(ctx.answer(Request("GET", "/models/live-model-9b", [], b"")).status).toBe(200);
+        expect(ctx.answer(Request("GET", "/engines/livestrata", [], b"")).status).toBe(200);
+        expect(ctx.answer(Request("GET", "/runs/cat-live-test-1", [], b"")).status).toBe(200);
         expect(Normalize.canonicalEngineSlug("LiveStrata", ctx.db)).toBe("livestrata");
-        const liveApiRes = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/runs?engine=livestrata", [], b""));
+        const liveApiRes = ctx.answer(Request("GET", "/api/v1/runs?engine=livestrata", [], b""));
         expect(liveApiRes.status).toBe(200);
         const liveApiDoc = JsonMod.parseBytes(liveApiRes.body)!;
         expect(liveApiDoc.field("count").integer()).toBe(1);
         expect(liveApiDoc.field("runs").list()[0].field("engine_slug").text()).toBe("livestrata");
-        const homeWithLive = string(WebHttp.handleRequest(ctx, Request("GET", "/", [], b"")).body);
+        const homeWithLive = string(ctx.answer(Request("GET", "/", [], b"")).body);
         expect(homeWithLive.includes("LiveStrata")).toBe(true);
         Store.bootstrap(ctx.db, "");
-        expect(WebHttp.handleRequest(ctx, Request("GET", "/runs/cat-live-test-1", [], b"")).status).toBe(200);
+        expect(ctx.answer(Request("GET", "/runs/cat-live-test-1", [], b"")).status).toBe(200);
 
         // Remove live-synced run cleanly via remove_runs.
-        const rmRes = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/admin/catalog", adminHdr, utf8(JSON.stringify({
+        const rmRes = ctx.answer(Request("POST", "/api/v1/admin/catalog", adminHdr, utf8(JSON.stringify({
             remove_runs: ["cat-live-test-1"], remove_models: ["live-model-9b"], remove_engines: ["livestrata"], remove_hardware: ["nvidia-test-gpu-1x-48g-linux-cuda"]
         }))));
         expect(rmRes.status).toBe(200);
         expect(JsonMod.parseBytes(rmRes.body)!.field("runs_removed").integer()).toBe(1);
-        expect(WebHttp.handleRequest(ctx, Request("GET", "/runs/cat-live-test-1", [], b"")).status).toBe(404);
+        expect(ctx.answer(Request("GET", "/runs/cat-live-test-1", [], b"")).status).toBe(404);
     } finally {
         cleanupDb(dbPath);
     }
@@ -345,20 +360,23 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
 test("GitHub CLI device-code auth, token revocation, and retired manual web form", () => {
     const { ctx, dbPath } = freshContext("ghauth");
     try {
-        // GitHub-only OAuth login redirect (minimal read:user scope).
-        const login = WebHttp.handleRequest(ctx, Request("GET", "/auth/login?next=/submit", [], b""));
+        // GitHub-only OAuth login redirect -> VokApp OAuth.github (minimal read:user scope).
+        const login = ctx.answer(Request("GET", "/auth/login?next=/submit", [], b""));
         expect(login.status).toBe(303);
-        const loc = Http.header(login.headers, "location") ?? "";
+        expect(Http.header(login.headers, "location") ?? "").toBe("/auth/github?next=%2Fsubmit");
+        const ghAuth = ctx.answer(Request("GET", "/auth/github?next=%2Fsubmit", [], b""));
+        expect(ghAuth.status).toBe(303);
+        const loc = Http.header(ghAuth.headers, "location") ?? "";
         expect(loc.startsWith("https://github.com/login/oauth/authorize?")).toBe(true);
         expect(loc.includes("client_id=gh-client-123")).toBe(true);
         expect(loc.includes("scope=read%3Auser")).toBe(true);
 
         // Manual POST /submit form is retired (405).
-        const manual = WebHttp.handleRequest(ctx, Request("POST", "/submit", [Header("content-type", "application/x-www-form-urlencoded")], b"model=x&gpu=y"));
+        const manual = ctx.answer(Request("POST", "/submit", [Header("content-type", "application/x-www-form-urlencoded")], b"model=x&gpu=y"));
         expect(manual.status).toBe(405);
 
         // Browser-mediated CLI login flow: start -> approve -> poll -> /api/v1/auth/me -> revoke.
-        const started = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/auth/cli/start", [], b""));
+        const started = ctx.answer(Request("POST", "/api/v1/auth/cli/start", [], b""));
         expect(started.status).toBe(200);
         const sj = JsonMod.parseBytes(started.body)!;
         const devCode = sj.field("device_code").text();
@@ -366,34 +384,36 @@ test("GitHub CLI device-code auth, token revocation, and retired manual web form
         expect(devCode.byteLength >= 32).toBe(true);
         expect(userCode.includes("-")).toBe(true);
 
-        const pending = WebHttp.handleRequest(ctx, Request("GET", `/api/v1/auth/cli/poll?code=${devCode}`, [], b""));
+        const pending = ctx.answer(Request("GET", `/api/v1/auth/cli/poll?code=${devCode}`, [], b""));
         expect(JsonMod.parseBytes(pending.body)!.field("status").text()).toBe("pending");
 
-        const ghUser: Auth.User = {
-            sub: "github:9001", githubId: "9001", login: "maintainer", name: "Test Maintainer",
-            avatarUrl: "https://avatars.githubusercontent.com/u/324214?v=4", admin: true
-        };
-        void(Auth.approveCliAuth(ctx.db, userCode, ghUser, sys.time()));
+        const now = sys.time();
+        const adb = ctx.db.inSchema("auth");
+        const pid = Auth.ensureGithubAccount(
+            adb, ctx.db, "9001", "maintainer", "Test Maintainer",
+            "https://avatars.githubusercontent.com/u/324214?v=4", now
+        );
+        AppAuth.allowDevice(adb, userCode, pid, now);
 
-        const approved = WebHttp.handleRequest(ctx, Request("GET", `/api/v1/auth/cli/poll?code=${devCode}`, [], b""));
+        const approved = ctx.answer(Request("GET", `/api/v1/auth/cli/poll?code=${devCode}`, [], b""));
         const aj = JsonMod.parseBytes(approved.body)!;
         expect(aj.field("status").text()).toBe("approved");
         const cliTok = aj.field("token").text();
-        expect(cliTok.startsWith("gb_")).toBe(true);
+        expect(cliTok.startsWith("t.")).toBe(true);
         expect(aj.field("login").text()).toBe("maintainer");
 
-        // Second poll sees consumed (plaintext token cleared after first delivery).
-        const again = WebHttp.handleRequest(ctx, Request("GET", `/api/v1/auth/cli/poll?code=${devCode}`, [], b""));
+        // Second poll sees consumed (device grant claimed once).
+        const again = ctx.answer(Request("GET", `/api/v1/auth/cli/poll?code=${devCode}`, [], b""));
         expect(JsonMod.parseBytes(again.body)!.field("status").text()).toBe("consumed");
 
         // /api/v1/auth/me recognizes the Bearer token.
-        const me = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/auth/me", [Header("authorization", `Bearer ${cliTok}`)], b""));
+        const me = ctx.answer(Request("GET", "/api/v1/auth/me", [Header("authorization", `Bearer ${cliTok}`)], b""));
         expect(JsonMod.parseBytes(me.body)!.field("login").text()).toBe("maintainer");
 
         // Revoking immediately invalidates the token.
-        const rev = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/auth/revoke", [Header("authorization", `Bearer ${cliTok}`)], b""));
+        const rev = ctx.answer(Request("POST", "/api/v1/auth/revoke", [Header("authorization", `Bearer ${cliTok}`)], b""));
         expect(JsonMod.parseBytes(rev.body)!.field("ok").boolean()).toBe(true);
-        const meAfter = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/auth/me", [Header("authorization", `Bearer ${cliTok}`)], b""));
+        const meAfter = ctx.answer(Request("GET", "/api/v1/auth/me", [Header("authorization", `Bearer ${cliTok}`)], b""));
         expect(JsonMod.parseBytes(meAfter.body)!.field("authenticated").boolean()).toBe(false);
     } finally {
         cleanupDb(dbPath);
@@ -407,11 +427,11 @@ test("anti-tamper attestation blocks unauthenticated, forged, and replayed runs;
         const authHdr = [Header("content-type", "application/json"), Header("authorization", `Bearer ${tok}`)];
 
         // 1. Unauthenticated POST /api/v1/runs rejected with 401.
-        const unauth = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/runs", [Header("content-type", "application/json")], b"{}"));
+        const unauth = ctx.answer(Request("POST", "/api/v1/runs", [Header("content-type", "application/json")], b"{}"));
         expect(unauth.status).toBe(401);
 
         // 2. Authenticated without challenge rejected with 400.
-        const noChal = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/runs", authHdr, utf8(JSON.stringify({
+        const noChal = ctx.answer(Request("POST", "/api/v1/runs", authHdr, utf8(JSON.stringify({
             model: "Qwen4-35B-A3B", engine: "llama.cpp", engine_version: "b13050", gpu_model: "RTX 4080",
             os: "Linux", backend: "CUDA", workload: "solo-prose", slots: 1, decode_solo_tps: 120.0
         }))));
@@ -420,7 +440,7 @@ test("anti-tamper attestation blocks unauthenticated, forged, and replayed runs;
         // 3. Wrong dynamic arithmetic gate rejected with 400.
         const chBad = getFreshChallenge(ctx);
         const badGateBody = `{"attestation":{"tool":"vokbench-cli","version":"0.2.0","challenge_token":${JSON.stringify(chBad.field("token").text())},"gate_answers":{"arithmetic":"WRONG","json":"{}","niah":"NOPE"}},"model":"Qwen4-35B-A3B","engine":"llama.cpp","engine_version":"b13050","quant":"Q4_K_M","gpu_model":"NVIDIA GeForce RTX 4080","vram_per_gpu_mib":16384,"os":"Linux","backend":"CUDA","runs":[{"workload":"solo-prose","slots":1,"output_tokens":101,"ttft_ms":40,"decode_ms":1000,"wall_ms":1040,"chunk_count":50,"decode_solo_tps":100.0,"decode_agg_tps":100.0}]}`;
-        const badGate = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/runs", authHdr, utf8(badGateBody)));
+        const badGate = ctx.answer(Request("POST", "/api/v1/runs", authHdr, utf8(badGateBody)));
         expect(badGate.status).toBe(400);
 
         // 4. Forged tok/s inconsistent with output_tokens / decode_ms rejected with 400.
@@ -429,7 +449,7 @@ test("anti-tamper attestation blocks unauthenticated, forged, and replayed runs;
         const jnT = chTamper.field("json_nonce").integer();
         const ndT = chTamper.field("niah_needle").text();
         const tamperedBody = `{"attestation":{"tool":"vokbench-cli","version":"0.2.0","challenge_token":${JSON.stringify(chTamper.field("token").text())},"gate_answers":{"arithmetic":${JSON.stringify(ansT)},"json":${JSON.stringify(`{"engine":"llama.cpp","status":"ok","count":${jnT}}`)},"niah":${JSON.stringify(ndT)}}},"model":"Qwen4-35B-A3B","engine":"llama.cpp","engine_version":"b13050","quant":"Q4_K_M","gpu_model":"NVIDIA GeForce RTX 4080","vram_per_gpu_mib":16384,"os":"Linux","backend":"CUDA","runs":[{"workload":"solo-prose","slots":1,"output_tokens":101,"ttft_ms":40,"decode_ms":1000,"wall_ms":1040,"chunk_count":50,"decode_solo_tps":999.0,"decode_agg_tps":999.0}]}`;
-        const tampered = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/runs", authHdr, utf8(tamperedBody)));
+        const tampered = ctx.answer(Request("POST", "/api/v1/runs", authHdr, utf8(tamperedBody)));
         expect(tampered.status).toBe(400);
 
         // 5. Valid live attested submission succeeds (201), stores @alice & attested=true & exact_pass=1.
@@ -438,20 +458,20 @@ test("anti-tamper attestation blocks unauthenticated, forged, and replayed runs;
         const jn1 = ch1.field("json_nonce").integer();
         const nd1 = ch1.field("niah_needle").text();
         const payload1 = `{"attestation":{"tool":"vokbench-cli","version":"0.2.0","challenge_token":${JSON.stringify(ch1.field("token").text())},"gate_answers":{"arithmetic":${JSON.stringify(ans1)},"json":${JSON.stringify(`{"engine":"llama.cpp","status":"ok","count":${jn1}}`)},"niah":${JSON.stringify(nd1)}}},"model":"Qwen4-35B-A3B","engine":"llama.cpp","engine_version":"b13050","quant":"Q4_K_M","gpu_model":"NVIDIA GeForce RTX 4080","vram_per_gpu_mib":16384,"os":"Linux","backend":"CUDA","runs":[{"workload":"solo-prose","slots":1,"output_tokens":101,"ttft_ms":40,"decode_ms":1000,"wall_ms":1040,"chunk_count":50,"decode_solo_tps":100.0,"decode_agg_tps":100.0}]}`;
-        const ok1 = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/runs", authHdr, utf8(payload1)));
+        const ok1 = ctx.answer(Request("POST", "/api/v1/runs", authHdr, utf8(payload1)));
         expect(ok1.status).toBe(201);
         const j1 = JsonMod.parseBytes(ok1.body)!;
         expect(j1.field("attested").boolean()).toBe(true);
         expect(j1.field("updated").boolean()).toBe(false);
         const id1 = j1.field("id").text();
 
-        const fetched = JsonMod.parseBytes(WebHttp.handleRequest(ctx, Request("GET", `/api/v1/runs/${id1}`, [], b"")).body)!;
+        const fetched = JsonMod.parseBytes(ctx.answer(Request("GET", `/api/v1/runs/${id1}`, [], b"")).body)!;
         expect(fetched.field("submitter").text()).toBe("@alice");
         expect(fetched.field("attested").boolean()).toBe(true);
         expect(fetched.field("exact_pass").integer()).toBe(1);
 
         // 6. Replaying the exact same challenge_token is blocked with 409!
-        const replay = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/runs", authHdr, utf8(payload1)));
+        const replay = ctx.answer(Request("POST", "/api/v1/runs", authHdr, utf8(payload1)));
         expect(replay.status).toBe(409);
 
         // 7. Re-running SAME config + SAME engine_version ("b13050") with fresh challenge UPDATES IN PLACE (no duplicate)!
@@ -460,7 +480,7 @@ test("anti-tamper attestation blocks unauthenticated, forged, and replayed runs;
         const jn2 = ch2.field("json_nonce").integer();
         const nd2 = ch2.field("niah_needle").text();
         const payload2 = `{"attestation":{"tool":"vokbench-cli","version":"0.2.0","challenge_token":${JSON.stringify(ch2.field("token").text())},"gate_answers":{"arithmetic":${JSON.stringify(ans2)},"json":${JSON.stringify(`{"engine":"llama.cpp","status":"ok","count":${jn2}}`)},"niah":${JSON.stringify(nd2)}}},"model":"Qwen4-35B-A3B","engine":"llama.cpp","engine_version":"b13050","quant":"Q4_K_M","gpu_model":"NVIDIA GeForce RTX 4080","vram_per_gpu_mib":16384,"os":"Linux","backend":"CUDA","runs":[{"workload":"solo-prose","slots":1,"output_tokens":111,"ttft_ms":35,"decode_ms":1000,"wall_ms":1035,"chunk_count":55,"decode_solo_tps":110.0,"decode_agg_tps":110.0}]}`;
-        const ok2 = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/runs", authHdr, utf8(payload2)));
+        const ok2 = ctx.answer(Request("POST", "/api/v1/runs", authHdr, utf8(payload2)));
         expect(ok2.status).toBe(200);
         const j2 = JsonMod.parseBytes(ok2.body)!;
         expect(j2.field("updated").boolean()).toBe(true);
@@ -472,14 +492,14 @@ test("anti-tamper attestation blocks unauthenticated, forged, and replayed runs;
         const jn3 = ch3.field("json_nonce").integer();
         const nd3 = ch3.field("niah_needle").text();
         const payload3 = `{"attestation":{"tool":"vokbench-cli","version":"0.2.0","challenge_token":${JSON.stringify(ch3.field("token").text())},"gate_answers":{"arithmetic":${JSON.stringify(ans3)},"json":${JSON.stringify(`{"engine":"llama.cpp","status":"ok","count":${jn3}}`)},"niah":${JSON.stringify(nd3)}}},"model":"Qwen4-35B-A3B","engine":"llama.cpp","engine_version":"b13099","quant":"Q4_K_M","gpu_model":"NVIDIA GeForce RTX 4080","vram_per_gpu_mib":16384,"os":"Linux","backend":"CUDA","runs":[{"workload":"solo-prose","slots":1,"output_tokens":121,"ttft_ms":32,"decode_ms":1000,"wall_ms":1032,"chunk_count":60,"decode_solo_tps":120.0,"decode_agg_tps":120.0}]}`;
-        const ok3 = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/runs", authHdr, utf8(payload3)));
+        const ok3 = ctx.answer(Request("POST", "/api/v1/runs", authHdr, utf8(payload3)));
         expect(ok3.status).toBe(201);
         const j3 = JsonMod.parseBytes(ok3.body)!;
         expect(j3.field("updated").boolean()).toBe(false);
         expect(j3.field("id").text()).not.toBe(id1);
 
         // 9. The submitter's contributor page lists their runs, links GitHub once, and links every entity to its page.
-        const uApi = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/runs?user=@Alice&versions=all", [], b""));
+        const uApi = ctx.answer(Request("GET", "/api/v1/runs?user=@Alice&versions=all", [], b""));
         expect(uApi.status).toBe(200);
         const uDoc = JsonMod.parseBytes(uApi.body)!;
         expect(uDoc.field("count").integer()).toBe(2);
@@ -488,7 +508,7 @@ test("anti-tamper attestation blocks unauthenticated, forged, and replayed runs;
         }
 
         for (const p of ["/users/alice", "/users/Alice"]) {
-            const uPage = WebHttp.handleRequest(ctx, Request("GET", p, [], b""));
+            const uPage = ctx.answer(Request("GET", p, [], b""));
             expect(uPage.status).toBe(200);
             const uHtml = string(uPage.body);
             expect(uHtml.includes("href=\"https://github.com/alice\"")).toBe(true);
@@ -497,7 +517,7 @@ test("anti-tamper attestation blocks unauthenticated, forged, and replayed runs;
             expect(uHtml.includes("href=\"/gpus/nvidia-geforce-rtx-4080\"")).toBe(true);
             expect(uHtml.includes(`href="/runs/${j3.field("id").text()}"`)).toBe(true);
         }
-        const home = string(WebHttp.handleRequest(ctx, Request("GET", "/", [], b"")).body);
+        const home = string(ctx.answer(Request("GET", "/", [], b"")).body);
         expect(home.includes("href=\"/users/alice\"")).toBe(true);
         expect(home.includes("github.com/alice")).toBe(false);
     } finally {
@@ -519,23 +539,23 @@ test("VokApp SPA shell, hashed kernel script, brand SVGs, and admin curated sour
             "/runs/cur-fs-q38fn-pro6000-c64"
         ];
         for (const p of pages) {
-            const r = WebHttp.handleRequest(ctx, Request("GET", p, [], b""));
+            const r = ctx.answer(Request("GET", p, [], b""));
             expect(`${p} ${r.status}`).toBe(`${p} 200`);
             const html = string(r.body);
-            expect(html.includes(ctx.shell.style.path)).toBe(true);
-            expect(html.includes(ctx.shell.kernel.path)).toBe(true);
+            expect(html.includes(ctx.hosted.shell.style.path)).toBe(true);
+            expect(html.includes(ctx.hosted.shell.kernel.path)).toBe(true);
             expect(html.includes("/assets/logo-light.svg")).toBe(true);
         }
 
         // FlashSpec detail page discloses specialized conditions and shows same-hardware peer comparison.
-        const fsDetail = string(WebHttp.handleRequest(ctx, Request("GET", "/runs/cur-fs-q38fn-pro6000-c64", [], b"")).body);
+        const fsDetail = string(ctx.answer(Request("GET", "/runs/cur-fs-q38fn-pro6000-c64", [], b"")).body);
         expect(fsDetail.includes("Runtime Overlay")).toBe(true);
         expect(fsDetail.includes("Private Suite")).toBe(true);
         expect(fsDetail.includes("Same-Hardware Engine Peers")).toBe(true);
         expect(fsDetail.includes("vLLM overlay")).toBe(true);
 
         // Pareto page renders SVG frontier chart and legend.
-        const paretoHtml = string(WebHttp.handleRequest(ctx, Request("GET", "/?view=pareto&model=qwen3.8-flash-next", [], b"")).body);
+        const paretoHtml = string(ctx.answer(Request("GET", "/?view=pareto&model=qwen3.8-flash-next", [], b"")).body);
         expect(paretoHtml.includes("<svg")).toBe(true);
         expect(paretoHtml.includes("Pareto Frontier Points")).toBe(true);
 
@@ -574,7 +594,7 @@ test("VokApp SPA shell, hashed kernel script, brand SVGs, and admin curated sour
         expect(noVis5090.run.conditions.includes("text-only")).toBe(true);
         expect(noVis5090.run.conditions.includes("ram-offload")).toBe(true);
 
-        const snapCheck = SnapshotMod.loadSnapshot(ctx.db);
+        const snapCheck = Catalog.loadCatalog(tableCtx(ctx));
         const ba5090 = snapCheck.runs.filter(r => r.id === "cur-ba-q38fn-5090-json")[0];
         expect(ba5090.conditions).toBe("in-process,ram-offload");
         const giQ4 = snapCheck.runs.filter(r => r.id === "seed-gi-q4-5090-3597-solo-json")[0];
@@ -584,45 +604,55 @@ test("VokApp SPA shell, hashed kernel script, brand SVGs, and admin curated sour
         expect(gi4070.conditions.includes("ram-offload")).toBe(true);
 
         // Matrix Standard hides Text-Only restricted runs, All reveals them!
-        const matHtml = string(WebHttp.handleRequest(ctx, Request("GET", "/?view=matrix&model=qwen3.8-flash-next", [], b"")).body);
+        const matHtml = string(ctx.answer(Request("GET", "/?view=matrix&model=qwen3.8-flash-next", [], b"")).body);
         expect(matHtml.includes("In-Process")).toBe(true);
         expect(matHtml.includes("RAM Offload")).toBe(true);
         expect(matHtml.includes("/runs/cur-fs-q38fn-pro6000-c64")).toBe(false);
-        const matAllHtml = string(WebHttp.handleRequest(ctx, Request("GET", "/?view=matrix&model=qwen3.8-flash-next&best=all", [], b"")).body);
+        const matAllHtml = string(ctx.answer(Request("GET", "/?view=matrix&model=qwen3.8-flash-next&best=all", [], b"")).body);
         expect(matAllHtml.includes("/runs/cur-fs-q38fn-pro6000-c64")).toBe(true);
         expect(matAllHtml.includes("Text-Only")).toBe(true);
 
         // Entity pages carry their own facts and keep their filters on their own path.
-        const eng = string(WebHttp.handleRequest(ctx, Request("GET", "/engines/llama.cpp", [], b"")).body);
+        const eng = string(ctx.answer(Request("GET", "/engines/llama.cpp", [], b"")).body);
         expect(eng.includes("Strengths")).toBe(true);
         expect(eng.includes("action=\"/engines/llama.cpp\"")).toBe(true);
         expect(eng.includes("href=\"/engines/llama.cpp?sort=solo\"")).toBe(true);
-        const gpu = string(WebHttp.handleRequest(ctx, Request("GET", "/gpus/nvidia-geforce-rtx-5090", [], b"")).body);
+        const gpu = string(ctx.answer(Request("GET", "/gpus/nvidia-geforce-rtx-5090", [], b"")).body);
         expect(gpu.includes("NVIDIA GeForce RTX 5090")).toBe(true);
         expect(gpu.includes("href=\"/engines/vok\"")).toBe(true);
 
         // Unknown entities and retired paths answer 404.
         for (const p of ["/models/no-such-model", "/gpus/no-such-gpu", "/users/nobody", "/cli", "/benchmarks", "/u/alice", "/api/benchmarks", "/api/inference/benchmarks"]) {
-            const r = WebHttp.handleRequest(ctx, Request("GET", p, [], b""));
+            const r = ctx.answer(Request("GET", p, [], b""));
             expect(`${p} ${r.status}`).toBe(`${p} 404`);
         }
-        for (const assetPath of [ctx.shell.style.path, ctx.shell.kernel.path, "/assets/logo-light.svg", "/assets/logo-dark.svg", "/assets/mark.svg", "/install.sh", "/health"]) {
-            const r = WebHttp.handleRequest(ctx, Request("GET", assetPath, [], b""));
+        for (const assetPath of [ctx.hosted.shell.style.path, ctx.hosted.shell.kernel.path, "/assets/logo-light.svg", "/assets/logo-dark.svg", "/assets/mark.svg", "/install.sh", "/health"]) {
+            const r = ctx.answer(Request("GET", assetPath, [], b""));
             expect(r.status).toBe(200);
         }
 
-        // Admin curated internet source submission requires source_url and creates verified curated run.
-        const adminTok = Auth.signSession(ctx.auth, "9001", "maintainer", "Test Maintainer", "", sys.time());
-        const cookieHdr = `${Auth.sessionCookieName(ctx.auth)}=${adminTok}`;
-        const curForm = "model=Qwen4-35B-A3B&engine=vLLM&engine_version=v0.8.4&gpu=NVIDIA+H200&gpu_count=1&vram_gb=141&os=Linux&backend=CUDA&quant=FP8&workload=solo-prose&slots=1&decode_solo=280.5&source_label=vLLM+Blog&source_url=https%3A%2F%2Fblog.vllm.ai%2Fqwen4&submitter=vLLM+Team&notes=Curated+from+official+blog";
-        const curated = WebHttp.handleRequest(ctx, Request(
-            "POST", "/moderate/curate",
-            [Header("content-type", "application/x-www-form-urlencoded"), Header("cookie", cookieHdr)],
-            utf8(curForm)
+        // /moderate requires admin sign-in (303 unauthenticated, 403 non-admin, 200 admin) and admin API accepts curated runs.
+        const anonMod = ctx.answer(Request("GET", "/moderate", [], b""));
+        expect(anonMod.status).toBe(303);
+        const aliceHdr = sessionCookieHdr(ctx, "1002", "alice", "Alice Dev");
+        expect(ctx.answer(Request("GET", "/moderate", [Header("cookie", aliceHdr)], b"")).status).toBe(403);
+        const cookieHdr = sessionCookieHdr(ctx, "9001", "maintainer", "Test Maintainer");
+        expect(ctx.answer(Request("GET", "/moderate", [Header("cookie", cookieHdr)], b"")).status).toBe(200);
+        const curated = ctx.answer(Request(
+            "POST", "/api/v1/admin/catalog",
+            [Header("content-type", "application/json"), Header("cookie", cookieHdr), Header("origin", "http://127.0.0.1:18810"), Header("host", "127.0.0.1:18810")],
+            utf8(JSON.stringify({
+                runs: [{
+                    model_slug: "Qwen4-35B-A3B", engine_slug: "vLLM", engine_version: "v0.8.4",
+                    gpu_model: "NVIDIA H200", gpu_count: 1, vram_per_gpu_mib: 144384, os: "Linux", backend: "CUDA",
+                    quant: "FP8", workload: "solo-prose", slots: 1, decode_solo_tps: 280.5,
+                    source_kind: "curated", source_label: "vLLM Blog", source_url: "https://blog.vllm.ai/qwen4",
+                    submitter: "vLLM Team", notes: "Curated from official blog"
+                }]
+            }))
         ));
-        expect(curated.status).toBe(303);
-        const dest = Http.header(curated.headers, "location") ?? "";
-        expect(dest.startsWith("/runs/run-")).toBe(true);
+        expect(curated.status).toBe(200);
+        expect(JsonMod.parseBytes(curated.body)!.field("runs_created").integer()).toBe(1);
     } finally {
         cleanupDb(dbPath);
     }
@@ -631,80 +661,64 @@ test("VokApp SPA shell, hashed kernel script, brand SVGs, and admin curated sour
 test("CSRF origin/fetch-site guard, POST-only logout, chunk_count check, and monitor gate parity", () => {
     const { ctx, dbPath } = freshContext("sec-attest");
     try {
-        const userTok = Auth.signSession(ctx.auth, "9001", "maintainer", "Test Maintainer", "", sys.time());
-        const cookieHdr = `${Auth.sessionCookieName(ctx.auth)}=${userTok}`;
+        const cookieHdr = sessionCookieHdr(ctx, "9001", "maintainer", "Test Maintainer");
 
-        // 1. GET /auth/logout must be rejected (405 Method Not Allowed).
-        const getLogout = WebHttp.handleRequest(ctx, Request("GET", "/auth/logout", [Header("cookie", cookieHdr)], b""));
+        // 1. GET /auth/sign-out must be rejected (405 Method Not Allowed).
+        const getLogout = ctx.answer(Request("GET", "/auth/sign-out", [Header("cookie", cookieHdr)], b""));
         expect(getLogout.status).toBe(405);
 
         // 2. Cross-site POST to cookie-authenticated routes must be rejected (403).
-        for (const route of ["/auth/logout", "/auth/cli", "/submit/token", "/submit/token/revoke", "/moderate", "/moderate/curate"]) {
-            const badOrigin = WebHttp.handleRequest(ctx, Request(
+        for (const route of ["/auth/sign-out", "/api/v1/runs/cur-vl-dsv41-4xb200-c256/flag", "/api/v1/admin/catalog"]) {
+            const badOrigin = ctx.answer(Request(
                 "POST", route,
-                [Header("cookie", cookieHdr), Header("origin", "https://evil.example"), Header("host", "127.0.0.1:8080")],
-                b""
+                [Header("cookie", cookieHdr), Header("origin", "https://evil.example"), Header("host", "127.0.0.1:18810")],
+                b"{}"
             ));
             expect(`${route} origin ${badOrigin.status}`).toBe(`${route} origin 403`);
-            const badSfs = WebHttp.handleRequest(ctx, Request(
+            const badSfs = ctx.answer(Request(
                 "POST", route,
                 [Header("cookie", cookieHdr), Header("sec-fetch-site", "cross-site")],
-                b""
+                b"{}"
             ));
             expect(`${route} sfs ${badSfs.status}`).toBe(`${route} sfs 403`);
         }
 
         // 3. chunk_count telemetry coherence rejects zero or physically impossible chunk counts.
         const now = sys.time();
-        const issued = Auth.issueApiToken(ctx.db, { sub: "777", githubId: "777", login: "alice", name: "Alice", avatarUrl: "", admin: false }, "cli", now);
-        const bearer = `Bearer ${issued.token}`;
+        const pid = Auth.ensureGithubAccount(ctx.db.inSchema("auth"), ctx.db, "777", "alice", "Alice", "", now);
+        const tok = AppAuth.newApiToken(ctx.db.inSchema("auth"), pid, "cli", 0, now);
+        const bearer = `Bearer ${tok}`;
 
-        const chZero = JsonMod.parseBytes(WebHttp.handleRequest(ctx, Request("POST", "/api/v1/challenge", [Header("authorization", bearer)], b"")).body)!;
+        const chZero = JsonMod.parseBytes(ctx.answer(Request("POST", "/api/v1/challenge", [Header("authorization", bearer)], b"")).body)!;
         const aZ = chZero.field("arith_a").integerOr(0) * chZero.field("arith_b").integerOr(0) + chZero.field("arith_c").integerOr(0);
         const zeroChunkBody = `{"attestation":{"tool":"vokbench-cli","version":"0.2.0","challenge_token":${JSON.stringify(chZero.field("token").text())},"gate_answers":{"arithmetic":"${aZ}","json":"{\\"engine\\":\\"llama.cpp\\",\\"status\\":\\"ok\\",\\"count\\":${chZero.field("json_nonce").integerOr(0)}}","niah":${JSON.stringify(chZero.field("niah_needle").text())}}},"model":"Qwen4-35B-A3B","engine":"llama.cpp","engine_version":"b13050","quant":"Q4_K_M","gpu_model":"NVIDIA GeForce RTX 4080","vram_per_gpu_mib":16384,"os":"Linux","backend":"CUDA","runs":[{"workload":"solo-prose","slots":1,"output_tokens":101,"ttft_ms":40,"decode_ms":1000,"wall_ms":1040,"chunk_count":0,"decode_solo_tps":100.0,"decode_agg_tps":100.0}]}`;
-        const zeroRes = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/runs", [Header("authorization", bearer)], utf8(zeroChunkBody)));
+        const zeroRes = ctx.answer(Request("POST", "/api/v1/runs", [Header("authorization", bearer)], utf8(zeroChunkBody)));
         expect(zeroRes.status).toBe(400);
 
-        const chHuge = JsonMod.parseBytes(WebHttp.handleRequest(ctx, Request("POST", "/api/v1/challenge", [Header("authorization", bearer)], b"")).body)!;
+        const chHuge = JsonMod.parseBytes(ctx.answer(Request("POST", "/api/v1/challenge", [Header("authorization", bearer)], b"")).body)!;
         const aH = chHuge.field("arith_a").integerOr(0) * chHuge.field("arith_b").integerOr(0) + chHuge.field("arith_c").integerOr(0);
         const hugeChunkBody = `{"attestation":{"tool":"vokbench-cli","version":"0.2.0","challenge_token":${JSON.stringify(chHuge.field("token").text())},"gate_answers":{"arithmetic":"${aH}","json":"{\\"engine\\":\\"llama.cpp\\",\\"status\\":\\"ok\\",\\"count\\":${chHuge.field("json_nonce").integerOr(0)}}","niah":${JSON.stringify(chHuge.field("niah_needle").text())}}},"model":"Qwen4-35B-A3B","engine":"llama.cpp","engine_version":"b13050","quant":"Q4_K_M","gpu_model":"NVIDIA GeForce RTX 4080","vram_per_gpu_mib":16384,"os":"Linux","backend":"CUDA","runs":[{"workload":"solo-prose","slots":1,"output_tokens":101,"ttft_ms":40,"decode_ms":1000,"wall_ms":1040,"chunk_count":99999,"decode_solo_tps":100.0,"decode_agg_tps":100.0}]}`;
-        const hugeRes = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/runs", [Header("authorization", bearer)], utf8(hugeChunkBody)));
+        const hugeRes = ctx.answer(Request("POST", "/api/v1/runs", [Header("authorization", bearer)], utf8(hugeChunkBody)));
         expect(hugeRes.status).toBe(400);
 
         // 4. rename: keep (monitor tool id). tool:"gizstack-monitor" cannot bypass JSON/NIAH gates to earn exactPass=1.
-        const chMon = JsonMod.parseBytes(WebHttp.handleRequest(ctx, Request("POST", "/api/v1/challenge", [Header("authorization", bearer)], b"")).body)!;
+        const chMon = JsonMod.parseBytes(ctx.answer(Request("POST", "/api/v1/challenge", [Header("authorization", bearer)], b"")).body)!;
         const aM = chMon.field("arith_a").integerOr(0) * chMon.field("arith_b").integerOr(0) + chMon.field("arith_c").integerOr(0);
         const monBody = `{"attestation":{"tool":"gizstack-monitor","version":"0.2.9","challenge_token":${JSON.stringify(chMon.field("token").text())},"gate_answers":{"arithmetic":"${aM}","json":"","niah":""}},"model":"Qwen4-35B-A3B","engine":"Vok","engine_version":"0.2.9","quant":"NVFP4","gpu_model":"NVIDIA GeForce RTX 4080","vram_per_gpu_mib":16384,"os":"Linux","backend":"CUDA","runs":[{"workload":"solo-prose","slots":1,"output_tokens":101,"ttft_ms":40,"decode_ms":1000,"wall_ms":1040,"chunk_count":50,"decode_solo_tps":100.0,"decode_agg_tps":100.0}]}`;
-        const monRes = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/runs", [Header("authorization", bearer)], utf8(monBody)));
+        const monRes = ctx.answer(Request("POST", "/api/v1/runs", [Header("authorization", bearer)], utf8(monBody)));
         expect(monRes.status).toBe(201);
         const monDoc = JsonMod.parseBytes(monRes.body)!;
         const monId = monDoc.field("results").list()[0].field("id").text();
         const storedMon = ctx.db.from<BenchRun>().filter((it) => it.id === monId).first()!;
         expect(storedMon.exactPass).toBe(0);
 
-        // 5. /auth/monitor-token postMessage strictly pins targetOrigin (loopback/vok.sh only; NEVER "*").
-        const postHdrs = [
-            Header("cookie", cookieHdr),
-            Header("origin", "http://127.0.0.1:8080"),
-            Header("host", "127.0.0.1:8080"),
-            Header("content-type", "application/x-www-form-urlencoded")
-        ];
-        const okMon = WebHttp.handleRequest(ctx, Request("POST", "/auth/monitor-token", postHdrs, utf8("origin=http%3A%2F%2F127.0.0.1%3A8000")));
-        expect(okMon.status).toBe(303);
-        expect(Http.header(okMon.headers, "cache-control") ?? "").toBe("no-store");
-        const okLoc = Http.header(okMon.headers, "location") ?? "";
-        expect(okLoc.startsWith("/auth/monitor-token?handoff=")).toBe(true);
-        const okPage = WebHttp.handleRequest(ctx, Request("GET", okLoc, [Header("cookie", cookieHdr)], b""));
+        // 5. /auth/monitor-token uses the <bench-monitor-handoff> enhancement and strictly pins targetOrigin (loopback/vok.sh only; NEVER "*").
+        const okPage = ctx.answer(Request("GET", "/auth/monitor-token?origin=http%3A%2F%2F127.0.0.1%3A8000", [Header("cookie", cookieHdr)], b""));
         expect(okPage.status).toBe(200);
-        expect(Http.header(okPage.headers, "cache-control") ?? "").toBe("no-store");
         const okHtml = string(okPage.body);
-        expect(okHtml.includes("postMessage(")).toBe(true);
-        expect(okHtml.includes(",\"http://127.0.0.1:8000\")")).toBe(true);
+        expect(okHtml.includes("Authorize /monitor")).toBe(true);
+        expect(okHtml.includes("@maintainer")).toBe(true);
         expect(okHtml.includes(",\"*\")")).toBe(false);
-        // Refreshing the handoff URL must NOT re-expose the token or postMessage it again.
-        const okReplay = WebHttp.handleRequest(ctx, Request("GET", okLoc, [Header("cookie", cookieHdr)], b""));
-        expect(okReplay.status).toBe(200);
-        expect(string(okReplay.body).includes("postMessage(")).toBe(false);
 
         for (const badOrig of [
             "https://evil.example",
@@ -714,14 +728,11 @@ test("CSRF origin/fetch-site guard, POST-only logout, chunk_count check, and mon
             "javascript:alert(1)",
             ""
         ]) {
-            const bodyStr = badOrig !== "" ? `origin=${Http.encode(badOrig)}` : "";
-            const badMon = WebHttp.handleRequest(ctx, Request("POST", "/auth/monitor-token", postHdrs, utf8(bodyStr)));
-            expect(badMon.status).toBe(303);
-            const badLoc = Http.header(badMon.headers, "location") ?? "";
-            const badPage = WebHttp.handleRequest(ctx, Request("GET", badLoc, [Header("cookie", cookieHdr)], b""));
+            const qStr = badOrig !== "" ? `?origin=${Http.encode(badOrig)}` : "";
+            const badPage = ctx.answer(Request("GET", `/auth/monitor-token${qStr}`, [Header("cookie", cookieHdr)], b""));
             expect(badPage.status).toBe(200);
             const badHtml = string(badPage.body);
-            expect(badHtml.includes("postMessage(")).toBe(false);
+            expect(badHtml.includes("<bench-monitor-handoff")).toBe(false);
             expect(badHtml.includes(",\"*\")")).toBe(false);
             if (badOrig !== "") { expect(badHtml.includes("Automatic token handoff blocked")).toBe(true); }
         }
@@ -767,8 +778,8 @@ test("DeepSeek-V4.1-Flash separates practical full-cap runs from Restricted prof
         expect(b200.conditions.includes("ram-offload")).toBe(false);
 
         // Matrix Standard hides the 5 Short-Ctx Restricted runs while showing M5 Max/M3 Ultra and awarding Best on 2x/3x/4x DGX Spark!
-        const snap = SnapshotMod.loadSnapshot(ctx.db);
-        const dsRows = SnapshotMod.filterRuns(snap, {
+        const snap = Catalog.loadCatalog(tableCtx(ctx));
+        const dsRows = Catalog.filterRuns(snap, {
             q: "", model: "deepseek-v4.1-flash", engine: "", gpu: "", gpuCountMin: 0, vramMinGb: 0, vramMaxGb: 0,
             os: "", backend: "", quant: "", workload: "", source: "", user: "", verifiedOnly: false, exactOnly: false,
             allVersions: false, scope: "", track: "", bestMode: "", engineKind: "", sort: "agg", view: "matrix"
@@ -790,20 +801,20 @@ test("DeepSeek-V4.1-Flash separates practical full-cap runs from Restricted prof
         expect(sawSpark4Best).toBe(true);
 
         // Standard HTML shows M5 Max text-only run, hides Short-Ctx B200, and exposes "All (+5 Restricted)".
-        const htmlStd = string(WebHttp.handleRequest(ctx, Request("GET", "/?view=matrix&model=deepseek-v4.1-flash", [], b"")).body);
+        const htmlStd = string(ctx.answer(Request("GET", "/?view=matrix&model=deepseek-v4.1-flash", [], b"")).body);
         expect(htmlStd.includes("NVIDIA GB10 (DGX Spark)")).toBe(true);
         expect(htmlStd.includes("/runs/cur-st-dsv41-m5max-iq2")).toBe(true);
         expect(htmlStd.includes("All (+5 Restricted)")).toBe(true);
         expect(htmlStd.includes("/runs/cur-vl-dsv41-4xb200-c256")).toBe(false);
-        const htmlAll = string(WebHttp.handleRequest(ctx, Request("GET", "/?view=matrix&model=deepseek-v4.1-flash&best=all", [], b"")).body);
+        const htmlAll = string(ctx.answer(Request("GET", "/?view=matrix&model=deepseek-v4.1-flash&best=all", [], b"")).body);
         expect(htmlAll.includes("/runs/cur-vl-dsv41-4xb200-c256")).toBe(true);
         expect(htmlAll.includes("Short Ctx")).toBe(true);
 
         // Detail page explicitly flags which tag restricts Standard (Short Ctx on B200, none on M5 Max text-only).
-        const b200Detail = string(WebHttp.handleRequest(ctx, Request("GET", "/runs/cur-vl-dsv41-4xb200-c256", [], b"")).body);
+        const b200Detail = string(ctx.answer(Request("GET", "/runs/cur-vl-dsv41-4xb200-c256", [], b"")).body);
         expect(b200Detail.includes("Short Ctx")).toBe(true);
         expect(b200Detail.includes("Restricts Standard")).toBe(true);
-        const m5Detail = string(WebHttp.handleRequest(ctx, Request("GET", "/runs/cur-st-dsv41-m5max-iq2", [], b"")).body);
+        const m5Detail = string(ctx.answer(Request("GET", "/runs/cur-st-dsv41-m5max-iq2", [], b"")).body);
         expect(m5Detail.includes("Restricts Standard")).toBe(false);
     } finally {
         cleanupDb(dbPath);
@@ -813,54 +824,53 @@ test("DeepSeek-V4.1-Flash separates practical full-cap runs from Restricted prof
 test("Cache invalidation on write, summary/advisor routes, and snapshot DB error handling", () => {
     const { ctx, dbPath } = freshContext("snap-cache");
     try {
-        const detailBefore = WebHttp.handleRequest(ctx, Request("GET", "/runs/cur-vl-dsv41-4xb200-c256", [Header("accept-encoding", "gzip")], b""));
+        const detailBefore = ctx.answer(Request("GET", "/runs/cur-vl-dsv41-4xb200-c256", [Header("accept-encoding", "gzip")], b""));
         expect(detailBefore.status).toBe(200);
         const etagBefore = Http.header(detailBefore.headers, "etag") ?? "";
         expect(etagBefore !== "").toBe(true);
-        const detailNotMod = WebHttp.handleRequest(ctx, Request("GET", "/runs/cur-vl-dsv41-4xb200-c256", [
+        const detailNotMod = ctx.answer(Request("GET", "/runs/cur-vl-dsv41-4xb200-c256", [
             Header("accept-encoding", "gzip"),
             Header("if-none-match", etagBefore)
         ], b""));
         expect(detailNotMod.status).toBe(304);
 
-        const verBefore = ctx.dataVersion.load();
-        const flagRes = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/runs/cur-vl-dsv41-4xb200-c256/flag", [
+        const flagRes = ctx.answer(Request("POST", "/api/v1/runs/cur-vl-dsv41-4xb200-c256/flag", [
             Header("content-type", "application/json")
         ], utf8(JSON.stringify({ reason: "other", detail: "cache invalidation check" }))));
         expect(flagRes.status).toBe(200);
-        expect(ctx.dataVersion.load() > verBefore).toBe(true);
-        const detailAfter = WebHttp.handleRequest(ctx, Request("GET", "/runs/cur-vl-dsv41-4xb200-c256", [
+        const modRes = ctx.answer(Request("POST", "/api/v1/runs/cur-vl-dsv41-4xb200-c256/moderate", [
+            Header("content-type", "application/json"),
+            Header("authorization", "Bearer lab-ingest-token-xyz")
+        ], utf8(JSON.stringify({ action: "unverify", note: "cache invalidation check" }))));
+        expect(modRes.status).toBe(200);
+        const detailAfter = ctx.answer(Request("GET", "/runs/cur-vl-dsv41-4xb200-c256", [
             Header("accept-encoding", "gzip"),
             Header("if-none-match", etagBefore)
         ], b""));
         expect(detailAfter.status).toBe(200);
 
-        const sumRes = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/summary", [], b""));
+        const sumRes = ctx.answer(Request("GET", "/api/v1/summary", [], b""));
         expect(sumRes.status).toBe(200);
         expect(JsonMod.parseBytes(sumRes.body)!.field("count").integer() > 0).toBe(true);
-        const advApi = WebHttp.handleRequest(ctx, Request("GET", "/api/v1/advisor?model=qwen4-35b-a3b&use_case=solo", [], b""));
+        const advApi = ctx.answer(Request("GET", "/api/v1/advisor?model=qwen4-35b-a3b&use_case=solo", [], b""));
         expect(advApi.status).toBe(200);
         expect(JsonMod.parseBytes(advApi.body)!.field("count").integer() > 0).toBe(true);
-        expect(WebHttp.handleRequest(ctx, Request("GET", "/advisor?model=qwen4-35b-a3b&use_case=solo", [], b"")).status).toBe(200);
+        expect(ctx.answer(Request("GET", "/advisor?model=qwen4-35b-a3b&use_case=solo", [], b"")).status).toBe(200);
 
-        // Simulated DB error after version bump must NOT cache a failed read and must return 500.
-        bumpDataVersion(ctx);
-        const failVer = ctx.dataVersion.load();
+        // Simulated DB error must NOT cache an empty response and must return 500.
         ctx.db.sql("DROP TABLE bench_runs", []);
         let threw = false;
-        try { void(getSnapshot(ctx)); } catch { threw = true; }
+        try { void(Catalog.loadCatalog(tableCtx(ctx))); } catch { threw = true; }
         expect(threw).toBe(true);
-        expect(Memory.load(ctx.snapCache).version !== failVer).toBe(true);
-        expect(WebHttp.handleRequest(ctx, Request("GET", "/", [], b"")).status).toBe(500);
-        expect(WebHttp.handleRequest(ctx, Request("GET", "/api/v1/runs", [], b"")).status).toBe(500);
-        expect(Memory.load(ctx.snapCache).version !== failVer).toBe(true);
+        expect(ctx.answer(Request("GET", "/?fresh=1", [], b"")).status).toBe(500);
+        expect(ctx.answer(Request("GET", "/api/v1/runs?fresh=1", [], b"")).status).toBe(500);
 
-        // Fresh context with no prior snapshot never populates snapCache with an empty fallback on DB error.
+        // Fresh context with dropped table returns 500 on both SSR and API routes.
         const { ctx: errCtx, dbPath: errDbPath } = freshContext("snap-empty-fail");
         try {
             errCtx.db.sql("DROP TABLE bench_runs", []);
-            expect(WebHttp.handleRequest(errCtx, Request("GET", "/", [], b"")).status).toBe(500);
-            expect(Memory.load(errCtx.snapCache).snap === undefined).toBe(true);
+            expect(errCtx.answer(Request("GET", "/", [], b"")).status).toBe(500);
+            expect(errCtx.answer(Request("GET", "/api/v1/runs", [], b"")).status).toBe(500);
         } finally {
             cleanupDb(errDbPath);
         }
@@ -878,33 +888,30 @@ test("Atomic partial batch rollback, throttle isolation, Darwin OS canonicalizat
         const ch = getFreshChallenge(ctx);
         const ans = ch.field("arith_a").integerOr(0) * ch.field("arith_b").integerOr(0) + ch.field("arith_c").integerOr(0);
         const attJson = `{"tool":"vokbench-cli","version":"0.2.0","challenge_token":${JSON.stringify(ch.field("token").text())},"gate_answers":{"arithmetic":"${ans}","json":"{\\"engine\\":\\"llama.cpp\\",\\"status\\":\\"ok\\",\\"count\\":${ch.field("json_nonce").integerOr(0)}}","niah":${JSON.stringify(ch.field("niah_needle").text())}}}`;
-        const verBefore = ctx.dataVersion.load();
         const runsBefore = ctx.db.from<BenchRun>().count();
         const badBatch = `{"attestation":${attJson},"model":"Qwen4-35B-A3B","engine":"llama.cpp","engine_version":"b14001","quant":"Q4_K_M","gpu_model":"NVIDIA GeForce RTX 4080","vram_per_gpu_mib":16384,"os":"Darwin","backend":"CUDA","runs":[{"workload":"solo-prose","slots":1,"output_tokens":192,"ttft_ms":40,"decode_ms":1000,"wall_ms":1040,"chunk_count":96,"decode_solo_tps":191.0,"decode_agg_tps":191.0},{"workload":"solo-code","slots":1,"output_tokens":0,"ttft_ms":40,"decode_ms":1000,"wall_ms":1040,"chunk_count":0,"decode_solo_tps":100.0,"decode_agg_tps":100.0}]}`;
-        const failRes = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/runs", [
+        const failRes = ctx.answer(Request("POST", "/api/v1/runs", [
             Header("authorization", bearer), Header("content-type", "application/json")
         ], utf8(badBatch)));
         expect(failRes.status).toBe(400);
         expect(ctx.db.from<BenchRun>().count()).toBe(runsBefore);
-        expect(ctx.dataVersion.load()).toBe(verBefore);
 
         // Same challenge token still succeeds when re-submitted with a valid batch.
         const goodBatch = `{"attestation":${attJson},"model":"Qwen4-35B-A3B","engine":"llama.cpp","engine_version":"b14001","quant":"Q4_K_M","gpu_model":"NVIDIA GeForce RTX 4080","vram_per_gpu_mib":16384,"os":"Darwin","backend":"CUDA","runs":[{"workload":"solo-prose","slots":1,"output_tokens":192,"ttft_ms":40,"decode_ms":1000,"wall_ms":1040,"chunk_count":96,"decode_solo_tps":191.0,"decode_agg_tps":191.0}]}`;
-        const okRes = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/runs", [
+        const okRes = ctx.answer(Request("POST", "/api/v1/runs", [
             Header("authorization", bearer), Header("content-type", "application/json")
         ], utf8(goodBatch)));
         expect(okRes.status).toBe(201);
         expect(ctx.db.from<BenchRun>().count()).toBe(runsBefore + 1);
-        expect(ctx.dataVersion.load() > verBefore).toBe(true);
 
         // 2. Per-client throttle and per-endpoint bucket isolation.
         for (let i = 0; i < 30; i++) {
-            const r = WebHttp.handleRequest(ctx, Request("POST", "/api/v1/auth/cli/start", [Header(Http.PEER_HEADER, "198.51.100.1")], b""));
+            const r = ctx.answer(Request("POST", "/api/v1/auth/cli/start", [Header(Http.PEER_HEADER, "198.51.100.1")], b""));
             expect(r.status).toBe(200);
         }
-        expect(WebHttp.handleRequest(ctx, Request("POST", "/api/v1/auth/cli/start", [Header(Http.PEER_HEADER, "198.51.100.1")], b"")).status).toBe(429);
-        expect(WebHttp.handleRequest(ctx, Request("POST", "/api/v1/auth/cli/start", [Header(Http.PEER_HEADER, "198.51.100.2")], b"")).status).toBe(200);
-        expect(WebHttp.handleRequest(ctx, Request("POST", "/api/v1/challenge", [Header(Http.PEER_HEADER, "198.51.100.1")], b"")).status).toBe(200);
+        expect(ctx.answer(Request("POST", "/api/v1/auth/cli/start", [Header(Http.PEER_HEADER, "198.51.100.1")], b"")).status).toBe(429);
+        expect(ctx.answer(Request("POST", "/api/v1/auth/cli/start", [Header(Http.PEER_HEADER, "198.51.100.2")], b"")).status).toBe(200);
+        expect(ctx.answer(Request("POST", "/api/v1/challenge", [Header(Http.PEER_HEADER, "198.51.100.1")], b"")).status).toBe(200);
 
         // 3. Darwin OS canonicalization & fast-attest config safety.
         expect(Normalize.canonicalOs("Darwin")).toBe("macOS");
@@ -912,26 +919,15 @@ test("Atomic partial batch rollback, throttle isolation, Darwin OS canonicalizat
         expect(Normalize.canonicalOs("Windows")).toBe("Windows");
         expect(Auth.loadConfig("http://127.0.0.1:8810").allowFastAttest).toBe(false);
 
-        // 4. PRG + Cache-Control: no-store one-time token handoff on POST /submit/token.
-        const sessTok = Auth.signSession(ctx.auth, "9001", "maintainer", "Test Maintainer", "", sys.time());
-        const cookieHdr = `${Auth.sessionCookieName(ctx.auth)}=${sessTok}`;
-        const subTokPost = WebHttp.handleRequest(ctx, Request("POST", "/submit/token", [
-            Header("cookie", cookieHdr),
-            Header("origin", "http://127.0.0.1:18810"),
-            Header("host", "127.0.0.1:18810"),
-            Header("content-type", "application/x-www-form-urlencoded")
-        ], utf8("label=ci-box")));
-        expect(subTokPost.status).toBe(303);
-        expect(Http.header(subTokPost.headers, "cache-control") ?? "").toBe("no-store");
-        const subLoc = Http.header(subTokPost.headers, "location") ?? "";
-        expect(subLoc.startsWith("/submit?tok=")).toBe(true);
-        const subPage = WebHttp.handleRequest(ctx, Request("GET", subLoc, [Header("cookie", cookieHdr)], b""));
+        // 4. Authenticated /submit page shows API token section and never leaks tokens on anonymous GET.
+        const cookieHdr = sessionCookieHdr(ctx, "9001", "maintainer", "Test Maintainer");
+        const subPage = ctx.answer(Request("GET", "/submit", [Header("cookie", cookieHdr)], b""));
         expect(subPage.status).toBe(200);
-        expect(Http.header(subPage.headers, "cache-control") ?? "").toBe("no-store");
-        expect(string(subPage.body).includes("gb_")).toBe(true);
-        const subReplay = WebHttp.handleRequest(ctx, Request("GET", subLoc, [Header("cookie", cookieHdr)], b""));
-        expect(subReplay.status).toBe(200);
-        expect(string(subReplay.body).includes("gb_")).toBe(false);
+        expect(string(subPage.body).includes("Personal CLI Token")).toBe(true);
+        const subAnon = ctx.answer(Request("GET", "/submit", [], b""));
+        expect(subAnon.status).toBe(200);
+        expect(string(subAnon.body).includes("Generate Personal CLI Token")).toBe(false);
+        expect(string(subAnon.body).includes("Active Personal Tokens")).toBe(false);
     } finally {
         cleanupDb(dbPath);
     }

@@ -7,10 +7,11 @@ import * as Http from "vok/http";
 import * as JsonMod from "vok/json";
 import * as Text from "vok/text";
 import * as Data from "@vok/model/data";
+import * as Pages from "@vok/app/pages";
 import {defaultWorkloadForSlots} from "./schema.vok";
 import {canonicalEngineSlug} from "./normalize.vok";
 import * as Store from "./store.vok";
-import {Filter} from "./snapshot.vok";
+import {Filter} from "./catalog_query.vok";
 import {User} from "./auth.vok";
 import * as Attest from "./attest.vok";
 import {SubmitBatchWire, SubmitRunWire, decodeSubmitBatchWire} from "../common/wire.vok";
@@ -120,40 +121,61 @@ function normalizeUserFilter(raw: string): string {
     return t.startsWith("@") ? t.byteSlice(1, t.byteLength).trim() : t;
 }
 
+type FilterWireQuery = {
+    q: string; model: string; engine: string; gpu: string;
+    multi: i64; vram_min: i64; vram_max: i64;
+    os: string; backend: string; quant: string; workload: string;
+    source: string; user: string;
+    verified: string; exact: string; versions: string;
+    scope: string; track: string; best: string; engine_kind: string;
+    sort: string; view: string;
+};
+
 export function filterFromQuery(q: Http.Params, db: Data.Db): Filter {
-    const viewRaw = q.get("view").trim().toLowerCase();
-    const verRaw = q.get("versions").trim().toLowerCase();
-    const scopeRaw = q.get("scope").trim().toLowerCase();
-    const trackRaw = q.get("track").trim().toLowerCase();
-    const bestRaw = q.get("best").trim().toLowerCase();
-    const ekRaw = q.get("engine_kind").trim().toLowerCase();
-    const rawModel = q.get("model").trim();
+    const raw = Pages.queried<FilterWireQuery>(q, {
+        q: "", model: "", engine: "", gpu: "",
+        multi: 0, vram_min: 0, vram_max: 0,
+        os: "", backend: "", quant: "", workload: "",
+        source: "", user: "",
+        verified: "", exact: "", versions: "",
+        scope: "", track: "", best: "", engine_kind: "",
+        sort: "", view: "table"
+    });
+    const viewRaw = raw.view.trim().toLowerCase();
+    const verRaw = raw.versions.trim().toLowerCase();
+    const scopeRaw = raw.scope.trim().toLowerCase();
+    const trackRaw = raw.track.trim().toLowerCase();
+    const bestRaw = raw.best.trim().toLowerCase();
+    const ekRaw = raw.engine_kind.trim().toLowerCase();
+    const rawModel = raw.model.trim();
     const model = rawModel === "all" ? "" : rawModel;
-    const rawEngine = q.get("engine").trim();
+    const rawEngine = raw.engine.trim();
     const engine = rawEngine === "" ? "" : canonicalEngineSlug(rawEngine, db);
     const track = (trackRaw === "standard" || trackRaw === "comparable" || trackRaw === "suite" || trackRaw === "serving" || trackRaw === "kernel" || trackRaw === "custom") ? trackRaw : "";
     const bestMode = bestRaw === "all" ? "all" : "";
     const engineKind = (ekRaw === "core" || ekRaw === "overlay" || ekRaw === "fork") ? ekRaw : "";
     const view = viewRaw === "matrix" ? "matrix" : (viewRaw === "pareto" ? "pareto" : "table");
+    const verStr = raw.verified.trim().toLowerCase();
+    const exStr = raw.exact.trim().toLowerCase();
     return {
-        q: q.get("q").trim(),
+        q: raw.q.trim(),
         model, engine,
-        gpu: q.get("gpu").trim(),
-        gpuCountMin: parseI64Or(q.get("multi"), 0),
-        vramMinGb: parseI64Or(q.get("vram_min"), 0),
-        vramMaxGb: parseI64Or(q.get("vram_max"), 0),
-        os: q.get("os").trim(),
-        backend: q.get("backend").trim(),
-        quant: q.get("quant").trim(),
-        workload: q.get("workload").trim(),
-        source: q.get("source").trim(),
-        user: normalizeUserFilter(q.get("user")),
-        verifiedOnly: q.get("verified") === "1" || q.get("verified") === "true",
-        exactOnly: q.get("exact") === "1" || q.get("exact") === "true",
+        gpu: raw.gpu.trim(),
+        gpuCountMin: raw.multi,
+        vramMinGb: raw.vram_min,
+        vramMaxGb: raw.vram_max,
+        os: raw.os.trim(),
+        backend: raw.backend.trim(),
+        quant: raw.quant.trim(),
+        workload: raw.workload.trim(),
+        source: raw.source.trim(),
+        user: normalizeUserFilter(raw.user),
+        verifiedOnly: verStr === "1" || verStr === "true",
+        exactOnly: exStr === "1" || exStr === "true",
         allVersions: verRaw === "all" || verRaw === "1" || verRaw === "true",
         scope: scopeRaw === "solo" || scopeRaw === "batched" ? scopeRaw : "",
         track, bestMode, engineKind,
-        sort: q.get("sort").trim().toLowerCase(),
+        sort: raw.sort.trim().toLowerCase(),
         view
     };
 }
@@ -168,23 +190,30 @@ export type AdvisorQuery = {
     track: string;
 };
 
+type AdvisorWireQuery = {
+    model: string; gpu: string; vram: i64; os: string; backend: string; use_case: string; track: string;
+};
+
 /** Single canonical parser for both HTML `/advisor` and REST `/api/v1/advisor` query parameters. */
 export function advisorQueryFrom(q: Http.Params, defaultModel: string): AdvisorQuery {
-    const rawModel = q.get("model").trim();
+    const raw = Pages.queried<AdvisorWireQuery>(q, {
+        model: "", gpu: "", vram: 0, os: "", backend: "", use_case: "balanced", track: "standard"
+    });
+    const rawModel = raw.model.trim();
     const explicitModel = hasQueryKey(q, "model");
     const model = (rawModel === "all" || (explicitModel && rawModel === ""))
         ? ""
         : (rawModel !== "" ? rawModel : defaultModel);
-    const rawUc = q.get("use_case").trim().toLowerCase();
+    const rawUc = raw.use_case.trim().toLowerCase();
     const useCase = rawUc === "solo" || rawUc === "batched" || rawUc === "prefill" ? rawUc : "balanced";
-    const rawTr = q.get("track").trim().toLowerCase();
+    const rawTr = raw.track.trim().toLowerCase();
     const track = rawTr === "all" ? "all" : (rawTr === "comparable" || rawTr === "suite" ? rawTr : "standard");
     return {
         model,
-        gpu: q.get("gpu").trim(),
-        vram: parseI64Or(q.get("vram"), 0),
-        os: q.get("os").trim(),
-        backend: q.get("backend").trim(),
+        gpu: raw.gpu.trim(),
+        vram: raw.vram,
+        os: raw.os.trim(),
+        backend: raw.backend.trim(),
         useCase,
         track
     };

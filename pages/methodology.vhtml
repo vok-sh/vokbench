@@ -1,0 +1,155 @@
+<!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<script>
+import * as Http from "vok/http";
+import * as Text from "vok/text";
+import * as Pages from "@vok/app/pages";
+import {BenchRun, workloads, tracks, conditionSpecs} from "../web/schema.vok";
+import * as Catalog from "../web/catalog_query.vok";
+import {trackBadgeClass} from "../web/format.vok";
+
+export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
+
+const runsTbl = table<BenchRun>();
+const meta = Catalog.catalogMeta(runsTbl.context);
+</script>
+
+<title>Methodology &amp; API · VokBench</title>
+<div class="bench-hub">
+    <section class="b-hero">
+        <div class="b-hero-top">
+            <div>
+                <p class="b-eyebrow">How VokBench Measures and Verifies</p>
+                <h1>Methodology &amp; API</h1>
+                <p class="b-lede">How runs are attested, what each provenance tier means, which workloads are measured, and how to query the public REST API.</p>
+            </div>
+            <div class="b-hero-actions">
+                <a class="ui-button pri" href="/submit">Submit via Tool</a>
+                <a class="ui-button" href="https://github.com/vok-sh/vokbench" target="_blank" rel="noopener">Source on GitHub ↗</a>
+            </div>
+        </div>
+    </section>
+
+    <div class="b-cli-grid">
+        <section class="ui-card">
+            <div class="in">
+                <h3>Live Challenge Attestation</h3>
+                <p class="hint">Every CLI &amp; <code>/monitor</code> submission passes 4 server-verified gates before it lands on the leaderboard:</p>
+                <ul class="b-guide-list">
+                    <li><strong>GitHub identity:</strong> anonymous or spoofed submissions are refused; every run is tied to a verified GitHub <code>@handle</code> and shows on its contributor page.</li>
+                    <li><strong>Single-use HMAC challenge:</strong> <code>POST /api/v1/challenge</code> issues fresh arithmetic, JSON nonce, and NIAH passkey parameters, consumed once.</li>
+                    <li><strong>Wall-clock proof:</strong> the time the server observes since the challenge must match the real workload duration.</li>
+                    <li><strong>Streaming telemetry coherence:</strong> token counts, TTFT, decode latency, and chunk counts must match the claimed tok/s. Re-running the same config &amp; engine version updates the row in place.</li>
+                </ul>
+            </div>
+        </section>
+        <section class="ui-card">
+            <div class="in">
+                <h3>Provenance Tiers</h3>
+                <ul class="b-guide-list">
+                    <li><span class="b-pill b-attested">Attested</span> — live challenge-verified CLI or <code>/monitor</code> run tied to a GitHub account.</li>
+                    <li><span class="b-pill b-src-internal">Vendor Run</span> — first-party benchmark on controlled, same-box hardware. Its method is on the run page: <code>suite-v1</code> (this CLI over HTTP), <code>engine-bench</code> (inside the engine's process, no HTTP server), or its own.</li>
+                    <li><span class="b-pill b-src-curated">Cited</span> — official engine docs or a structured public benchmark report with a permalink.</li>
+                    <li><span class="b-pill b-flagged">Flagged</span> — statistical outlier (&gt;3× baseline) or reported by 2+ users.</li>
+                </ul>
+            </div>
+        </section>
+    </div>
+
+    <section class="ui-card b-section">
+        <div class="in">
+            <h3>Comparability Tracks &amp; Engine Taxonomy</h3>
+            <p class="hint">Inspired by MLPerf Inference divisions, VokBench separates measurement methodologies and engine lineage symmetrically across every vendor — including first-party Vok runs:</p>
+            <div class="scrollx">
+                <table class="b-table b-table-plain">
+                    <thead><tr><th>Track</th><th>Filter Value</th><th>Definition</th></tr></thead>
+                    <tbody>
+                        <tr each={tr of tracks()}>
+                            <td><span class={trackBadgeClass(tr.id)}>{tr.label}</span></td>
+                            <td class="mono small"><a class="b-cell-link" href={"/?track=" + tr.id}>{"track=" + tr.id}</a></td>
+                            <td>{tr.summary}</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+            <ul class="b-guide-list b-top-gap">
+                <li><strong>Engine lineage (<code>Core</code> / <code>Overlay</code> / <code>Fork</code>):</strong> runtime overlays (such as <a href="/engines/flashspec">FlashSpec</a> on <a href="/engines/vllm">vLLM</a>) and forks (such as <a href="/engines/strata">Strata</a> and <a href="/engines/polystrata">PolyStrata</a> on <a href="/engines/llama.cpp">llama.cpp</a>) are tracked as distinct engines with clickable lineage so they never distort their upstream engine's baseline numbers.</li>
+                <li><strong>Fair Matrix &amp; Pareto filter (<code>Standard</code> vs <code>All</code>):</strong> by default (<code>Standard</code>), Matrix and Pareto compare practical serving runs — including community-patched builds, overlays, and text-only servers — while hiding <code>Restricted</code> profiles that distort real-world serving or auditability (<code>No Prefix Cache</code>, <code>Short Ctx</code> ≤16K, <code>Private Suite</code>). Toggle <strong>All (+N Restricted)</strong> (<code>?best=all</code>) to show and rank every run with zero exclusions.</li>
+                <li><strong>Pareto Frontier:</strong> the <a href="/?view=pareto">Pareto Frontier view</a> plots interactivity (per-user tok/s) against system throughput (aggregate tok/s), filtering out restricted profiles by default or plotting every run under <code>?best=all</code>.</li>
+            </ul>
+        </div>
+    </section>
+
+    <section class="ui-card b-section">
+        <div class="in">
+            <h3>Structured Condition Disclosures</h3>
+            <p class="hint">Every run transparently discloses serving restrictions, offload modes, and non-standard patches — auto-detected from launch flags as well as curated metadata:</p>
+            <div class="scrollx">
+                <table class="b-table b-table-plain">
+                    <thead><tr><th>Tag</th><th>ID</th><th>Effect</th><th>Meaning</th></tr></thead>
+                    <tbody>
+                        <tr each={cs of conditionSpecs()}>
+                            <td><span class={cs.restrictsParity ? "b-cond-chip b-cond-chip-restrict" : "b-cond-chip"}>{cs.label}</span></td>
+                            <td class="mono small">{cs.id}</td>
+                            <td>
+                                <span if={cs.restrictsParity} class="b-pill b-track-custom">Restricts Standard</span>
+                                <span if={!cs.restrictsParity} class="muted small">Disclosure only</span>
+                            </td>
+                            <td>{cs.summary}</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </section>
+
+    <section class="ui-card b-section">
+        <div class="in">
+            <h3>Curation Policy</h3>
+            <ul class="b-guide-list">
+                <li><strong>Current models:</strong> curated defaults focus on 2025–2026 architectures (MoE, GQA/MLA, modern dense).</li>
+                <li><strong>Primary sources only:</strong> citations accept official engine benchmark docs/blogs or structured multi-metric benchmark repositories with exact commands and permalinks — never bug reports or estimated midpoints.</li>
+                <li><strong>Apples-to-apples views:</strong> the Hardware × Engine Matrix and Pareto Frontier default to one model and hide restricted profiles; Engine Advisor defaults to practical full-capability runs (<code>track=standard</code>) and anchors every card to one hardware profile.</li>
+            </ul>
+        </div>
+    </section>
+
+    <section class="ui-card b-section">
+        <div class="in">
+            <h3>Workloads</h3>
+            <div class="scrollx">
+                <table class="b-table b-table-plain">
+                    <thead><tr><th>Workload</th><th>ID</th><th>What it measures</th></tr></thead>
+                    <tbody>
+                        <tr each={w of workloads()}>
+                            <td><a class="b-cell-link" href={"/?workload=" + Http.encode(w.id)}>{w.label}</a></td>
+                            <td class="mono small">{w.id}</td>
+                            <td>{w.summary}</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </section>
+
+    <section class="ui-card b-section" id="api">
+        <div class="in">
+            <h3>Public REST API ({Text.grouped(meta.totalRuns)} active runs)</h3>
+            <div class="b-scroll-hint">Swipe horizontally to view the full API table →</div>
+            <div class="scrollx">
+                <table class="b-table b-table-plain">
+                    <thead><tr><th>Method</th><th>Endpoint</th><th>Description</th></tr></thead>
+                    <tbody>
+                        <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/runs" data-hard="">/api/v1/runs</a></td><td>Filtered, sorted runs (<code>model</code>, <code>engine</code>, <code>engine_kind</code>, <code>gpu</code>, <code>track=standard|comparable|suite|serving|kernel|custom</code>, <code>best=all</code>, <code>user</code>, <code>versions=all</code>, <code>sort</code>, …).</td></tr>
+                        <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/meta" data-hard="">/api/v1/meta</a></td><td>Catalog metadata: models, engines (with <code>engine_kind</code> &amp; <code>base_engine</code>), tracks, condition definitions, and workloads.</td></tr>
+                        <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/advisor?model=qwen4-35b-a3b" data-hard="">/api/v1/advisor</a></td><td>Ranked Engine Advisor recommendations (<code>track=standard|comparable|suite|all</code>) with pros/cons and launch commands.</td></tr>
+                        <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/summary" data-hard="">/api/v1/summary</a></td><td>Best result per hardware, model, and engine.</td></tr>
+                        <tr><td class="mono">POST</td><td class="mono">/api/v1/challenge</td><td>Issue a fresh single-use HMAC-signed challenge for official-tool attestation.</td></tr>
+                        <tr><td class="mono">POST</td><td class="mono">/api/v1/runs</td><td>Submit an attested CLI batch (GitHub Bearer token + live challenge proof).</td></tr>
+                        <tr><td class="mono">POST</td><td class="mono">/api/v1/ingest/monitor</td><td>Submit an attested Vok <code>/monitor</code> run (GitHub auth + live challenge proof).</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </section>
+</div>

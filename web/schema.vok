@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // VokBench relational schema (VokModel @Table definitions + canonical enums/constants).
-import {Table, Key, Index, Column} from "@vok/model/model";
+import {Table, PublicRead, Key, Index, Column} from "@vok/model/model";
 import {VERSION, USER_AGENT, MAX_SLOTS, trimTrailingSlash} from "../common/format.vok";
 
 export {VERSION, USER_AGENT, MAX_SLOTS, trimTrailingSlash};
@@ -10,6 +10,7 @@ export const SEED_VERSION = "2026-12-19-vok-engine-1";
 
 /** Canonical LLM model metadata tracked across inference engines. */
 @Table("bench_models")
+@PublicRead
 export type BenchModel = {
     @Key
     slug: string;
@@ -31,6 +32,7 @@ export type BenchModel = {
 
 /** Canonical inference engine catalog with runtime trade-offs (pros/cons shown by the Advisor). */
 @Table("bench_engines")
+@PublicRead
 export type BenchEngine = {
     @Key
     slug: string;
@@ -58,6 +60,7 @@ export type BenchEngine = {
 
 /** Canonical hardware and OS environment profile for apples-to-apples comparisons. */
 @Table("bench_hardware")
+@PublicRead
 export type BenchHardware = {
     @Key
     slug: string;
@@ -92,6 +95,7 @@ export type BenchHardware = {
 /** One standardized benchmark run linking model, engine, hardware, metrics, provenance, attestation, and moderation state.
  * Throughput metrics are stored in fixed-point tenths of tok/s (x10) for exact sorting across SQL backends. */
 @Table("bench_runs")
+@PublicRead
 export type BenchRun = {
     @Key
     id: string;
@@ -216,51 +220,22 @@ export type BenchChallenge = {
     consumedAt: i64;
 };
 
-/** Personal revocable CLI API tokens bound to a verified GitHub account (SHA-256 hash stored, never plaintext). */
-@Table("bench_api_tokens")
-export type BenchApiToken = {
+/** Public GitHub profile cache linked to VokApp Auth person IDs (`users` / `identities` in schema `auth`). */
+@Table("bench_profiles")
+@PublicRead
+export type BenchProfile = {
     @Key
-    id: string;
-    @Index("token_hash")
-    @Column("token_hash")
-    tokenHash: string;
+    @Column("person_id")
+    personId: string;
     @Index("github_id")
     @Column("github_id")
     githubId: string;
-    @Column("github_login")
-    githubLogin: string;
-    @Column("github_name")
-    githubName: string;
+    @Index("login")
+    login: string;
+    name: string;
     @Column("avatar_url")
     avatarUrl: string;
-    label: string;
-    revoked: bool;
-    @Column("last_used")
-    lastUsed: i64;
-    created: i64;
-};
-
-/** Short-lived browser-mediated CLI login requests (`vokbench login` device-code flow). */
-@Table("bench_cli_auth")
-export type BenchCliAuth = {
-    @Key
-    @Column("device_code")
-    deviceCode: string;
-    @Index("user_code")
-    @Column("user_code")
-    userCode: string;
-    status: string;
-    @Column("issued_token")
-    issuedToken: string;
-    @Column("github_login")
-    githubLogin: string;
-    @Column("github_name")
-    githubName: string;
-    @Column("avatar_url")
-    avatarUrl: string;
-    @Column("expires_at")
-    expiresAt: i64;
-    created: i64;
+    updated: i64;
 };
 
 /** Key-value metadata persisted in SQLite (e.g. applied seed_version for non-clobbering DB-first restarts). */

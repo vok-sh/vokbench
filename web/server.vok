@@ -1,0 +1,125 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// VokBench Pages composition root: wires `Pages.appOn`, `.tables`, `pages/.routes`, `public/`,
+// `OAuth.github`, `cors`, `throttle`, theme tokens, and client island enhancements.
+import * as Http from "vok/http";
+import {Request, Response} from "vok/http";
+import * as Sql from "vok/sql";
+import * as Data from "@vok/model/data";
+import * as Memory from "vok/memory";
+import * as Pages from "@vok/app/pages";
+import * as Table from "@vok/app/table";
+import * as Server from "@vok/app/server";
+import {tables} from "../.tables";
+import {site} from "../pages/.routes";
+import {AuthConfig, peopleConfig} from "./auth.vok";
+import * as Store from "./store.vok";
+import {benchThemeCss} from "./theme.vok";
+import {BenchRuntime, registerRuntime, trustedProxies} from "./api_util.vok";
+
+const ANALYTICS_JS = `
+class BenchAnalytics extends HTMLElement {
+  connectedCallback() {
+    if (this._bound || location.hostname !== "bench.vok.sh") return;
+    this._bound = true;
+    let last = "", first = true;
+    const send = () => {
+      const p = location.pathname || "/";
+      if (p === last) return;
+      last = p;
+      fetch("https://analytics.vok.ai/api/track", {
+        method: "POST", headers: { "Content-Type": "application/json" }, credentials: "omit", keepalive: true,
+        body: JSON.stringify({
+          type: "pageview", site_id: "271eb35180f1", hostname: location.hostname, pathname: p, querystring: "", page_title: "",
+          referrer: first ? document.referrer : "", screenWidth: screen.width, screenHeight: screen.height,
+          language: navigator.language || "", _bs: navigator.webdriver ? 1 : 0, _bsm: 0
+        })
+      }).catch(() => {});
+      first = false;
+    };
+    for (const k of ["pushState", "replaceState"]) {
+      const orig = history[k];
+      history[k] = function(...a) { orig.apply(this, a); send(); };
+    }
+    addEventListener("popstate", send);
+    send();
+  }
+}
+if (!customElements.get("bench-analytics")) customElements.define("bench-analytics", BenchAnalytics);
+`;
+
+const MONITOR_HANDOFF_JS = `
+class BenchMonitorHandoff extends HTMLElement {
+  connectedCallback() {
+    const token = this.getAttribute("data-token") || "";
+    const targetOrigin = this.getAttribute("data-origin") || "";
+    const login = this.getAttribute("data-login") || "";
+    if (!token || !targetOrigin || this._sent) return;
+    this._sent = true;
+    try {
+      if (window.opener) {
+        window.opener.postMessage({ type: "vokbench-token", token, login }, targetOrigin);
+        window.close();
+      }
+    } catch {}
+  }
+}
+if (!customElements.get("bench-monitor-handoff")) customElements.define("bench-monitor-handoff", BenchMonitorHandoff);
+`;
+
+export type BenchApp = {
+    app: Pages.Application;
+    hosted: Pages.Hosted;
+    db: Data.Db;
+    auth: AuthConfig;
+    runtime: BenchRuntime;
+    answer: (request: Request) => Response;
+};
+
+export type BuiltBench = {
+    app: Pages.Application;
+    rt: BenchRuntime;
+};
+
+/** Builds a configured VokBench `Pages.Application` over `store` and seeds the built-in catalog. */
+export function buildApplication(
+    store: Sql.Database, folder: string, importPath: string, authCfg: AuthConfig
+): BuiltBench throws string {
+    const proxies = trustedProxies();
+    const baseApp = Pages.appOn(site, tables(), folder, store, undefined);
+    const rt = registerRuntime(baseApp.db, authCfg);
+    void(Store.bootstrap(baseApp.db.trusted(), importPath));
+    const app = baseApp
+        .theme(benchThemeCss())
+        .origin(authCfg.origin)
+        .signIn(peopleConfig(authCfg))
+        .public("public")
+        .cors("/api/v1", { origin: "*", methods: "GET, POST, OPTIONS", headers: "content-type, authorization" })
+        .throttle("/api/v1/auth/cli/start", 30, 3600000, proxies)
+        .throttle("/api/v1/auth/github-token", 30, 3600000, proxies)
+        .throttle("/api/v1/challenge", 60, 3600000, proxies)
+        .throttle("/api/v1/ingest/monitor", 60, 3600000, proxies)
+        .allowCrossOrigin((req) => Http.pathOf(req).startsWith("/api/v1/"))
+        .enhanceText("bench-analytics", ANALYTICS_JS, "")
+        .enhanceText("bench-monitor-handoff", MONITOR_HANDOFF_JS, "");
+    return { app, rt };
+}
+
+/** Creates an in-process hosted `BenchApp` for unit tests and embedded servers. */
+export function createHostedApp(
+    dbPath: string, importPath: string, authCfg: AuthConfig, folder: string = "data"
+): BenchApp throws string {
+    const store = Sql.open(dbPath);
+    const built = buildApplication(store, folder, importPath, authCfg);
+    const hosted = built.app.hosted();
+    Memory.store(built.rt.shell, hosted.shell);
+    return {
+        app: built.app,
+        hosted,
+        db: built.app.db,
+        auth: authCfg,
+        runtime: built.rt,
+        answer: Http.whole(hosted.answer)
+    };
+}

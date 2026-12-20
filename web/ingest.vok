@@ -1,0 +1,138 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Shared atomic attested benchmark ingestion handler used by `/api/v1/runs` and `/api/v1/ingest/monitor`.
+import * as Data from "@vok/model/data";
+import * as Http from "vok/http";
+import {Response} from "vok/http";
+import * as Model from "@vok/model/model";
+import * as Pages from "@vok/app/pages";
+import * as Store from "./store.vok";
+import * as Auth from "./auth.vok";
+import * as Attest from "./attest.vok";
+import * as Input from "./input.vok";
+import {SubmitBatchWire, SubmitRunWire} from "../common/wire.vok";
+import {
+    BenchRuntime, MAX_BODY_BYTES, runtimeFor, throttle, errJson, noStoreJson, invalidateCatalog
+} from "./api_util.vok";
+
+type ReceiptItemWire = { workload: string; id: string; status: string; updated: bool; auto_flagged: bool; url: string; };
+type BatchTxOut = {
+    attested: bool;
+    resultsWire: Vec<ReceiptItemWire>;
+    firstId: string;
+    firstStatus: string;
+    firstUpdated: bool;
+    firstAutoFlagged: bool;
+    totalRuns: i64;
+};
+
+function runBatchTx(
+    db: Data.Db, authCfg: Auth.AuthConfig, root: SubmitBatchWire, items: Vec<SubmitRunWire>,
+    telems: Vec<Attest.RunTelemetry>, adminBearerOnly: bool, user: Option<Auth.User>,
+    defaultSource: string, now: i64
+): BatchTxOut throws Model.Rejection {
+    return db.transaction<BatchTxOut>((tx: Data.Db): BatchTxOut throws Model.Rejection => {
+        let attested = false;
+        let exactOverride: i64 = -1;
+        let resolvedSource = defaultSource;
+        if (!adminBearerOnly) {
+            try {
+                const verified = Attest.verifyAndConsume(
+                    tx, authCfg.secret, root.attestation, telems,
+                    user !== undefined ? user!.sub : "admin", now, authCfg.allowFastAttest
+                );
+                attested = true;
+                exactOverride = verified.exactPass;
+                // rename: keep (client tool ids sent by /monitor)
+                resolvedSource = (verified.clientTool === "gizstack-monitor" || verified.clientTool === "gizinfer-monitor") ? "monitor" : "cli";
+            } catch (why) {
+                const st = why.includes("replay") ? Http.STATUS_CONFLICT : Http.STATUS_BAD_REQUEST;
+                throw Model.rejection(st, why);
+            }
+        }
+
+        let resultsWire: Vec<ReceiptItemWire> = [];
+        let firstRes: Option<Store.SubmitResult> = undefined;
+        for (const it of items) {
+            try {
+                const input = Input.submitInputFromWire(root, it, resolvedSource, adminBearerOnly, user, attested, exactOverride);
+                const res = Store.submit(tx, input, now, adminBearerOnly);
+                if (firstRes === undefined) { firstRes = res; }
+                resultsWire.push({
+                    workload: res.run.workload, id: res.run.id, status: res.run.status,
+                    updated: res.updated, auto_flagged: res.autoFlagged,
+                    url: `${authCfg.origin}/runs/${res.run.id}`
+                });
+            } catch (why) {
+                throw Model.rejection(Http.STATUS_BAD_REQUEST, why);
+            }
+        }
+        const first = firstRes!;
+        return {
+            attested,
+            resultsWire,
+            firstId: first.run.id,
+            firstStatus: first.run.status,
+            firstUpdated: first.updated,
+            firstAutoFlagged: first.autoFlagged,
+            totalRuns: first.totalRuns
+        };
+    });
+}
+
+export function handleAttestedSubmission(props: Pages.Props, defaultSource: string): Response {
+    let rt: BenchRuntime;
+    try {
+        rt = runtimeFor(props.context);
+    } catch (r) {
+        return errJson(r.status, r.message);
+    }
+    const user = Auth.resolveContextUser(props.context, rt.auth);
+    const adminBearerOnly = Auth.isAdminBearer(rt.auth, props.request) && user === undefined;
+    if (user === undefined && !adminBearerOnly) {
+        return errJson(Http.STATUS_UNAUTHORIZED, "GitHub authentication is required to submit benchmarks. Run `vokbench login` or sign in with GitHub on bench.vok.sh.");
+    }
+    const clientKey = user !== undefined ? user!.sub : "admin";
+    if (!throttle(rt, props.request, "sub", 60, 1200, clientKey)) {
+        return errJson(Http.STATUS_TOO_MANY_REQUESTS, "Too many submissions. Try again later.");
+    }
+    if (props.request.body.length > MAX_BODY_BYTES) {
+        return errJson(Http.STATUS_CONTENT_TOO_LARGE, "Payload too large.");
+    }
+    let root: SubmitBatchWire;
+    try {
+        root = Input.decodeBatch(string(props.request.body));
+    } catch (why) {
+        return errJson(Http.STATUS_BAD_REQUEST, why);
+    }
+    const items = Input.batchItems(root);
+    if (items.length > 24) {
+        return errJson(Http.STATUS_BAD_REQUEST, "Too many workloads in one submission batch (max 24).");
+    }
+    const db = props.context.scoped!.trusted();
+    const now = sys.time();
+    let telems: Vec<Attest.RunTelemetry> = [];
+    for (const it of items) { telems.push(Input.telemetryFromWire(root, it)); }
+
+    let out: BatchTxOut;
+    try {
+        out = runBatchTx(db, rt.auth, root, items, telems, adminBearerOnly, user, defaultSource, now);
+    } catch (r) {
+        props.context.meter.fault.store(r);
+        return errJson(r.status >= 400 ? r.status : Http.STATUS_BAD_REQUEST, r.message);
+    }
+
+    invalidateCatalog(props.context);
+    return noStoreJson({
+        ok: true,
+        id: out.firstId,
+        status: out.firstStatus,
+        updated: out.firstUpdated,
+        attested: out.attested,
+        auto_flagged: out.firstAutoFlagged,
+        total_reports: out.totalRuns,
+        url: `${rt.auth.origin}/runs/${out.firstId}`,
+        results: out.resultsWire
+    }, out.firstUpdated ? Http.STATUS_OK : Http.STATUS_CREATED);
+}

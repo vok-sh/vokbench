@@ -1,0 +1,16 @@
+<!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<script>
+import {BenchProfile} from "../web/schema.vok";
+import {resolveContextUser} from "../web/auth.vok";
+import {runtimeFor} from "../web/api_util.vok";
+import {activeNavForPath} from "../components/BenchChrome.vhtml";
+
+const profTbl = table<BenchProfile>();
+const rt = runtimeFor(profTbl.context);
+const user = resolveContextUser(profTbl.context, rt.auth);
+const isAdmin = user !== undefined && user!.admin;
+const activeNav = activeNavForPath(request.path);
+</script>
+
+<BenchChrome activeNav={activeNav} user={user} isAdmin={isAdmin}><slot/></BenchChrome>

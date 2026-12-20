@@ -1,0 +1,34 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+import * as Http from "vok/http";
+import * as Pages from "@vok/app/pages";
+import * as Store from "../../../../../web/store.vok";
+import {
+    MAX_BODY_BYTES, runtimeFor, throttle, clientHash,
+    noStoreJson, errJson, invalidateCatalog, isCrossSite
+} from "../../../../../web/api_util.vok";
+
+type FlagBody = { reason: string; detail: string; };
+
+export function POST(props: Pages.Props): Http.Response {
+    try {
+        const rt = runtimeFor(props.context);
+        if (isCrossSite(props.request, rt.auth.origin)) {
+            return errJson(Http.STATUS_FORBIDDEN, "Cross-site request blocked.");
+        }
+        if (!throttle(rt, props.request, "flg", 30, 600)) {
+            return errJson(Http.STATUS_TOO_MANY_REQUESTS, "Too many reports. Try again later.");
+        }
+        let body: FlagBody;
+        try { body = Http.jsonBody<FlagBody>(props.request, MAX_BODY_BYTES); } catch (errResp: Http.Response) { return errResp; }
+        const res = Store.flagRun(
+            props.context.scoped!.trusted(), props.params.get("id"),
+            body.reason, body.detail, clientHash(props.request), sys.time()
+        );
+        invalidateCatalog(props.context);
+        return noStoreJson({ ok: true, flag_count: res.flagCount, status: res.status });
+    } catch (why: string) {
+        return errJson(Http.STATUS_BAD_REQUEST, why);
+    }
+}

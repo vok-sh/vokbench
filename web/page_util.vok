@@ -1,0 +1,73 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Helpers for `.vhtml` routes that emit exact HTTP 404 or `Cache-Control: no-store` responses with full site chrome.
+import * as Http from "vok/http";
+import {Request, Response} from "vok/http";
+import * as Memory from "vok/memory";
+import {uiStyle} from "@vok/app";
+import * as Server from "@vok/app/server";
+import * as Table from "@vok/app/table";
+import * as Model from "@vok/model/model";
+import {User, resolveContextUser} from "./auth.vok";
+import * as Catalog from "./catalog_query.vok";
+import * as Analytics from "./analytics.vok";
+import {benchThemeCss} from "./theme.vok";
+import {runtimeFor} from "./api_util.vok";
+import * as BenchChrome from "../components/BenchChrome.vhtml";
+import * as EntityView from "../components/EntityView.vhtml";
+
+const FALLBACK_SHELL = Memory.create<Option<Server.Shell>>(undefined);
+
+function getFallbackShell(): Server.Shell {
+    const cached = Memory.load(FALLBACK_SHELL);
+    if (cached !== undefined) { return cached!; }
+    const built = Server.shell("en", [], `${uiStyle()}\n${benchThemeCss()}`);
+    Memory.store(FALLBACK_SHELL, built);
+    return built;
+}
+
+export function respondNotFound(
+    context: Table.Context, request: Request, activeNav: string, heading: string, detail: string
+): void {
+    try {
+        const rt = runtimeFor(context);
+        const shell = Memory.load(rt.shell) ?? getFallbackShell();
+        const user = resolveContextUser(context, rt.auth);
+        const isAdmin = user !== undefined && user!.admin;
+        const body = EntityView.notFoundSection("404 · Not Found", heading, detail);
+        const resp = Server.page(request, shell, `${heading} · VokBench`, BenchChrome.BenchChrome({ activeNav, user, isAdmin }, body).markup, "no-store");
+        context.meter.answer.store(Response(Http.STATUS_NOT_FOUND, resp.headers, resp.body));
+    } catch { /* fall back to inline 404 body */ }
+}
+
+export function loadEntityOrNotFound(
+    context: Table.Context, request: Request, kind: string, activeNav: string, key: string,
+    initialFilter: Catalog.Filter, heading: string, detail: string
+): Option<Analytics.EntityViewData> throws Model.Rejection {
+    const data = Analytics.loadEntityData(context, kind, key, initialFilter);
+    if (data === undefined) {
+        respondNotFound(context, request, activeNav, heading, detail);
+    }
+    return data;
+}
+
+export function loadRunOrNotFound(
+    context: Table.Context, request: Request, cat: Catalog.Catalog, runId: string, isAdmin: bool
+): Option<Catalog.RunView> {
+    const foundRun = cat.runsById.get(runId);
+    const visible = foundRun !== undefined && (foundRun!.status !== "removed" || isAdmin);
+    if (!visible) {
+        respondNotFound(context, request, "leaderboard", "Benchmark run not found", "This benchmark run does not exist or has been removed.");
+        return undefined;
+    }
+    return Catalog.hydrate(cat, foundRun!);
+}
+
+export function requireAuthRedirect(
+    context: Table.Context, user: Option<User>, pid: string, nextPath: string
+): bool {
+    if (user !== undefined && pid !== "") { return true; }
+    context.meter.answer.store(Http.redirect(Http.STATUS_SEE_OTHER, `/auth/login?next=${Http.encode(nextPath)}`));
+    return false;
+}

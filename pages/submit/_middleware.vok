@@ -1,0 +1,16 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+import * as Http from "vok/http";
+import * as Pages from "@vok/app/pages";
+
+/** Retires raw legacy manual POST /submit form submissions (405) while permitting VHTML state/event posts (_a / _revision). */
+export function before(props: Pages.Props): Option<Http.Response> {
+    if (props.request.method !== "POST") { return undefined; }
+    const raw = string(props.request.body);
+    if (raw.includes("_a=") || raw.includes("_revision=")) { return undefined; }
+    return Http.text(
+        Http.STATUS_METHOD_NOT_ALLOWED,
+        "Manual web form submission is disabled. Sign in with GitHub and submit via `vokbench run --url <server> --submit` or Vok /monitor."
+    );
+}

@@ -35,7 +35,7 @@ Create a standard **GitHub OAuth App** with:
 - **Homepage URL**: `${VOKBENCH_ORIGIN}` (e.g. `https://bench.vok.sh`)
 - **Authorization callback URL**: `${VOKBENCH_ORIGIN}/auth/callback`
 
-VokBench requests only the minimal `read:user` scope (zero repository access). It verifies the GitHub profile server-side over TLS, sets an HMAC-signed `HttpOnly; SameSite=Lax` cookie (`__Host-bench` on HTTPS), and issues revocable personal `gb_*` API tokens for `vokbench` CLI and local `/monitor` submissions.
+VokBench requests only the minimal `read:user` scope (zero repository access). It verifies the GitHub profile server-side via `@vok/app` `OAuth.github`, sets an `HttpOnly; SameSite=Lax` session cookie, and issues revocable personal `t.*` API tokens for `vokbench` CLI and local `/monitor` submissions.
 
 Even before browser OAuth credentials are configured, CLI users can authenticate via `vokbench login --gh` (which verifies their existing GitHub CLI token directly against `https://api.github.com/user` server-side).
 

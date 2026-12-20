@@ -53,7 +53,7 @@ vok build --release main.vok -o vokbench
 ### 2. Sign In with GitHub (Required for Publishing)
 
 ```sh
-# Browser GitHub OAuth sign-in (saves revocable gb_* token to ~/.config/vokbench/auth.json)
+# Browser GitHub OAuth sign-in (saves revocable t.* token to ~/.config/vokbench/auth.json)
 ./vokbench login
 
 # Or authenticate instantly using your existing GitHub CLI session (`gh auth token`)
@@ -96,15 +96,15 @@ All `/api/*` endpoints include `Access-Control-Allow-Origin: *`:
 | --- | --- |
 | `GET /api/v1/runs` | Filterable, sortable JSON leaderboard (`model`, `engine`, `gpu`, `user`, `os`, `backend`, `workload`, `verified`, `exact`, `versions`, `sort`); `model`, `engine`, `gpu`, and `user` take the keys of the entity page URLs |
 | `POST /api/v1/challenge` | Issue a single-use HMAC live attestation challenge (nonce + dynamic correctness gates) |
-| `POST /api/v1/runs` | Submit an attested CLI run batch (requires `Authorization: Bearer gb_...` + live challenge proof) |
-| `POST /api/v1/ingest/monitor` | Submit an attested run from an inference `/monitor` console (requires GitHub `gb_...` token + live challenge proof) |
-| `POST /api/v1/ingest` | Admin verified lab/CI batch ingestion |
+| `POST /api/v1/runs` | Submit an attested CLI run batch (requires `Authorization: Bearer t....` + live challenge proof) |
+| `POST /api/v1/ingest/monitor` | Submit an attested run from an inference `/monitor` console (requires GitHub `t....` token + live challenge proof) |
+| `POST /api/v1/admin/ingest` | Admin verified lab/CI batch ingestion |
 | `GET /api/v1/admin/catalog` | Admin-only live DB catalog snapshot (models, engines, hardware, runs) |
 | `POST /api/v1/admin/catalog` | Admin-only declarative DB catalog upsert/removal (`vokbench sync <catalog.json>`) with zero redeploy |
 | `GET /api/v1/meta` | Canonical models, engines, workloads, and aggregate counts |
 | `GET /api/v1/advisor?model=qwen4-35b-a3b` | Ranked engine recommendations with relative throughput and launch commands |
 | `GET /api/v1/summary` | Compact hardware summary grouped by GPU/engine/model |
-| `POST /api/v1/auth/github-token` | Exchange a GitHub OAuth / `gh` access token for a revocable VokBench `gb_*` API token |
+| `POST /api/v1/auth/github-token` | Exchange a GitHub OAuth / `gh` access token for a revocable VokBench `t.*` API token |
 | `POST /api/v1/auth/cli/start` | Start browser-mediated CLI GitHub login (`vokbench login`) |
 | `POST /api/v1/runs/{id}/flag` | Submit an accuracy or abuse report |
 | `POST /api/v1/runs/{id}/moderate` | Admin moderation (`verify`, `unverify`, `flag`, `remove`, `restore`) |
@@ -131,26 +131,39 @@ vokbench/
 │   ├── runner.vok         # OpenAI SSE streaming runner with live telemetry sampling, vok/stats percentiles, and attestation
 │   ├── studio.vok         # Unified Live Studio: adaptive web UI (--ui), 1.0x MP4 recorder (--record), and thumbnailer (--thumb)
 │   └── report.vok         # Canonical JSON report encoder/decoder, Markdown renderer, attested batch submitter
+├── pages/
+│   ├── _layout.vhtml      # Shared VokBench chrome & navigation wrapper
+│   ├── _error.vhtml       # Custom 500 error page
+│   ├── 404.vhtml          # Custom 404 page
+│   ├── index.vhtml        # Leaderboard home page (/)
+│   ├── advisor.vhtml      # Engine Advisor (/advisor)
+│   ├── methodology.vhtml  # Suite methodology & REST API docs (/methodology)
+│   ├── (entities)/        # Entity index & detail pages (/models, /engines, /gpus, /users)
+│   ├── runs/[id].vhtml    # Run detail, flagging & moderation (/runs/{id})
+│   ├── submit/            # Authenticated CLI token management (/submit)
+│   ├── moderate/          # Admin moderation queue & catalog sync (/moderate)
+│   ├── auth/              # GitHub login, CLI device flow & /monitor token handoff
+│   ├── health.vok         # Health endpoint (/health)
+│   └── api/v1/            # REST API endpoints (/api/v1/*)
+├── components/            # Shared VHTML UI components (BenchChrome, Conditions, EntityView, Explorer)
+├── public/                # Static installer script (install.sh) & SVG brand assets
 ├── web/
 │   ├── schema.vok         # Normalized VokModel @Table definitions & physics-based run classification
 │   ├── attest.vok         # 4-layer HMAC challenge, elapsed wall-time, dynamic gate & telemetry verifier
-│   ├── auth.vok           # GitHub-only OAuth 2.0 (read:user), signed sessions, revocable gb_* API tokens
+│   ├── auth.vok           # GitHub-only OAuth 2.0 (read:user) via @vok/app Auth & revocable API tokens
 │   ├── normalize.vok      # Canonical slug normalization, slot-key hashing & DB-aware run classification
 │   ├── catalog.vok        # Declarative JSON catalog sync & round-trip exporter (/api/v1/admin/catalog)
+│   ├── catalog_query.vok  # Typed catalog loading, filtering & entity URL helpers
+│   ├── analytics.vok      # Hardware × Engine matrix, Pareto frontier, peer runs & Engine Advisor ranking
 │   ├── seed.vok           # Compile-time loader applying data/engines.json + data/catalog.json via applyCatalog
 │   ├── store.vok          # Bootstrap, JSON/JSONL import, slot-key upsert, outlier flagging, moderation
-│   ├── snapshot.vok       # DB snapshot loader, formatters, entity index/pages & version-collapsed run filter
-│   ├── analytics.vok      # Hardware × Engine matrix, Pareto frontier, peer runs & Engine Advisor ranking
-│   ├── query.vok          # Public JSON wire serializers (/api/v1/summary, /api/v1/runs)
-│   ├── context.vok        # AppContext, single-flight Snapshot/RenderCache, throttling & one-time PRG handoffs
-│   ├── input.vok          # Query filter parsing & typed wire input adapters
-│   ├── routes_api.vok     # REST API routes (/api/v1/*)
-│   ├── routes_web.vok     # SSR & SPA web routes
-│   ├── http.vok           # VokApp Server.shell composition root & request dispatcher
-│   ├── layout.vhtml       # VokBench chrome inside VokApp SPA shell + light/dark SVG logos
-│   ├── views/             # Modular SSR views (leaderboard, explorer, advisor, detail, pages, format)
-│   ├── styles/            # Modular CSS stylesheets (base.css, explorer.css, pages.css)
-│   └── logo-{light,dark}.svg, mark.svg # Official VokBench vector brand assets
+│   ├── ingest.vok         # Shared transactional attested submission & telemetry validation helper
+│   ├── input.vok          # Query filter parsing & typed input validators
+│   ├── api_util.vok       # Runtime registry, per-client throttling, CSRF origin check & cache invalidation
+│   ├── page_util.vok      # Shared SSR page error & entity lookup helpers
+│   ├── format.vok         # Web formatting helpers & URL builders
+│   ├── theme.vok          # Design tokens & leaderboard CSS theme layer
+│   └── server.vok         # VokApp Pages.appOn composition root, CORS/throttling, OAuth & hosted entrypoint
 ├── tests/                 # Unit, CLI mock-server, and real Chrome CDP browser E2E tests
 └── docs/                  # Suite methodology and self-hosting guide
 ```

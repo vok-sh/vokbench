@@ -1,0 +1,21 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+import * as Http from "vok/http";
+import * as Pages from "@vok/app/pages";
+import {githubEnabled} from "../../web/auth.vok";
+import {runtimeFor} from "../../web/api_util.vok";
+
+/** Redirects `/auth/login` to VokApp's `OAuth.github` route (`/auth/github?next=...`). */
+export function GET(props: Pages.Props): Http.Response {
+    const q = Http.queryOf(props.request);
+    const rawNext = q.get("next").trim();
+    const next = rawNext !== "" && Http.localPath(rawNext) ? rawNext : "/";
+    try {
+        const rt = runtimeFor(props.context);
+        if (!githubEnabled(rt.auth)) {
+            return Http.redirect(Http.STATUS_SEE_OTHER, "/submit?auth_notice=unconfigured");
+        }
+    } catch { /* fall through */ }
+    return Http.redirect(Http.STATUS_SEE_OTHER, `/auth/github?next=${Http.encode(next)}`);
+}

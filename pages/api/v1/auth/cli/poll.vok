@@ -1,0 +1,37 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+import * as Http from "vok/http";
+import * as Pages from "@vok/app/pages";
+import {Auth as VokAuth} from "@vok/app";
+import * as Auth from "../../../../../web/auth.vok";
+import {runtimeFor, noStoreJson} from "../../../../../web/api_util.vok";
+
+export function GET(props: Pages.Props): Http.Response {
+    const code = Http.queryOf(props.request).get("code").trim();
+    if (code === "") {
+        return noStoreJson({ status: "invalid", token: "", login: "", name: "", avatar_url: "" });
+    }
+    try {
+        const rt = runtimeFor(props.context);
+        const db = props.context.scoped!.trusted();
+        const adb = db.inSchema("auth");
+        const res = VokAuth.claimDevice(adb, code, "CLI", 0, sys.time());
+        const u = Auth.resolvePersonUser(adb, db, rt.auth, `person:${res.person.id}`);
+        return noStoreJson({
+            status: "approved",
+            token: res.token,
+            login: u !== undefined ? u!.login : res.person.name,
+            name: u !== undefined ? u!.name : res.person.name,
+            avatar_url: u !== undefined ? u!.avatarUrl : ""
+        });
+    } catch (r) {
+        if (r.message === VokAuth.Oidc.DEVICE_PENDING || r.message === VokAuth.Oidc.DEVICE_SLOW_DOWN) {
+            return noStoreJson({ status: "pending", token: "", login: "", name: "", avatar_url: "" });
+        }
+        if (r.message === VokAuth.Oidc.DEVICE_EXPIRED) {
+            return noStoreJson({ status: "expired", token: "", login: "", name: "", avatar_url: "" });
+        }
+        return noStoreJson({ status: "consumed", token: "", login: "", name: "", avatar_url: "" });
+    }
+}

@@ -1,0 +1,27 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+import * as Http from "vok/http";
+import * as Pages from "@vok/app/pages";
+import {Auth as VokAuth} from "@vok/app";
+import * as Auth from "../../../../web/auth.vok";
+import {MAX_BODY_BYTES, runtimeFor, noStoreJson, errJson} from "../../../../web/api_util.vok";
+
+type GithubTokenBody = { github_token: string; };
+
+export function POST(props: Pages.Props): Http.Response {
+    let body: GithubTokenBody;
+    try { body = Http.jsonBody<GithubTokenBody>(props.request, MAX_BODY_BYTES); } catch (errResp: Http.Response) { return errResp; }
+    try {
+        const rt = runtimeFor(props.context);
+        const ghUser = Auth.verifyGithubAccessToken(rt.auth, body.github_token.trim());
+        const now = sys.time();
+        const db = props.context.scoped!.trusted();
+        const adb = db.inSchema("auth");
+        const pid = Auth.ensureGithubAccount(adb, db, ghUser.githubId, ghUser.login, ghUser.name, ghUser.avatarUrl, now);
+        const token = VokAuth.newApiToken(adb, pid, "CLI (GitHub token)", 0, now);
+        return noStoreJson({ ok: true, token, login: ghUser.login, name: ghUser.name, avatar_url: ghUser.avatarUrl });
+    } catch (why: string) {
+        return errJson(Http.STATUS_UNAUTHORIZED, why);
+    }
+}

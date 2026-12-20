@@ -1,0 +1,46 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+import * as Http from "vok/http";
+import * as Pages from "@vok/app/pages";
+import {workloads, tracks, conditionSpecs, canonicalEngineKind} from "../../../web/schema.vok";
+import * as Catalog from "../../../web/catalog_query.vok";
+import {cacheableJson, errJson} from "../../../web/api_util.vok";
+
+export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
+
+type MetaModelWire = { slug: string; name: string; family: string; architecture: string; params_total_m: i64; params_active_m: i64; hf_repo: string; };
+type MetaEngineWire = { slug: string; name: string; engine_kind: string; base_engine: string; license: string; runtime_stack: string; backends: string; os_list: string; install_cmd: string; };
+type MetaWorkloadWire = { id: string; label: string; summary: string; };
+type MetaTrackWire = { id: string; label: string; short_label: string; summary: string; };
+type MetaConditionWire = { id: string; label: string; summary: string; restricts_parity: bool; };
+type MetaWire = {
+    total_runs: i64; verified_runs: i64; exact_runs: i64; community_runs: i64;
+    models: Vec<MetaModelWire>; engines: Vec<MetaEngineWire>;
+    workloads: Vec<MetaWorkloadWire>; tracks: Vec<MetaTrackWire>; conditions: Vec<MetaConditionWire>;
+};
+
+export function GET(props: Pages.Props): Http.Response {
+    try {
+        const meta = Catalog.catalogMeta(props.context);
+        const out: MetaWire = {
+            total_runs: meta.totalRuns, verified_runs: meta.verifiedRuns,
+            exact_runs: meta.exactRuns, community_runs: meta.communityRuns,
+            models: meta.models.map((m): MetaModelWire => ({
+                slug: m.slug, name: m.name, family: m.family, architecture: m.architecture,
+                params_total_m: m.paramsTotalM, params_active_m: m.paramsActiveM, hf_repo: m.hfRepo
+            })),
+            engines: meta.engines.map((e): MetaEngineWire => ({
+                slug: e.slug, name: e.name, engine_kind: canonicalEngineKind(e.engineKind),
+                base_engine: e.baseEngine, license: e.license, runtime_stack: e.runtimeStack,
+                backends: e.backends, os_list: e.osList, install_cmd: e.installCmd
+            })),
+            workloads: workloads().map((w): MetaWorkloadWire => ({ id: w.id, label: w.label, summary: w.summary })),
+            tracks: tracks().map((t): MetaTrackWire => ({ id: t.id, label: t.label, short_label: t.shortLabel, summary: t.summary })),
+            conditions: conditionSpecs().map((c): MetaConditionWire => ({ id: c.id, label: c.label, summary: c.summary, restricts_parity: c.restrictsParity }))
+        };
+        return cacheableJson(out);
+    } catch (r) {
+        return errJson(Http.STATUS_INTERNAL_ERROR, r.message);
+    }
+}

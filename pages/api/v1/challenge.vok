@@ -1,0 +1,16 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+import * as Http from "vok/http";
+import * as Pages from "@vok/app/pages";
+import * as Attest from "../../../web/attest.vok";
+import {noStoreJson, errJson, runtimeFor} from "../../../web/api_util.vok";
+
+export function POST(props: Pages.Props): Http.Response {
+    try {
+        const rt = runtimeFor(props.context);
+        return noStoreJson(Attest.challengeWire(Attest.issueChallenge(rt.auth.secret, sys.time())));
+    } catch (why: string) {
+        return errJson(Http.STATUS_INTERNAL_ERROR, why);
+    }
+}

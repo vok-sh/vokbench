@@ -1,0 +1,61 @@
+<!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<script>
+import * as Http from "vok/http";
+import * as Pages from "@vok/app/pages";
+import {Auth} from "@vok/app";
+import {BenchProfile} from "../../web/schema.vok";
+import {resolveContextUser} from "../../web/auth.vok";
+import {runtimeFor} from "../../web/api_util.vok";
+import {requireAuthRedirect} from "../../web/page_util.vok";
+
+let code = "" @url;
+let done = false;
+let errMsg = "";
+
+const profTbl = table<BenchProfile>();
+const rt = runtimeFor(profTbl.context);
+const user = resolveContextUser(profTbl.context, rt.auth);
+const pid = profTbl.context.me.startsWith("person:") ? profTbl.context.me.byteSlice(7, profTbl.context.me.byteLength) : "";
+const nextPath = code !== "" ? `/auth/cli?code=${Http.encode(code)}` : "/auth/cli";
+const authorized = requireAuthRedirect(profTbl.context, user, pid, nextPath);
+
+function approveCode(): void {
+    if (user === undefined || pid === "") { return; }
+    const clean = code.trim().toUpperCase();
+    if (clean === "") { errMsg = "Missing verification code."; return; }
+    try {
+        const adb = profTbl.context.scoped!.trusted().inSchema("auth");
+        Auth.allowDevice(adb, clean, pid, sys.time());
+        done = true;
+        errMsg = "";
+    } catch (r) {
+        errMsg = r.message;
+    }
+}
+</script>
+
+<title>Authorize CLI · VokBench</title>
+<section class="ui-card b-auth-card">
+    <div class="in">
+        <p class="b-eyebrow">VokBench CLI Authorization</p>
+        <h1 class="b-auth-h1">Authorize vokbench CLI</h1>
+        <div if={errMsg !== ""} class="b-callout warn" role="alert"><p>{errMsg}</p></div>
+        <div if={done} class="b-callout good" role="status">
+            <p><strong>Authorized!</strong> Your terminal is now signed in as <strong>{"@" + (user !== undefined ? user!.login : "")}</strong>. You can close this tab and return to your shell.</p>
+        </div>
+        <div if={!done && user !== undefined}>
+            <p class="hint">Signing in as <strong>{"@" + user!.login}</strong>. Confirm that the code below matches the code shown in your terminal:</p>
+            <div class="b-code-badge">{code.trim() !== "" ? code.trim().toUpperCase() : "—"}</div>
+            <form onsubmit={approveCode()} class="b-form">
+                <label>Verification Code
+                    <input value={code} required maxlength="16" placeholder="ABCD-1234"/>
+                </label>
+                <div class="b-submit-actions">
+                    <button class="ui-button pri" type="submit">Approve CLI Sign-In</button>
+                    <a class="ui-button" href="/">Cancel</a>
+                </div>
+            </form>
+        </div>
+    </div>
+</section>

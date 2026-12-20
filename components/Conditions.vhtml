@@ -1,0 +1,33 @@
+<!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<script>
+import {conditionLabel} from "../web/schema.vok";
+import {Facet, entityHref, kindLabel} from "../web/catalog_query.vok";
+import {conditionTooltip, conditionIdsShort, conditionOverflow} from "../web/format.vok";
+</script>
+
+<template fn="conditionChips(raw: string, maxItems: i64)" export>
+    <div if={raw !== ""} class="b-cond-row" title={conditionTooltip(raw)}>
+        <span each={cid of conditionIdsShort(raw, maxItems)} class="b-cond-chip">{conditionLabel(cid)}</span>
+        <span if={conditionOverflow(raw, maxItems) > 0} class="b-cond-chip">{"+" + string(conditionOverflow(raw, maxItems))}</span>
+    </div>
+</template>
+
+<template fn="tradeoffs(pros: Vec<string>, cons: Vec<string>)" export>
+    <div class="b-pros-cons">
+        <div class="b-pros"><h4>Strengths</h4><ul><li each={p of pros}>{p}</li></ul></div>
+        <div class="b-cons"><h4>Trade-offs</h4><ul><li each={x of cons}>{x}</li></ul></div>
+    </div>
+</template>
+
+<template fn="facetGroup(kind: string, list: Vec<Facet>)" export>
+    <div class="b-facet-group">
+        <h4>{kindLabel(kind, true) + " (" + string(list.length) + ")"}</h4>
+        <div class="b-facet-chips">
+            <a each={fc of list} class="b-chip b-chip-link b-facet" href={entityHref(kind, fc.key)}>
+                <span>{kind === "user" ? "@" + fc.label : fc.label}</span>
+                <span class="b-facet-n">{string(fc.count)}</span>
+            </a>
+        </div>
+    </div>
+</template>

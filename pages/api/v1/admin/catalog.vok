@@ -1,0 +1,40 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+import * as Http from "vok/http";
+import * as JsonMod from "vok/json";
+import * as Model from "@vok/model/model";
+import * as Pages from "@vok/app/pages";
+import * as Catalog from "../../../../web/catalog.vok";
+import {noStoreJson, errJson, invalidateCatalog} from "../../../../web/api_util.vok";
+
+export function GET(props: Pages.Props): Http.Response {
+    const q = Http.queryOf(props.request);
+    const includeAll = q.get("all") === "1" || q.get("all") === "true";
+    try {
+        return noStoreJson(Catalog.exportCatalogWire(props.context.scoped!.trusted(), includeAll));
+    } catch (why: string) {
+        return errJson(Http.STATUS_INTERNAL_ERROR, why);
+    }
+}
+
+export function POST(props: Pages.Props): Http.Response {
+    if (props.request.body.length > 1048576) {
+        return errJson(Http.STATUS_CONTENT_TOO_LARGE, "Catalog payload too large (max 1 MiB).");
+    }
+    const parsed = JsonMod.parse(string(props.request.body)).maybe();
+    if (parsed === undefined || !parsed!.isObject()) {
+        return errJson(Http.STATUS_BAD_REQUEST, "Invalid JSON object.");
+    }
+    try {
+        const r = Catalog.applyCatalog(props.context.scoped!.trusted(), parsed!, sys.time());
+        invalidateCatalog(props.context);
+        return noStoreJson({
+            ok: true, models: r.models, engines: r.engines, hardware: r.hardware,
+            runs_created: r.runsCreated, runs_updated: r.runsUpdated, runs_removed: r.runsRemoved
+        });
+    } catch (why: string) {
+        props.context.meter.fault.store(Model.rejection(Http.STATUS_BAD_REQUEST, why));
+        return errJson(Http.STATUS_BAD_REQUEST, why);
+    }
+}

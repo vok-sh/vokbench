@@ -1,0 +1,141 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Per-instance runtime registry (keyed by bench_meta rt_id), rate-limiting helpers,
+// cache invalidation, and CSRF origin checks for Pages endpoints.
+import * as Http from "vok/http";
+import {Request, Response, Header, Budget, Limiter} from "vok/http";
+import * as Security from "vok/security";
+import * as Data from "@vok/model/data";
+import * as Memory from "vok/memory";
+import * as Model from "@vok/model/model";
+import * as Task from "vok/task";
+import {crossSite, Shell} from "@vok/app/server";
+import * as Pages from "@vok/app/pages";
+import * as Table from "@vok/app/table";
+import {BenchMeta} from "./schema.vok";
+import {AuthConfig} from "./auth.vok";
+
+export const MAX_BODY_BYTES: i64 = 131072;
+
+export type BenchRuntime = {
+    id: string;
+    auth: AuthConfig;
+    limiter: Limiter;
+    trustedDb: Data.Db;
+    shell: Ref<Option<Shell>>;
+};
+
+const RUNTIMES = Memory.create<Map<string, BenchRuntime>>(new Map<string, BenchRuntime>());
+const RT_LOCK = Task.atomic(0);
+const DEFAULT_RT = Memory.create<Option<BenchRuntime>>(undefined);
+
+function acquireLock(): void {
+    while (!RT_LOCK.compareExchange(0, 1)) { Task.pause(); }
+}
+
+function releaseLock(): void { RT_LOCK.store(0); }
+
+/** Registers an isolated `BenchRuntime` for `db` and persists its `rt_id` in `bench_meta`. */
+export function registerRuntime(db: Data.Db, auth: AuthConfig): BenchRuntime throws string {
+    const id = Data.newKey();
+    const now = sys.time();
+    const trusted = db.trusted();
+    try {
+        const prev = trusted.from<BenchMeta>().filter((it) => it.key === "rt_id").first();
+        if (prev === undefined) {
+            trusted.insert<BenchMeta>({ key: "rt_id", value: id, updated: now });
+        } else {
+            trusted.from<BenchMeta>().filter((it) => it.key === "rt_id").update(() => ({ value: id, updated: now }));
+        }
+    } catch (e) {
+        throw `Could not register runtime in bench_meta: ${e.message}`;
+    }
+    const rt: BenchRuntime = {
+        id, auth,
+        limiter: Http.limiter(300, 3600000, []),
+        trustedDb: trusted,
+        shell: Memory.create<Option<Shell>>(undefined)
+    };
+    acquireLock();
+    try {
+        let map = Memory.load(RUNTIMES);
+        map.set(id, rt);
+        Memory.store(RUNTIMES, map);
+        Memory.store(DEFAULT_RT, rt);
+    } finally {
+        releaseLock();
+    }
+    return rt;
+}
+
+/** Resolves the `BenchRuntime` belonging to `context.scoped`'s database (safe for parallel/test isolation). */
+export function runtimeFor(context: Table.Context): BenchRuntime throws Model.Rejection {
+    const scoped = context.scoped;
+    if (scoped !== undefined) {
+        try {
+            const meta = scoped!.trusted().from<BenchMeta>().filter((it) => it.key === "rt_id").first();
+            if (meta !== undefined) {
+                acquireLock();
+                try {
+                    const hit = Memory.load(RUNTIMES).get(meta!.value);
+                    if (hit !== undefined) { return hit!; }
+                } finally {
+                    releaseLock();
+                }
+            }
+        } catch { /* fall through */ }
+    }
+    const fallback = Memory.load(DEFAULT_RT);
+    if (fallback !== undefined) { return fallback!; }
+    throw Model.rejection(Http.STATUS_INTERNAL_ERROR, "VokBench runtime is not initialized.");
+}
+
+export function trustedProxies(): Vec<string> {
+    const raw = (sys.environment("VOKBENCH_TRUSTED_PROXIES") ?? "127.0.0.1,::1").trim();
+    if (raw === "" || raw.toLowerCase() === "none") { return []; }
+    let out: Vec<string> = [];
+    for (const part of raw.split(",")) {
+        const p = part.trim();
+        if (p !== "") { out.push(p); }
+    }
+    return out;
+}
+
+export function clientHash(request: Request): string {
+    return Security.digest(utf8(Http.clientOf(request, trustedProxies()))).byteSlice(0, 24);
+}
+
+/** Enforces per-client budget before touching the endpoint's global cap so one abusive client cannot starve others. */
+export function throttle(
+    rt: BenchRuntime, request: Request, scope: string, perClient: i64, globalCap: i64, clientKey: string = ""
+): bool {
+    const now = sys.time();
+    const who = clientKey !== "" ? clientKey : clientHash(request);
+    if (!rt.limiter.spendAll([Budget(`bench:${scope}:${who}`, 0, perClient, 3600000)], now)) {
+        return false;
+    }
+    return rt.limiter.spendAll([Budget(`bench:${scope}:all`, 0, globalCap, 600000)], now);
+}
+
+export function errJson(status: i64, msg: string): Response {
+    return Http.jsonReply({ error: msg }, status, [Header("cache-control", "no-store")]);
+}
+
+export function noStoreJson<T>(value: T, status: i64 = Http.STATUS_OK): Response {
+    return Http.jsonReply(value, status, [Header("cache-control", "no-store")]);
+}
+
+export function cacheableJson<T>(value: T): Response {
+    return Http.jsonReply(value, Http.STATUS_OK, [Header("cache-control", "public, max-age=30")]);
+}
+
+export function invalidateCatalog(context: Table.Context): void {
+    Pages.invalidate(context, "catalog");
+}
+
+export function isCrossSite(request: Request, origin: string): bool {
+    const rawOrigin = (Http.header(request.headers, "origin") ?? "").trim();
+    if (rawOrigin !== "" && rawOrigin !== origin) { return true; }
+    return crossSite(request) !== undefined;
+}

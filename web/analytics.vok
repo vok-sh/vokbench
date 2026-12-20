@@ -10,9 +10,12 @@ import {
     parseConditions, conditionLabel, engineLineageShort, canonicalEngineKind
 } from "./schema.vok";
 import {
-    RunView, Filter, Snapshot,
-    fmtCtxShort, engineBaseName, gpuShortLabel, gpuSlug, filterRuns
-} from "./snapshot.vok";
+    RunView, Filter, Catalog, CatalogMeta, EntityPage,
+    fmtCtxShort, engineBaseName, gpuShortLabel, gpuSlug, filterRuns,
+    loadCatalog, catalogMeta, entityPage
+} from "./catalog_query.vok";
+import * as Model from "@vok/model/model";
+import * as Table from "@vok/app/table";
 import {fmtTpsX10, fmtVram} from "../common/format.vok";
 
 export type MatrixCell = {
@@ -115,6 +118,21 @@ export type ParetoChart = {
     frontierPath: string;
     legend: Vec<ParetoLegend>;
 };
+
+export function emptyMatrix(): HardwareMatrix {
+    return {
+        engines: [], engineLineages: [], rows: [], metricKind: "solo",
+        activeTrack: "", bestMode: "", restrictedTotal: 0, restrictedHidden: 0
+    };
+}
+
+export function emptyPareto(): ParetoChart {
+    return {
+        width: 760, height: 380, padLeft: 64, padRight: 28, padTop: 28, padBottom: 50,
+        logY: false, restrictedTotal: 0, restrictedHidden: 0,
+        xTicks: [], yTicks: [], points: [], frontierPoints: [], frontierPath: "", legend: []
+    };
+}
 
 export type AdvisorCard = {
     rank: i64;
@@ -224,7 +242,7 @@ function matrixBetter(a: BenchRun, b: BenchRun, metricKind: string, preferStanda
  * builds that keep full vision, prefix caching, and context) compete cleanly while `Restricted` (`custom`) profiles (text-only, no prefix
  * cache, short context cap, or private prompt suite) are filtered out and counted in `restrictedHidden`.
  * Setting `bestMode === "all"` includes every run with zero exclusions so raw peaks compete for `Best`. */
-export function buildMatrix(rows: Vec<RunView>, sort: string, activeTrack: string = "", snap: Option<Snapshot> = undefined, bestMode: string = ""): HardwareMatrix {
+export function buildMatrix(rows: Vec<RunView>, sort: string, activeTrack: string = "", cat: Option<Catalog> = undefined, bestMode: string = ""): HardwareMatrix {
     const metricKind = sort === "solo" ? "solo"
         : (sort === "prefill" ? "prefill"
         : (sort === "tok_per_w" ? "tok_per_w"
@@ -305,7 +323,7 @@ export function buildMatrix(rows: Vec<RunView>, sort: string, activeTrack: strin
 
     let engineLineages: Vec<string> = [];
     for (const e of engines) {
-        const parentName = snap !== undefined ? engineBaseName(snap!, e) : e.baseEngine;
+        const parentName = cat !== undefined ? engineBaseName(cat!, e) : e.baseEngine;
         engineLineages.push(engineLineageShort(e.engineKind, parentName));
     }
 
@@ -416,7 +434,7 @@ function fmtAxisNum(v: f64): string {
 }
 
 /** Builds an InferenceMAX-style Interactivity (per-user tok/s) vs Throughput (aggregate tok/s) Pareto Frontier chart. */
-export function buildPareto(rows: Vec<RunView>, activeTrack: string = "", snap: Option<Snapshot> = undefined, bestMode: string = ""): ParetoChart {
+export function buildPareto(rows: Vec<RunView>, activeTrack: string = "", cat: Option<Catalog> = undefined, bestMode: string = ""): ParetoChart {
     const width: i64 = 880;
     const height: i64 = 400;
     const padLeft: i64 = 66;
@@ -487,7 +505,7 @@ export function buildPareto(rows: Vec<RunView>, activeTrack: string = "", snap: 
         const e = engObj.get(s)!;
         const col = pal[i % pal.length];
         colorMap.set(s, col);
-        const parentName = snap !== undefined ? engineBaseName(snap!, e) : e.baseEngine;
+        const parentName = cat !== undefined ? engineBaseName(cat!, e) : e.baseEngine;
         legend.push({
             engineSlug: s, engineName: e.name, lineage: engineLineageShort(e.engineKind, parentName),
             color: col, count: engCount.get(s) ?? 0, bestSoloX10: engSolo.get(s) ?? 0, bestAggX10: engAgg.get(s) ?? 0
@@ -590,7 +608,7 @@ export function buildPareto(rows: Vec<RunView>, activeTrack: string = "", snap: 
 }
 
 /** Same-hardware peer comparison for one run detail page: best run per competing engine on the identical model + GPU. */
-export function peerRuns(snap: Snapshot, target: RunView): Vec<RunView> {
+export function peerRuns(cat: Catalog, target: RunView): Vec<RunView> {
     const f: Filter = {
         q: "", model: target.model.slug, engine: "", gpu: "", gpuCountMin: 0,
         vramMinGb: 0, vramMaxGb: 0, os: "", backend: "", quant: "", workload: "",
@@ -599,7 +617,7 @@ export function peerRuns(snap: Snapshot, target: RunView): Vec<RunView> {
         track: "", bestMode: "", engineKind: "", sort: target.run.prefillX10 > 0 && target.run.decodeAggX10 === 0 ? "prefill" : (target.run.slots > 1 ? "agg" : "solo"),
         view: "table"
     };
-    const all = filterRuns(snap, f);
+    const all = filterRuns(cat, f);
     let byKey = new Map<string, RunView>();
     const sortKind = f.sort;
     for (const v of all) {
@@ -646,7 +664,7 @@ function anchorScore(runs: Vec<RunView>, useCase: string): i64 {
  * Defaults to `trackFilter = "standard"` (unmodified engines: suite-v1 + HTTP serving + native engine benches) so restricted overlays/patches
  * never distort general recommendations unless the user selects `trackFilter = "all"` (no exclusions). */
 export function advise(
-    snap: Snapshot, modelSlug: string, gpuFilter: string, vramBudgetGb: i64, osFilter: string, backendFilter: string,
+    cat: Catalog, modelSlug: string, gpuFilter: string, vramBudgetGb: i64, osFilter: string, backendFilter: string,
     useCase: string = "balanced", trackFilter: string = "standard"
 ): Vec<AdvisorCard> {
     const uc = useCase === "solo" || useCase === "batched" || useCase === "prefill" ? useCase : "balanced";
@@ -659,7 +677,7 @@ export function advise(
         quant: "", workload: "", source: "", user: "", verifiedOnly: false, exactOnly: false, allVersions: false,
         scope: "", track: tf, bestMode: "", engineKind: "", sort: "agg", view: ""
     };
-    const matched = filterRuns(snap, f);
+    const matched = filterRuns(cat, f);
     let byEngine = new Map<string, Vec<RunView>>();
     for (const v of matched) {
         if (v.run.status === "flagged") { continue; }
@@ -744,7 +762,7 @@ export function advise(
         if (bestPre > globalPre) { globalPre = bestPre; }
         const pros = eng.pros.split("\n").map(s => s.trim()).filter(s => s !== "");
         const cons = eng.cons.split("\n").map(s => s.trim()).filter(s => s !== "");
-        const lineage = engineLineageShort(eng.engineKind, engineBaseName(snap, eng));
+        const lineage = engineLineageShort(eng.engineKind, engineBaseName(cat, eng));
         cards.push({
             rank: 0, engine: eng, lineage, recommended: false,
             bestSoloX10: bestSolo, bestAggX10: bestAgg, bestAggSlots, bestPrefillX10: bestPre,
@@ -811,4 +829,32 @@ export function advisorCardWire(c: AdvisorCard): AdvisorCardWire {
         best_conditions: parseConditions(c.bestConditions), best_context_len: c.bestContextLen,
         best_hardware: c.bestHwLabel, best_gpu: c.bestGpu, pros: c.pros, cons: c.cons
     };
+}
+
+export type EntityViewData = {
+    meta: CatalogMeta;
+    entity: EntityPage;
+    f: Filter;
+    rows: Vec<RunView>;
+    matrix: HardwareMatrix;
+    pareto: ParetoChart;
+};
+
+/** Loads all data for an entity detail page (`/models/{key}`, `/engines/{key}`, `/gpus/{key}`, `/users/{key}`). */
+export function loadEntityData(
+    context: Table.Context, kind: string, key: string, initialFilter: Filter
+): Option<EntityViewData> throws Model.Rejection {
+    const cat = loadCatalog(context);
+    const meta = catalogMeta(context, cat);
+    const entity = entityPage(cat, kind, key);
+    if (entity === undefined) { return undefined; }
+    let f = { ...initialFilter };
+    if (kind === "model") { f.model = entity!.key; }
+    else if (kind === "engine") { f.engine = entity!.key; }
+    else if (kind === "gpu") { f.gpu = entity!.key; }
+    else { f.user = entity!.key; }
+    const rows = filterRuns(cat, f);
+    const matrix = f.view === "matrix" ? buildMatrix(rows, f.sort, f.track, cat, f.bestMode) : emptyMatrix();
+    const pareto = f.view === "pareto" ? buildPareto(rows, f.track, cat, f.bestMode) : emptyPareto();
+    return { meta, entity: entity!, f, rows, matrix, pareto };
 }

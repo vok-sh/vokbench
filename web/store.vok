@@ -13,7 +13,7 @@ import {Json} from "vok/json";
 import * as Security from "vok/security";
 import {
     BenchModel, BenchEngine, BenchHardware, BenchRun, BenchFlag,
-    BenchChallenge, BenchApiToken, BenchCliAuth, BenchMeta,
+    BenchChallenge, BenchProfile, BenchMeta,
     MAX_SLOTS, SEED_VERSION, defaultWorkloadForSlots, validFlagReason, validSourceKind, validStatus
 } from "./schema.vok";
 import {
@@ -93,8 +93,7 @@ export function openDatabase(dbPath: string): Data.Db throws string {
             Model.shape<BenchRun>(),
             Model.shape<BenchFlag>(),
             Model.shape<BenchChallenge>(),
-            Model.shape<BenchApiToken>(),
-            Model.shape<BenchCliAuth>(),
+            Model.shape<BenchProfile>(),
             Model.shape<BenchMeta>()
         ]);
         return db;

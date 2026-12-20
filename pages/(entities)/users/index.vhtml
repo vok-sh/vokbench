@@ -1,0 +1,16 @@
+<!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<script>
+import * as Pages from "@vok/app/pages";
+import {BenchRun} from "../../../web/schema.vok";
+import * as Catalog from "../../../web/catalog_query.vok";
+import * as EntityView from "../../../components/EntityView.vhtml";
+
+export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
+
+const runsTbl = table<BenchRun>();
+const cat = Catalog.loadCatalog(runsTbl.context);
+const rows = Catalog.entityIndex(cat, "user");
+</script>
+<title>Contributors · VokBench</title>
+{EntityView.indexBody("user", rows)}

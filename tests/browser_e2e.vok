@@ -15,9 +15,8 @@ import * as JsonMod from "vok/json";
 import {Json} from "vok/json";
 import * as Cdp from "vok/cdp";
 import {Browser} from "vok/cdp";
-import * as Store from "../web/store.vok";
 import * as Auth from "../web/auth.vok";
-import * as WebHttp from "../web/http.vok";
+import * as WebServer from "../web/server.vok";
 
 const HOST = "vokbench.localhost";
 
@@ -356,8 +355,6 @@ function main(): i64 {
     const tmp = `${sys.temporaryDir().temporaryPath()}/vokbench-e2e-${sys.time()}`;
     sys.makeDirectories(tmp);
     const dbPath = `${tmp}/bench.db`;
-    const db = Store.openDatabase(dbPath);
-    Store.bootstrap(db, "");
     const listener = sys.listen("127.0.0.1", 0);
     const port = listener.port();
     const origin = `http://${HOST}`;
@@ -374,9 +371,9 @@ function main(): i64 {
         ingestToken: "token",
         allowFastAttest: true
     };
-    const ctx = WebHttp.createContext(db, cfg);
+    const bench = WebServer.createHostedApp(dbPath, "", cfg);
     const serverTask = Task.spawn((): i64 => {
-        try { Http.serve(listener, (req: Http.Request): Http.Response => WebHttp.handleRequest(ctx, req)); } catch {}
+        try { void(Http.serve(listener, (req: Http.Request): Http.Response => bench.answer(req))); } catch {}
         return 0;
     });
 
