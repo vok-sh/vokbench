@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Giz Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// Shared declarative JSON catalog loader and round-trip exporter.
+import {EngineSpec} from "../common/engines.vok";
 // Used identically by both built-in seed bootstrap (`data/engines.json` + `data/catalog.json`)
 // and the zero-deploy live admin catalog API (`/api/v1/admin/catalog`).
 import * as Data from "@vok/model/data";
@@ -364,6 +364,37 @@ function applyCatalogRemovals(db: Data.Db, doc: Json): i64 throws string {
         } catch { /* skip missing or referenced hardware */ }
     }
     return removed;
+}
+
+/** Seeds BenchEngine rows directly from already-parsed `EngineSpec` entries (single `engines.json` parser). */
+export function upsertEngineSpecs(db: Data.Db, specs: Vec<EngineSpec>, now: i64): i64 throws string {
+    let count: i64 = 0;
+    for (const s of specs) {
+        const slug = slugify(s.slug);
+        if (slug === "") { continue; }
+        try {
+            const cur = db.from<BenchEngine>().filter((it) => it.slug === slug).first();
+            const rec: BenchEngine = {
+                slug,
+                name: s.name !== "" ? cleanText(s.name, 60) : (cur !== undefined ? cur!.name : slug),
+                license: s.license !== "" ? cleanCommand(s.license, 80) : (cur !== undefined ? cur!.license : "Unknown"),
+                website: cleanText(s.website, 240),
+                runtimeStack: cleanText(s.runtimeStack, 160),
+                backends: cleanText(s.backends !== "" ? s.backends : "CUDA", 80),
+                osList: cleanText(s.osList !== "" ? s.osList : "Linux", 80),
+                pros: s.pros.byteLength > 1200 ? s.pros.byteSlice(0, 1200) : s.pros,
+                cons: s.cons.byteLength > 1200 ? s.cons.byteSlice(0, 1200) : s.cons,
+                installCmd: cleanCommand(s.installCmd, 300),
+                engineKind: canonicalEngineKind(s.engineKind),
+                baseEngine: cleanText(s.baseEngine, 72),
+                created: cur !== undefined ? cur!.created : now,
+                updated: now
+            };
+            db.insertAll<BenchEngine>([rec], Query.Existing.replace());
+            count += 1;
+        } catch (e) { throw `Failed seeding engine ${slug}: ${e.message}`; }
+    }
+    return count;
 }
 
 /** Applies a declarative JSON catalog patch (models, engines, hardware, runs, removals) directly to SQLite.

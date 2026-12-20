@@ -1,31 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Giz Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// Public read-query facade and JSON wire serializers for VokBench.
-// Snapshot/filtering/entity logic lives in `./snapshot.vok`; matrix/Pareto/advisor analytics live in `./analytics.vok`.
-import * as Data from "@vok/model/data";
+// Public JSON wire serializers for VokBench (`/api/v1/summary`, `/api/v1/runs`).
 import {
     workloadLabel, sourceLabel, statusLabel, exactLabel,
     isComparableTrack, trackLabel, parseConditions, canonicalEngineKind
 } from "./schema.vok";
+import {fmtTpsX10, fmtVram} from "../common/format.vok";
 import {
-    RunView, Snapshot, fmtTpsX10, fmtVram, gpuShortLabel, loadSnapshot, hydrate
+    RunView, Snapshot, gpuShortLabel, hydrate
 } from "./snapshot.vok";
-
-export {
-    RunView, Filter, Facet, EntityStats, Fact, Link, EntityRow, EntityPage, CatalogMeta, Snapshot,
-    kindPath, kindOfPath, kindLabel, entityHref,
-    fmtTpsX10, fmtTpsShort, fmtTokPerW, fmtVram, fmtMib, fmtCtxShort,
-    engineBaseName, fmtParams, gpuShortLabel, gpuSlug, userHandle, entityKey,
-    loadSnapshot, engineNamesSummary, otherOpenAiEngineNames, hydrate, catalogMeta,
-    facets, summarize, entityFilter, entityIndex, entityPage, filterRuns, flagsOf
-} from "./snapshot.vok";
-
-export {
-    MatrixCell, MatrixRow, HardwareMatrix, AxisTick, ParetoPoint, ParetoLegend, ParetoChart,
-    AdvisorCard, AdvisorCardWire,
-    buildMatrix, buildPareto, peerRuns, advise, advisorCardWire
-} from "./analytics.vok";
 
 type AggRow = {
     gpu: string; vram: string; os: string; backend: string; arch: string; model: string;
@@ -56,10 +40,6 @@ export type SummaryWire = {
     count: i64;
     rows: Vec<SummaryRowWire>;
 };
-
-export function inferenceSummaryWire(db: Data.Db): SummaryWire {
-    return inferenceSummaryWireFrom(loadSnapshot(db));
-}
 
 export function inferenceSummaryWireFrom(snap: Snapshot): SummaryWire {
     let keys: Vec<string> = [];

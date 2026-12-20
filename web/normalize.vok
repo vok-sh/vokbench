@@ -11,105 +11,14 @@ import {
     BenchModel, BenchEngine, BenchHardware,
     canonicalEngineKind, isUnifiedHardware, classifyRun, RunClassification
 } from "./schema.vok";
+import {
+    cleanText, cleanCommand, slugify, isoDay, canonicalOs, canonicalBackend, canonicalVendor
+} from "../common/format.vok";
 import {engineSpecs, matchEngineSpec} from "../common/engines.vok";
 
-export function cleanText(raw: string, maxLen: i64): string {
-    let out = "";
-    for (const ch of raw.trim()) {
-        if (out.length >= maxLen) { break; }
-        if (ch === "<" || ch === ">" || ch === "\n" || ch === "\r" || ch === "\t") { out += " "; }
-        else { out += ch; }
-    }
-    return out.trim();
-}
-
-export function cleanCommand(raw: string, maxLen: i64): string {
-    let out = "";
-    for (const ch of raw.trim()) {
-        if (out.length >= maxLen) { break; }
-        if (ch === "\r" || ch === "\t" || ch === "\n") { out += " "; }
-        else { out += ch; }
-    }
-    return out.trim();
-}
-
-export function slugify(raw: string): string {
-    let out = "";
-    let prevDash = true;
-    for (const ch of raw.trim().toLowerCase()) {
-        const bs = utf8(ch);
-        const b = bs.length > 0 ? bs[0] : 0u;
-        const isAlnum = bs.length === 1 && ((b >= 97u && b <= 122u) || (b >= 48u && b <= 57u) || b === 46u);
-        if (isAlnum) {
-            out += ch;
-            prevDash = false;
-        } else if (!prevDash && out.byteLength > 0) {
-            out += "-";
-            prevDash = true;
-        }
-        if (out.byteLength >= 72) { break; }
-    }
-    while (out.endsWith("-") || out.endsWith(".")) { out = out.byteSlice(0, out.byteLength - 1); }
-    return out;
-}
-
-export function isoDay(ms: i64): string {
-    const secs = ms / 1000;
-    const days = secs / 86400;
-    const z = days + 719468;
-    const era = (z >= 0 ? z : z - 146096) / 146097;
-    const doe = z - era * 146097;
-    const yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = yoe + era * 400;
-    const doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    const mp = (5 * doy + 2) / 153;
-    const d = doy - (153 * mp + 2) / 5 + 1;
-    const m = mp + (mp < 10 ? 3 : -9);
-    if (m <= 2) { y += 1; }
-    const mm = m < 10 ? `0${m}` : `${m}`;
-    const dd = d < 10 ? `0${d}` : `${d}`;
-    return `${y}-${mm}-${dd}`;
-}
-
-export function canonicalOs(raw: string): string {
-    const lo = raw.trim().toLowerCase();
-    if (lo.includes("linux") || lo.includes("ubuntu") || lo.includes("debian") || lo.includes("arch") || lo.includes("fedora") || lo.includes("rhel")) { return "Linux"; }
-    if (lo.includes("win")) { return "Windows"; }
-    if (lo.includes("mac") || lo.includes("darwin") || lo.includes("osx")) { return "macOS"; }
-    return raw.trim() === "" ? "Linux" : cleanText(raw, 24);
-}
-
-export function canonicalBackend(raw: string, gpuModel: string): string {
-    const lo = raw.trim().toLowerCase();
-    if (lo.includes("cuda") || lo.includes("cublas") || lo.includes("tensorrt")) { return "CUDA"; }
-    if (lo.includes("hip") || lo.includes("rocm")) { return "ROCm/HIP"; }
-    if (lo.includes("metal") || lo.includes("mlx")) { return "Metal"; }
-    if (lo.includes("vulkan") || lo.includes("vk")) { return "Vulkan"; }
-    if (lo === "cpu") { return "CPU"; }
-    const g = gpuModel.toLowerCase();
-    if (g.includes("nvidia") || g.includes("rtx") || g.includes("gtx") || g.includes("h100") || g.includes("h200") || g.includes("a100") || g.includes("b200")) { return "CUDA"; }
-    if (g.includes("amd") || g.includes("radeon") || g.includes("mi300") || g.includes("mi355") || g.includes("strix")) { return "ROCm/HIP"; }
-    if (g.includes("apple") || g.includes("m1") || g.includes("m2") || g.includes("m3") || g.includes("m4") || g.includes("m5")) { return "Metal"; }
-    return raw.trim() === "" ? "CPU" : cleanText(raw, 16);
-}
-
-export function canonicalVendor(rawVendor: string, gpuModel: string, backend: string): string {
-    const v = rawVendor.trim().toLowerCase();
-    if (v.includes("nvidia")) { return "NVIDIA"; }
-    if (v.includes("amd") || v.includes("ati")) { return "AMD"; }
-    if (v.includes("apple")) { return "Apple"; }
-    if (v.includes("intel")) { return "Intel"; }
-    if (v === "cpu") { return "CPU"; }
-    const g = gpuModel.toLowerCase();
-    if (g.includes("nvidia") || g.includes("rtx") || g.includes("gtx") || g.includes("h100") || g.includes("h200") || g.includes("a100") || g.includes("b200") || g.includes("l40") || g.includes("v100") || g.includes("tesla")) { return "NVIDIA"; }
-    if (g.includes("amd") || g.includes("radeon") || g.includes("mi250") || g.includes("mi300") || g.includes("mi355") || g.includes("strix")) { return "AMD"; }
-    if (g.includes("apple") || g.includes("m1") || g.includes("m2") || g.includes("m3") || g.includes("m4") || g.includes("m5")) { return "Apple"; }
-    if (g.includes("intel") || g.includes("arc")) { return "Intel"; }
-    if (backend === "CUDA") { return "NVIDIA"; }
-    if (backend === "ROCm/HIP") { return "AMD"; }
-    if (backend === "Metal") { return "Apple"; }
-    return "CPU";
-}
+export {
+    cleanText, cleanCommand, slugify, isoDay, canonicalOs, canonicalBackend, canonicalVendor
+};
 
 export function canonicalEngineSlug(raw: string, db: Option<Data.Db> = undefined): string {
     const trimmed = raw.trim();

@@ -3,19 +3,10 @@
 
 // VokBench relational schema (VokModel @Table definitions + canonical enums/constants).
 import {Table, Key, Index, Column} from "@vok/model/model";
+import {VERSION, USER_AGENT, MAX_SLOTS, trimTrailingSlash} from "../common/format.vok";
 
-export const VERSION = "0.2.0";
-export const USER_AGENT = "vokbench/0.2.0";
-export const MAX_SLOTS: i64 = 1024;
+export {VERSION, USER_AGENT, MAX_SLOTS, trimTrailingSlash};
 export const SEED_VERSION = "2026-12-19-vok-engine-1";
-
-export function trimTrailingSlash(url: string): string {
-    let out = url.trim();
-    while (out.endsWith("/") && out.byteLength > 1) {
-        out = out.byteSlice(0, out.byteLength - 1);
-    }
-    return out;
-}
 
 /** Canonical LLM model metadata tracked across inference engines. */
 @Table("bench_models")
@@ -573,7 +564,7 @@ export function inferConditions(
     if (suiteVersion === ENGINE_BENCH || isInProcessCommand(command)) { tags.add("in-process"); }
     if (cmdLo.includes("--no-vision") || cmdLo.includes("--language-model-only")) { tags.add("text-only"); }
     if (cmdLo.includes("--no-enable-prefix-caching")) { tags.add("no-prefix-cache"); }
-    if (draftLo.includes("dflash") || draftLo.includes("dspark") || draftLo.includes("eagle")) { tags.add("ext-drafter"); }
+    if (draftLo.includes("dflash") || draftLo.includes("eagle")) { tags.add("ext-drafter"); }
     if (kvLo.includes("q2") || kvLo.includes("seal")) { tags.add("low-bit-kv"); }
     const hasOffloadFlag = cmdLo.includes("--n-cpu-moe") || cmdLo.includes("-ncmoe")
         || cmdLo.includes("--cpu-moe") || cmdLo.includes("-cmoe") || cmdLo.includes("--moe-cache-mib")
@@ -582,7 +573,7 @@ export function inferConditions(
     const hasOffloadNote = !vramResidentNote && (
         noteLo.includes("pinned host ram") || noteLo.includes("experts in ram") || noteLo.includes("n-gram in ram")
         || noteLo.includes("ple offload") || noteLo.includes("host-mapped ple") || noteLo.includes("moe offload")
-        || noteLo.includes("nvme-streamed") || noteLo.includes("lfu expert cache") || noteLo.includes("tiered serving")
+        || noteLo.includes("nvme-streamed") || noteLo.includes("expert cache") || noteLo.includes("tiered serving")
     );
     const estWeight = estimateWeightMib(paramsTotalM, quant);
     const exceedsDiscreteVram = !isUnifiedMem && vramTotalMib > 0 && estWeight > (vramTotalMib * 92) / 100;

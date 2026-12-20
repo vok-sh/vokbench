@@ -12,7 +12,9 @@ import * as Text from "vok/text";
 import * as JsonMod from "vok/json";
 import {Json} from "vok/json";
 import * as Data from "@vok/model/data";
-import {BenchApiToken, BenchCliAuth, USER_AGENT} from "./schema.vok";
+import * as Task from "vok/task";
+import {BenchApiToken, BenchCliAuth} from "./schema.vok";
+import {USER_AGENT} from "../common/format.vok";
 
 const SESSION_PURPOSE = "vokbench gh session v1";
 const FLOW_PURPOSE = "vokbench gh oauth flow v1";
@@ -73,12 +75,11 @@ export function loadConfig(defaultOrigin: string): AuthConfig {
         }
     }
     const ingestToken = (sys.environment("VOKBENCH_INGEST_TOKEN") ?? "").trim();
-    const allowFastAttest = (sys.environment("VOKBENCH_TEST_FAST_ATTEST") ?? "").trim() === "1";
     return {
         origin, secure, secret,
         githubClientId, githubClientSecret,
         githubAuthorizeUrl, githubTokenUrl, githubApiUrl,
-        admins, ingestToken, allowFastAttest
+        admins, ingestToken, allowFastAttest: false
     };
 }
 
@@ -459,10 +460,18 @@ function makeUserCode(): string {
     return out;
 }
 
+/** Purges expired `bench_cli_auth` rows so stale codes/tokens cannot accumulate. */
+export function purgeExpiredCliAuth(db: Data.Db, now: i64): void {
+    try {
+        void(db.from<BenchCliAuth>().filter((it) => it.expiresAt <= now).remove());
+    } catch { /* non-fatal cleanup */ }
+}
+
 /** Starts a browser-mediated CLI login session (`POST /api/v1/auth/cli/start`). */
 export function startCliAuth(db: Data.Db, cfg: AuthConfig, now: i64): {
     deviceCode: string; userCode: string; verifyUrl: string; expiresInSec: i64;
 } throws string {
+    purgeExpiredCliAuth(db, now);
     const devBytes = sys.randomBytes(20).valueOr(Crypto.sha256(utf8(`dev-${now}`)).slice(0, 20));
     const deviceCode = Text.hexEncode(devBytes);
     const userCode = makeUserCode();
@@ -520,7 +529,12 @@ export function pollCliAuth(db: Data.Db, deviceCode: string, now: i64): {
     } catch { return { status: "invalid", token: "", login: "", name: "", avatarUrl: "" }; }
     if (row === undefined) { return { status: "invalid", token: "", login: "", name: "", avatarUrl: "" }; }
     const r = row!;
-    if (r.expiresAt <= now) { return { status: "expired", token: "", login: "", name: "", avatarUrl: "" }; }
+    if (r.expiresAt <= now) {
+        try {
+            void(db.from<BenchCliAuth>().filter((it) => it.deviceCode === clean).remove());
+        } catch {}
+        return { status: "expired", token: "", login: "", name: "", avatarUrl: "" };
+    }
     if (r.status === "pending") { return { status: "pending", token: "", login: "", name: "", avatarUrl: "" }; }
     if (r.status === "approved" && r.issuedToken !== "") {
         const tok = r.issuedToken;
@@ -536,10 +550,10 @@ export function pollCliAuth(db: Data.Db, deviceCode: string, now: i64): {
     return { status: "consumed", token: "", login: "", name: "", avatarUrl: "" };
 }
 
-let cachedRepoStars: i64 = -1;
+const cachedRepoStars = Task.atomic(-1);
 
 /** Returns the last fetched GitHub stargazer count for the repository (-1 if not yet fetched). */
-export function repoStars(): i64 { return cachedRepoStars; }
+export function repoStars(): i64 { return cachedRepoStars.load(); }
 
 /** Refreshes the cached GitHub stargazer count in the background without failing callers. */
 export function refreshRepoStars(apiBase: string, repo: string = "vok-sh/vokbench"): i64 {
@@ -555,7 +569,7 @@ export function refreshRepoStars(apiBase: string, repo: string = "vok-sh/vokbenc
             false
         );
         const n = doc.field("stargazers_count").integerOr(-1);
-        if (n >= 0) { cachedRepoStars = n; }
+        if (n >= 0) { void(cachedRepoStars.store(n)); }
     } catch { /* non-fatal: keep last known star count */ }
-    return cachedRepoStars;
+    return cachedRepoStars.load();
 }

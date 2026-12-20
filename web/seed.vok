@@ -8,8 +8,8 @@
 import * as Data from "@vok/model/data";
 import * as JsonMod from "vok/json";
 import {BenchRun} from "./schema.vok";
-import {enginesCatalogJson} from "../common/engines.vok";
-import {applyCatalog, CatalogSyncResult} from "./catalog.vok";
+import {engineSpecs} from "../common/engines.vok";
+import {applyCatalog, upsertEngineSpecs, CatalogSyncResult} from "./catalog.vok";
 import {toX10} from "./normalize.vok";
 import {text as CATALOG_JSON} from "../data/catalog.json";
 
@@ -17,15 +17,13 @@ const SEED_TS: i64 = 1796860800000; // 2026-12-10T00:00:00Z
 
 /** Applies the embedded `data/engines.json` and `data/catalog.json` catalogs into SQLite in seed mode. */
 export function applyBuiltinCatalog(db: Data.Db): CatalogSyncResult throws string {
-    const enginesDoc = JsonMod.parse(`{"engines":${enginesCatalogJson()}}`).maybe();
-    if (enginesDoc === undefined) { throw "Embedded data/engines.json is invalid JSON."; }
     const catalogDoc = JsonMod.parse(CATALOG_JSON).maybe();
     if (catalogDoc === undefined) { throw "Embedded data/catalog.json is invalid JSON."; }
-    const eRes = applyCatalog(db, enginesDoc!, SEED_TS, true);
+    const engineCount = upsertEngineSpecs(db, engineSpecs(), SEED_TS);
     const cRes = applyCatalog(db, catalogDoc!, SEED_TS, true);
     return {
         models: cRes.models,
-        engines: eRes.engines + cRes.engines,
+        engines: engineCount + cRes.engines,
         hardware: cRes.hardware,
         runsCreated: cRes.runsCreated,
         runsUpdated: cRes.runsUpdated,

@@ -5,7 +5,7 @@
 // Zero duplicated <html>/<head> boilerplate and zero custom JavaScript.
 import {Html} from "vok/html";
 import {User, repoStars} from "./auth.vok";
-import {entityHref} from "./query.vok";
+import {entityHref} from "./snapshot.vok";
 
 function navClass(active: string, name: string): string {
     return active === name ? "gb-link active" : "gb-link";

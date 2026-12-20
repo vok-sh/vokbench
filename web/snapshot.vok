@@ -12,7 +12,12 @@ import {
     isComparableTrack, isStandardRankTrack,
     engineKindLabel, engineLineageShort, canonicalEngineKind
 } from "./schema.vok";
+import {
+    fmtTpsX10, fmtTpsShort, fmtVram, mibToGbRounded
+} from "../common/format.vok";
 import {slugify} from "./normalize.vok";
+
+export {fmtTpsX10, fmtTpsShort, fmtVram};
 
 export type RunView = {
     run: BenchRun;
@@ -116,6 +121,7 @@ export type Snapshot = {
     engines: Map<string, BenchEngine>;
     hardware: Map<string, BenchHardware>;
     runs: Vec<BenchRun>;
+    runsById: Map<string, BenchRun>;
 };
 
 /** URL segment of each entity kind: /models/<slug>, /engines/<slug>, /gpus/<slug>, /users/<login>. */
@@ -144,27 +150,9 @@ export function entityHref(kind: string, key: string): string {
     return `/${kindPath(kind)}/${Http.encode(kind === "user" ? key.toLowerCase() : key)}`;
 }
 
-export function fmtTpsX10(x10: i64): string {
-    if (x10 <= 0) { return "—"; }
-    if (x10 >= 1000) { return `${Text.grouped((x10 + 5) / 10)} tok/s`; }
-    return `${x10 / 10}.${x10 % 10} tok/s`;
-}
-
-export function fmtTpsShort(x10: i64): string {
-    if (x10 <= 0) { return "—"; }
-    if (x10 >= 1000) { return Text.grouped((x10 + 5) / 10); }
-    return `${x10 / 10}.${x10 % 10}`;
-}
-
 export function fmtTokPerW(x10: i64): string {
     if (x10 <= 0) { return "—"; }
     return `${x10 / 10}.${x10 % 10} tok/s/W`;
-}
-
-export function fmtVram(perMib: i64, count: i64): string {
-    if (perMib <= 0) { return "CPU"; }
-    const gb = Math.maxI64(1, (perMib + 512) / 1024);
-    return count > 1 ? `${count}× ${gb} GB` : `${gb} GB`;
 }
 
 export function fmtMib(mib: i64): string {
@@ -206,6 +194,7 @@ export function fmtParams(totalM: i64, activeM: i64): string {
 }
 
 export function gpuShortLabel(hw: BenchHardware): string {
+    if (hw.gpuModel.includes(" + ")) { return hw.gpuModel; }
     return hw.gpuCount > 1 ? `${hw.gpuCount}× ${hw.gpuModel}` : hw.gpuModel;
 }
 
@@ -238,21 +227,23 @@ function entityName(v: RunView, kind: string): string {
     return userHandle(v.run);
 }
 
-export function loadSnapshot(db: Data.Db): Snapshot {
+export function loadSnapshot(db: Data.Db): Snapshot throws string {
     let models = new Map<string, BenchModel>();
     let engines = new Map<string, BenchEngine>();
     let hardware = new Map<string, BenchHardware>();
     let runs: Vec<BenchRun> = [];
+    let runsById = new Map<string, BenchRun>();
     try {
         for (const m of db.from<BenchModel>().rows()) { models.set(m.slug, m); }
         for (const e of db.from<BenchEngine>().rows()) { engines.set(e.slug, e); }
         for (const h of db.from<BenchHardware>().rows()) { hardware.set(h.slug, h); }
         Task.pause();
         runs = db.from<BenchRun>().rows();
+        for (const r of runs) { runsById.set(r.id, r); }
     } catch (e) {
-        sys.printError(`[vokbench] snapshot read failed: ${e.message}`);
+        throw `snapshot read failed: ${e.message}`;
     }
-    return { models, engines, hardware, runs };
+    return { models, engines, hardware, runs, runsById };
 }
 
 /** Comma-separated display list of engines loaded from the live database. */
@@ -565,7 +556,7 @@ export function filterRuns(snap: Snapshot, f: Filter): Vec<RunView> {
         if (f.os !== "" && v.hw.os.toLowerCase() !== f.os.toLowerCase()) { continue; }
         if (f.backend !== "" && v.hw.backend.toLowerCase() !== f.backend.toLowerCase()) { continue; }
         if (f.gpuCountMin > 1 && v.hw.gpuCount < f.gpuCountMin) { continue; }
-        const vramGb = (v.hw.vramTotalMib + 512) / 1024;
+        const vramGb = mibToGbRounded(v.hw.vramTotalMib);
         if (f.vramMinGb > 0 && vramGb < f.vramMinGb) { continue; }
         if (f.vramMaxGb > 0 && vramGb > f.vramMaxGb) { continue; }
         if (f.gpu !== "" && gpuSlug(v.hw.gpuModel) !== f.gpu) { continue; }
@@ -631,4 +622,19 @@ export function flagsOf(db: Data.Db, runId: string): Vec<BenchFlag> {
         sys.printError(`[vokbench] flagsOf(${runId}) failed: ${e.message}`);
         return [];
     }
+}
+
+/** Loads all flags grouped by runId in a single query (eliminates N+1 queries on `/moderate`). */
+export function allFlagsByRun(db: Data.Db): Map<string, Vec<BenchFlag>> {
+    let grouped = new Map<string, Vec<BenchFlag>>();
+    try {
+        for (const fl of db.from<BenchFlag>().sorted((it) => it.created, true).rows()) {
+            let list = grouped.get(fl.runId) ?? [];
+            list.push(fl);
+            grouped.set(fl.runId, list);
+        }
+    } catch (e) {
+        sys.printError(`[vokbench] allFlagsByRun failed: ${e.message}`);
+    }
+    return grouped;
 }

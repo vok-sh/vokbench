@@ -11,8 +11,9 @@ import {
 } from "./schema.vok";
 import {
     RunView, Filter, Snapshot,
-    fmtTpsX10, fmtVram, fmtCtxShort, engineBaseName, gpuShortLabel, gpuSlug, filterRuns
+    fmtCtxShort, engineBaseName, gpuShortLabel, gpuSlug, filterRuns
 } from "./snapshot.vok";
+import {fmtTpsX10, fmtVram} from "../common/format.vok";
 
 export type MatrixCell = {
     hasRun: bool;

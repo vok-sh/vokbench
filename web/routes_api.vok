@@ -6,12 +6,19 @@ import * as Http from "vok/http";
 import {Request, Response} from "vok/http";
 import * as Server from "@vok/app/server";
 import * as JsonMod from "vok/json";
+import * as Model from "@vok/model/model";
+import * as Data from "@vok/model/data";
 import {workloads, tracks, conditionSpecs, canonicalEngineKind} from "./schema.vok";
 import * as Store from "./store.vok";
+import * as Catalog from "./catalog.vok";
+import * as SnapshotMod from "./snapshot.vok";
+import {Snapshot} from "./snapshot.vok";
+import * as Analytics from "./analytics.vok";
 import * as Query from "./query.vok";
 import * as Auth from "./auth.vok";
 import * as Attest from "./attest.vok";
 import * as Input from "./input.vok";
+import {SubmitBatchWire} from "../common/wire.vok";
 import {
     AppContext, MAX_BODY_BYTES, RENDER_CACHE_SECONDS,
     getSnapshot, bumpDataVersion, errJson, noStoreJson, cacheableJson,
@@ -33,97 +40,122 @@ type MetaWire = {
 };
 type ReceiptItemWire = { workload: string; id: string; status: string; updated: bool; auto_flagged: bool; url: string; };
 
+type BatchCommitOut = {
+    results: Vec<ReceiptItemWire>;
+    first: Store.SubmitResult;
+    attested: bool;
+};
+
+function withSnapJson(ctx: AppContext, fn: (snap: Snapshot) => Response): Response {
+    let snap: Snapshot;
+    try {
+        snap = getSnapshot(ctx);
+    } catch (why) {
+        return errJson(Http.STATUS_INTERNAL_ERROR, why);
+    }
+    return fn(snap);
+}
+
 function handleAttestedSubmission(ctx: AppContext, request: Request, defaultSource: string): Response {
     const s = sessionOf(ctx, request);
     const user = s.user;
-    if (!throttle(ctx, request, "sub", 60, 300)) {
-        return errJson(Http.STATUS_TOO_MANY_REQUESTS, "Too many submissions. Try again later.");
-    }
     if (user === undefined && !s.admin) {
         return errJson(Http.STATUS_UNAUTHORIZED, "GitHub authentication is required to submit benchmarks. Run `vokbench login` or sign in with GitHub on bench.vok.sh.");
+    }
+    const clientKey = user !== undefined ? user!.sub : "admin";
+    if (!throttle(ctx, request, "sub", 60, 1200, clientKey)) {
+        return errJson(Http.STATUS_TOO_MANY_REQUESTS, "Too many submissions. Try again later.");
     }
     if (request.body.length > MAX_BODY_BYTES) {
         return errJson(Http.STATUS_CONTENT_TOO_LARGE, "Payload too large.");
     }
-    const parsed = JsonMod.parse(string(request.body)).maybe();
-    if (parsed === undefined || !parsed!.isObject()) {
-        return errJson(Http.STATUS_BAD_REQUEST, "Invalid JSON.");
+    let decodedRoot: SubmitBatchWire;
+    try {
+        decodedRoot = Input.decodeBatch(string(request.body));
+    } catch (why) {
+        return errJson(Http.STATUS_BAD_REQUEST, why);
     }
-    const root = parsed!;
-    const batch = root.field("runs").list();
-    const items = batch.length > 0 ? batch : [root];
+    const root = decodedRoot;
+    const items = Input.batchItems(root);
     if (items.length > 24) {
         return errJson(Http.STATUS_BAD_REQUEST, "Too many workloads in one submission batch (max 24).");
     }
 
     const now = sys.time();
     const isAdminBearerOnly = Auth.isAdminBearer(ctx.auth, request) && user === undefined;
-    let attested = false;
-    let exactOverride: i64 = -1;
-    let resolvedSource = defaultSource;
+    let telems: Vec<Attest.RunTelemetry> = [];
+    for (const it of items) { telems.push(Input.telemetryFromWire(root, it)); }
 
-    if (!isAdminBearerOnly) {
-        let telems: Vec<Attest.RunTelemetry> = [];
-        for (const it of items) { telems.push(Input.telemetryFromJson(root, it)); }
-        try {
-            const verified = Attest.verifyAndConsume(
-                ctx.db, ctx.auth.secret, root.field("attestation"), telems,
-                user !== undefined ? user!.sub : "admin", now, ctx.auth.allowFastAttest
-            );
-            attested = true;
-            exactOverride = verified.exactPass;
-            // rename: keep (client tool ids sent by /monitor)
-            resolvedSource = (verified.clientTool === "gizstack-monitor" || verified.clientTool === "gizinfer-monitor") ? "monitor" : "cli";
-        } catch (why) {
-            return errJson(why.includes("replay") ? Http.STATUS_CONFLICT : Http.STATUS_BAD_REQUEST, why);
-        }
+    let committed: BatchCommitOut;
+    try {
+        committed = ctx.db.transaction((tx: Data.Db): BatchCommitOut throws Model.Rejection => {
+            let attested = false;
+            let exactOverride: i64 = -1;
+            let resolvedSource = defaultSource;
+            if (!isAdminBearerOnly) {
+                try {
+                    const verified = Attest.verifyAndConsume(
+                        tx, ctx.auth.secret, root.attestation, telems,
+                        user !== undefined ? user!.sub : "admin", now, ctx.auth.allowFastAttest
+                    );
+                    attested = true;
+                    exactOverride = verified.exactPass;
+                    // rename: keep (client tool ids sent by /monitor)
+                    resolvedSource = (verified.clientTool === "gizstack-monitor" || verified.clientTool === "gizinfer-monitor") ? "monitor" : "cli";
+                } catch (why) {
+                    throw Model.rejection(why.includes("replay") ? Http.STATUS_CONFLICT : Http.STATUS_BAD_REQUEST, why);
+                }
+            }
+            let resultsWire: Vec<ReceiptItemWire> = [];
+            let firstRes: Option<Store.SubmitResult> = undefined;
+            for (const it of items) {
+                try {
+                    const input = Input.submitInputFromWire(root, it, resolvedSource, isAdminBearerOnly, user, attested, exactOverride);
+                    const res = Store.submit(tx, input, now, isAdminBearerOnly);
+                    if (firstRes === undefined) { firstRes = res; }
+                    resultsWire.push({
+                        workload: res.run.workload, id: res.run.id, status: res.run.status,
+                        updated: res.updated, auto_flagged: res.autoFlagged,
+                        url: `${ctx.auth.origin}/runs/${res.run.id}`
+                    });
+                } catch (why) {
+                    throw Model.rejection(Http.STATUS_BAD_REQUEST, why);
+                }
+            }
+            return { results: resultsWire, first: firstRes!, attested };
+        });
+    } catch (rej: Model.Rejection) {
+        return errJson(rej.status > 0 ? rej.status : Http.STATUS_BAD_REQUEST, rej.message);
     }
 
-    let resultsWire: Vec<ReceiptItemWire> = [];
-    let firstRes: Option<Store.SubmitResult> = undefined;
-    for (const it of items) {
-        try {
-            const input = Input.submitInputFromJson(root, it, resolvedSource, isAdminBearerOnly, user, attested, exactOverride);
-            const res = Store.submit(ctx.db, input, now, isAdminBearerOnly);
-            if (firstRes === undefined) { firstRes = res; }
-            resultsWire.push({
-                workload: res.run.workload, id: res.run.id, status: res.run.status,
-                updated: res.updated, auto_flagged: res.autoFlagged,
-                url: `${ctx.auth.origin}/runs/${res.run.id}`
-            });
-        } catch (why) {
-            return errJson(Http.STATUS_BAD_REQUEST, why);
-        }
-    }
     bumpDataVersion(ctx);
-    const first = firstRes!;
+    const first = committed.first;
     return noStoreJson({
         ok: true,
         id: first.run.id,
         status: first.run.status,
         updated: first.updated,
-        attested,
+        attested: committed.attested,
         auto_flagged: first.autoFlagged,
         total_reports: first.totalRuns,
         url: `${ctx.auth.origin}/runs/${first.run.id}`,
-        results: resultsWire
+        results: committed.results
     }, first.updated ? Http.STATUS_OK : Http.STATUS_CREATED);
 }
 
 function cachedApiReads(cache: Server.RenderCache<AppContext>): Server.Routes<AppContext> {
     return Server.routes<AppContext>()
-        .get("/summary", (ctx, _r, _p) => cacheableJson(Query.inferenceSummaryWireFrom(getSnapshot(ctx))))
-        .get("/runs", (ctx, request, _p) => {
-            const snap = getSnapshot(ctx);
+        .get("/summary", (ctx, _r, _p) => withSnapJson(ctx, (snap) => cacheableJson(Query.inferenceSummaryWireFrom(snap))))
+        .get("/runs", (ctx, request, _p) => withSnapJson(ctx, (snap) => {
             const q = Server.queryOf(request);
             const f = Input.filterFromQuery(q, ctx.db);
             const limit = Math.maxI64(1, Math.minI64(500, Input.parseI64Or(q.get("limit"), 200)));
-            const rows = Query.filterRuns(snap, f);
+            const rows = SnapshotMod.filterRuns(snap, f);
             const sliced = rows.length > limit ? rows.slice(0, limit) : rows;
             return cacheableJson({ total: rows.length, count: sliced.length, runs: sliced.map(Query.runWire) });
-        })
-        .get("/meta", (ctx, _r, _p) => {
-            const meta = Query.catalogMeta(getSnapshot(ctx));
+        }))
+        .get("/meta", (ctx, _r, _p) => withSnapJson(ctx, (snap) => {
+            const meta = SnapshotMod.catalogMeta(snap);
             const out: MetaWire = {
                 total_runs: meta.totalRuns, verified_runs: meta.verifiedRuns,
                 exact_runs: meta.exactRuns, community_runs: meta.communityRuns,
@@ -141,13 +173,12 @@ function cachedApiReads(cache: Server.RenderCache<AppContext>): Server.Routes<Ap
                 conditions: conditionSpecs().map((c): MetaConditionWire => ({ id: c.id, label: c.label, summary: c.summary, restricts_parity: c.restrictsParity }))
             };
             return cacheableJson(out);
-        })
-        .get("/advisor", (ctx, request, _p) => {
-            const snap = getSnapshot(ctx);
+        }))
+        .get("/advisor", (ctx, request, _p) => withSnapJson(ctx, (snap) => {
             const a = Input.advisorQueryFrom(Server.queryOf(request), "");
-            const cards = Query.advise(snap, a.model, a.gpu, a.vram, a.os, a.backend, a.useCase, a.track);
-            return cacheableJson({ count: cards.length, recommendations: cards.map(Query.advisorCardWire) });
-        })
+            const cards = Analytics.advise(snap, a.model, a.gpu, a.vram, a.os, a.backend, a.useCase, a.track);
+            return cacheableJson({ count: cards.length, recommendations: cards.map(Analytics.advisorCardWire) });
+        }))
         .cached(cache, RENDER_CACHE_SECONDS, ["catalog"]);
 }
 
@@ -160,7 +191,7 @@ function authAndSubmissionApi(): Server.Routes<AppContext> {
             return noStoreJson({ authenticated: true, login: u.login, name: u.name, avatar_url: u.avatarUrl, admin: u.admin });
         })
         .post("/auth/cli/start", (ctx, request, _p) => {
-            if (!throttle(ctx, request, "chl", 120, 600)) { return errJson(Http.STATUS_TOO_MANY_REQUESTS, "Too many login attempts."); }
+            if (!throttle(ctx, request, "cli_start", 30, 600)) { return errJson(Http.STATUS_TOO_MANY_REQUESTS, "Too many login attempts."); }
             try {
                 const s = Auth.startCliAuth(ctx.db, ctx.auth, sys.time());
                 return noStoreJson({ device_code: s.deviceCode, user_code: s.userCode, verify_url: s.verifyUrl, expires_in: s.expiresInSec });
@@ -171,7 +202,7 @@ function authAndSubmissionApi(): Server.Routes<AppContext> {
             return noStoreJson({ status: p.status, token: p.token, login: p.login, name: p.name, avatar_url: p.avatarUrl });
         })
         .post("/auth/github-token", (ctx, request, _p) => {
-            if (!throttle(ctx, request, "chl", 120, 600)) { return errJson(Http.STATUS_TOO_MANY_REQUESTS, "Too many login attempts."); }
+            if (!throttle(ctx, request, "gh_tok", 30, 600)) { return errJson(Http.STATUS_TOO_MANY_REQUESTS, "Too many login attempts."); }
             let body: GithubTokenBody;
             try { body = Server.jsonBody<GithubTokenBody>(request, MAX_BODY_BYTES); } catch (errResp: Response) { return errResp; }
             try {
@@ -184,7 +215,7 @@ function authAndSubmissionApi(): Server.Routes<AppContext> {
             return noStoreJson({ ok: Auth.revokeRawToken(ctx.db, Http.bearer(request)) });
         })
         .post("/challenge", (ctx, request, _p) => {
-            if (!throttle(ctx, request, "chl", 120, 600)) {
+            if (!throttle(ctx, request, "chl", 60, 1200)) {
                 return errJson(Http.STATUS_TOO_MANY_REQUESTS, "Too many challenge requests. Try again shortly.");
             }
             try { return noStoreJson(Attest.challengeWire(Attest.issueChallenge(ctx.auth.secret, sys.time()))); }
@@ -192,17 +223,15 @@ function authAndSubmissionApi(): Server.Routes<AppContext> {
         })
         .post("/ingest/monitor", (ctx, request, _p) => handleAttestedSubmission(ctx, request, "monitor"))
         .post("/runs", (ctx, request, _p) => handleAttestedSubmission(ctx, request, "cli"))
-        .get("/runs/{id}", (ctx, request, params) => {
+        .get("/runs/{id}", (ctx, request, params) => withSnapJson(ctx, (snap) => {
             const runId = params.get("id");
             const s = sessionOf(ctx, request);
-            const snap = getSnapshot(ctx);
-            for (const r of snap.runs) {
-                if (r.id === runId && (r.status !== "removed" || s.admin)) {
-                    return noStoreJson(Query.runWire(Query.hydrate(snap, r)));
-                }
+            const r = snap.runsById.get(runId);
+            if (r !== undefined && (r!.status !== "removed" || s.admin)) {
+                return noStoreJson(Query.runWire(SnapshotMod.hydrate(snap, r!)));
             }
             return errJson(Http.STATUS_NOT_FOUND, "Benchmark run not found.");
-        });
+        }));
 }
 
 function adminApiRoutes(): Server.Routes<AppContext> {
@@ -210,7 +239,7 @@ function adminApiRoutes(): Server.Routes<AppContext> {
         .get("/admin/catalog", (ctx, request, _p) => {
             const q = Server.queryOf(request);
             const includeAll = q.get("all") === "1" || q.get("all") === "true";
-            try { return noStoreJson(Store.exportCatalogWire(ctx.db, includeAll)); }
+            try { return noStoreJson(Catalog.exportCatalogWire(ctx.db, includeAll)); }
             catch (why) { return errJson(Http.STATUS_INTERNAL_ERROR, why); }
         })
         .post("/admin/catalog", (ctx, request, _p) => {
@@ -218,7 +247,7 @@ function adminApiRoutes(): Server.Routes<AppContext> {
             const parsed = JsonMod.parse(string(request.body)).maybe();
             if (parsed === undefined || !parsed!.isObject()) { return errJson(Http.STATUS_BAD_REQUEST, "Invalid JSON object."); }
             try {
-                const r = Store.applyCatalog(ctx.db, parsed!, sys.time());
+                const r = Catalog.applyCatalog(ctx.db, parsed!, sys.time());
                 bumpDataVersion(ctx);
                 return noStoreJson({
                     ok: true, models: r.models, engines: r.engines, hardware: r.hardware,
@@ -240,19 +269,29 @@ function adminApiRoutes(): Server.Routes<AppContext> {
         .post("/ingest", (ctx, request, _p) => {
             if (request.body.length > 262144) { return errJson(Http.STATUS_CONTENT_TOO_LARGE, "Payload too large."); }
             const user = Auth.authenticateRequest(ctx.db, ctx.auth, request);
-            const parsed = JsonMod.parse(string(request.body)).maybe();
-            if (parsed === undefined) { return errJson(Http.STATUS_BAD_REQUEST, "Invalid JSON."); }
-            const batch = parsed!.field("runs").list();
-            const list = batch.length > 0 ? batch : [parsed!];
-            let ids: Vec<string> = [];
-            for (const item of list) {
-                try {
-                    const input = Input.submitInputFromJson(parsed!, item, "internal", true, user, true, -1);
-                    ids.push(Store.submit(ctx.db, input, sys.time(), true).run.id);
-                } catch (why) { return errJson(Http.STATUS_BAD_REQUEST, why); }
+            let decodedRoot: SubmitBatchWire;
+            try { decodedRoot = Input.decodeBatch(string(request.body)); } catch (why) { return errJson(Http.STATUS_BAD_REQUEST, why); }
+            const root = decodedRoot;
+            const list = Input.batchItems(root);
+            const now = sys.time();
+            try {
+                const ids = ctx.db.transaction((tx: Data.Db): Vec<string> throws Model.Rejection => {
+                    let out: Vec<string> = [];
+                    for (const item of list) {
+                        try {
+                            const input = Input.submitInputFromWire(root, item, "internal", true, user, true, -1);
+                            out.push(Store.submit(tx, input, now, true).run.id);
+                        } catch (why) {
+                            throw Model.rejection(Http.STATUS_BAD_REQUEST, why);
+                        }
+                    }
+                    return out;
+                });
+                bumpDataVersion(ctx);
+                return noStoreJson({ ok: true, ingested: ids.length, ids }, Http.STATUS_CREATED);
+            } catch (rej: Model.Rejection) {
+                return errJson(rej.status > 0 ? rej.status : Http.STATUS_BAD_REQUEST, rej.message);
             }
-            bumpDataVersion(ctx);
-            return noStoreJson({ ok: true, ingested: ids.length, ids }, Http.STATUS_CREATED);
         })
         .before(requireAdminApi);
 }
@@ -260,7 +299,7 @@ function adminApiRoutes(): Server.Routes<AppContext> {
 export function apiRoutes(cache: Server.RenderCache<AppContext>): Server.Routes<AppContext> {
     const sameOriginApi = Server.routes<AppContext>()
         .post("/runs/{id}/flag", (ctx, request, params) => {
-            if (!throttle(ctx, request, "flg", 30, 150)) { return errJson(Http.STATUS_TOO_MANY_REQUESTS, "Too many reports. Try again later."); }
+            if (!throttle(ctx, request, "flg", 30, 600)) { return errJson(Http.STATUS_TOO_MANY_REQUESTS, "Too many reports. Try again later."); }
             let body: FlagBody;
             try { body = Server.jsonBody<FlagBody>(request, MAX_BODY_BYTES); } catch (errResp: Response) { return errResp; }
             try {

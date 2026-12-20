@@ -1,17 +1,19 @@
 // SPDX-FileCopyrightText: 2026 Giz Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// Pure HTTP request input parsing, filter normalization, and notice-message helpers for VokBench.
+// Pure HTTP request input parsing, filter normalization, notice-message helpers,
+// and typed wire-to-domain conversion via `common/wire.vok` (`Json.decode`).
 import * as Http from "vok/http";
 import * as JsonMod from "vok/json";
-import {Json} from "vok/json";
 import * as Text from "vok/text";
 import * as Data from "@vok/model/data";
 import {defaultWorkloadForSlots} from "./schema.vok";
+import {canonicalEngineSlug} from "./normalize.vok";
 import * as Store from "./store.vok";
-import * as Query from "./query.vok";
+import {Filter} from "./snapshot.vok";
 import {User} from "./auth.vok";
 import * as Attest from "./attest.vok";
+import {SubmitBatchWire, SubmitRunWire, decodeSubmitBatchWire} from "../common/wire.vok";
 
 export function authNoticeMessage(code: string): string {
     if (code === "unconfigured") { return "GitHub OAuth app credentials are being configured. You can sign in from the CLI right now with `vokbench login --gh`."; }
@@ -49,10 +51,7 @@ export function hasQueryKey(q: Http.Params, key: string): bool {
     return false;
 }
 
-/** Validates an explicit `postMessage` targetOrigin for Vok `/monitor` token handoff.
- *  Allows ONLY loopback hosts (`127.0.0.1`, `localhost`, `[::1]` with optional numeric port),
- *  `https://vok.sh`, or the server's own origin — rejecting wildcards, paths, userinfo,
- *  subdomain spoofs (`127.0.0.1.evil.com`), and arbitrary third-party origins. */
+/** Validates an explicit `postMessage` targetOrigin for Vok `/monitor` token handoff. */
 export function validateMonitorOrigin(raw: string, serverOrigin: string): string {
     const t = raw.trim();
     if (t === "" || t.byteLength > 128) { return ""; }
@@ -121,7 +120,7 @@ function normalizeUserFilter(raw: string): string {
     return t.startsWith("@") ? t.byteSlice(1, t.byteLength).trim() : t;
 }
 
-export function filterFromQuery(q: Http.Params, db: Data.Db): Query.Filter {
+export function filterFromQuery(q: Http.Params, db: Data.Db): Filter {
     const viewRaw = q.get("view").trim().toLowerCase();
     const verRaw = q.get("versions").trim().toLowerCase();
     const scopeRaw = q.get("scope").trim().toLowerCase();
@@ -131,7 +130,7 @@ export function filterFromQuery(q: Http.Params, db: Data.Db): Query.Filter {
     const rawModel = q.get("model").trim();
     const model = rawModel === "all" ? "" : rawModel;
     const rawEngine = q.get("engine").trim();
-    const engine = rawEngine === "" ? "" : Store.canonicalEngineSlug(rawEngine, db);
+    const engine = rawEngine === "" ? "" : canonicalEngineSlug(rawEngine, db);
     const track = (trackRaw === "standard" || trackRaw === "comparable" || trackRaw === "suite" || trackRaw === "serving" || trackRaw === "kernel" || trackRaw === "custom") ? trackRaw : "";
     const bestMode = bestRaw === "all" ? "all" : "";
     const engineKind = (ekRaw === "core" || ekRaw === "overlay" || ekRaw === "fork") ? ekRaw : "";
@@ -191,37 +190,59 @@ export function advisorQueryFrom(q: Http.Params, defaultModel: string): AdvisorQ
     };
 }
 
-export function submitInputFromJson(
-    root: Json, item: Json, defaultSource: string, defaultVerified: bool,
+export function decodeBatch(raw: string): SubmitBatchWire throws string {
+    return decodeSubmitBatchWire(raw);
+}
+
+export function batchItems(root: SubmitBatchWire): Vec<SubmitRunWire> {
+    const list = root.runs ?? [];
+    if (list.length > 0) { return list; }
+    return [{
+        workload: root.workload, slots: root.slots, peak_c: root.peak_c,
+        prompt_tokens: root.prompt_tokens, cached_tokens: root.cached_tokens,
+        output_tokens: root.output_tokens, context_len: root.context_len,
+        decode_solo_tps: root.decode_solo_tps, c1_tps: root.c1_tps,
+        decode_agg_tps: root.decode_agg_tps, peak_tps: root.peak_tps,
+        prefill_tps: root.prefill_tps, ttft_ms: root.ttft_ms,
+        decode_ms: root.decode_ms, wall_ms: root.wall_ms, chunk_count: root.chunk_count,
+        watts: root.watts, tok_per_w: root.tok_per_w,
+        vram_used_mib: root.vram_used_mib, vram_used_gib: root.vram_used_gib,
+        ram_used_mib: root.ram_used_mib, ram_used_gib: root.ram_used_gib,
+        exact_pass: root.exact_pass, verified: root.verified,
+        notes: root.notes, note: root.note, command: root.command,
+        suite_version: root.suite_version, track: root.track, conditions: root.conditions,
+        source_kind: root.source_kind, source_label: root.source_label, source_url: root.source_url,
+        measured_day: root.measured_day, results: root.results
+    }];
+}
+
+function strOr(a?: string, b?: string, fallback: string = ""): string {
+    const sa = (a ?? "").trim();
+    if (sa !== "") { return sa; }
+    const sb = (b ?? "").trim();
+    return sb !== "" ? sb : fallback;
+}
+
+export function submitInputFromWire(
+    root: SubmitBatchWire, item: SubmitRunWire, defaultSource: string, defaultVerified: bool,
     user: Option<User>, attested: bool, exactOverride: i64
 ): Store.SubmitInput {
-    const pickText = (k: string): string => {
-        const v = item.field(k).text().trim();
-        return v !== "" ? v : root.field(k).text().trim();
-    };
-    const pickInt = (k: string, def: i64): i64 => {
-        return item.get(k) !== undefined ? item.field(k).integerOr(def) : root.field(k).integerOr(def);
-    };
-    const pickNum = (k: string, def: f64): f64 => {
-        return item.get(k) !== undefined ? item.field(k).numberOr(def) : root.field(k).numberOr(def);
-    };
+    let solo = item.decode_solo_tps ?? item.c1_tps ?? root.decode_solo_tps ?? root.c1_tps ?? 0.0;
+    let agg = item.decode_agg_tps ?? item.peak_tps ?? root.decode_agg_tps ?? root.peak_tps ?? 0.0;
+    const prefill = item.prefill_tps ?? root.prefill_tps ?? 0.0;
+    let ttft = item.ttft_ms ?? root.ttft_ms ?? 0;
+    let slots = item.slots ?? item.peak_c ?? root.slots ?? root.peak_c ?? 1;
 
-    let solo = pickNum("decode_solo_tps", pickNum("c1_tps", 0.0));
-    let agg = pickNum("decode_agg_tps", pickNum("peak_tps", 0.0));
-    const prefill = pickNum("prefill_tps", 0.0);
-    let ttft = pickInt("ttft_ms", 0);
-    let slots = pickInt("slots", pickInt("peak_c", 1));
-
-    const results = item.field("results").list();
+    const results = item.results ?? root.results ?? [];
     if (results.length > 0 && solo === 0.0 && agg === 0.0) {
         let bestC1 = solo;
         let bestPeak = agg;
         let bestC = slots;
         let bestTtft = ttft;
         for (const r of results) {
-            const c = Math.maxI64(1, Math.minI64(1024, r.field("c").integerOr(1)));
-            const a = r.field("agg_tps").numberOr(0.0);
-            const t = r.field("ttft_ms").integerOr(0);
+            const c = Math.maxI64(1, Math.minI64(1024, r.c ?? 1));
+            const a = r.agg_tps ?? 0.0;
+            const t = r.ttft_ms ?? 0;
             if (c === 1 && a > bestC1) { bestC1 = a; }
             if (a > bestPeak) { bestPeak = a; bestC = c; }
             if (t > 0 && (bestTtft === 0 || t < bestTtft)) { bestTtft = t; }
@@ -229,81 +250,81 @@ export function submitInputFromJson(
         solo = bestC1; agg = bestPeak; slots = bestC; ttft = bestTtft;
     }
 
-    const vramMib = pickInt("vram_per_gpu_mib", i64(Math.round(pickNum("vram_gb", 0.0) * 1024.0)));
-    const hostRamMib = pickInt("host_ram_mib", i64(Math.round(pickNum("host_ram_gb", 0.0) * 1024.0)));
-    const vramUsed = pickInt("vram_used_mib", i64(Math.round(pickNum("vram_used_gib", 0.0) * 1024.0)));
-    const ramUsed = pickInt("ram_used_mib", i64(Math.round(pickNum("ram_used_gib", 0.0) * 1024.0)));
+    const vramMib = root.vram_per_gpu_mib ?? i64(Math.round((root.vram_gb ?? 0.0) * 1024.0));
+    const hostRamMib = root.host_ram_mib ?? i64(Math.round((root.host_ram_gb ?? 0.0) * 1024.0));
+    const vramUsed = item.vram_used_mib ?? root.vram_used_mib ?? i64(Math.round((item.vram_used_gib ?? root.vram_used_gib ?? 0.0) * 1024.0));
+    const ramUsed = item.ram_used_mib ?? root.ram_used_mib ?? i64(Math.round((item.ram_used_gib ?? root.ram_used_gib ?? 0.0) * 1024.0));
 
     const subHandle = user !== undefined
         ? `@${user!.login}`
-        : (pickText("submitter") !== "" ? pickText("submitter") : pickText("handle"));
-    const subId = user !== undefined ? user!.sub : pickText("submitter_id");
-    const subAvatar = user !== undefined ? user!.avatarUrl : pickText("submitter_avatar");
+        : strOr(root.submitter, root.handle);
+    const subId = user !== undefined ? user!.sub : (root.submitter_id ?? "").trim();
+    const subAvatar = user !== undefined ? user!.avatarUrl : (root.submitter_avatar ?? "").trim();
 
-    const gpu = pickText("gpu_model") !== "" ? pickText("gpu_model") : pickText("gpu");
-    const notes = pickText("notes") !== "" ? pickText("notes") : pickText("note");
-    const srcKind = pickText("source_kind") !== "" ? pickText("source_kind") : defaultSource;
-    const workload = pickText("workload") !== "" ? pickText("workload") : defaultWorkloadForSlots(slots);
-    const exactPass = exactOverride >= 0 ? exactOverride : pickInt("exact_pass", 0);
+    const gpu = strOr(root.gpu_model, root.gpu);
+    const notes = strOr(item.notes, strOr(item.note, strOr(root.notes, root.note)));
+    const srcKind = strOr(item.source_kind, root.source_kind, defaultSource);
+    const workload = strOr(item.workload, root.workload, defaultWorkloadForSlots(slots));
+    const exactPass = exactOverride >= 0 ? exactOverride : (item.exact_pass ?? root.exact_pass ?? 0);
 
     return {
-        modelName: pickText("model"),
-        modelHfRepo: pickText("hf_repo"),
-        engineName: pickText("engine") !== "" ? pickText("engine") : "Vok",
-        engineVersion: pickText("engine_version"),
-        quant: pickText("quant") !== "" ? pickText("quant") : (defaultSource === "monitor" ? "NVFP4" : "Unknown"),
-        kvFormat: pickText("kv_format") !== "" ? pickText("kv_format") : "auto",
-        draftMethod: pickText("draft_method") !== "" ? pickText("draft_method") : (defaultSource === "monitor" ? "auto" : "none"),
-        os: pickText("os"),
-        osVersion: pickText("os_version"),
-        backend: pickText("backend"),
-        gpuVendor: pickText("gpu_vendor"),
+        modelName: (root.model ?? "").trim(),
+        modelHfRepo: (root.hf_repo ?? "").trim(),
+        engineName: strOr(root.engine, "", "Vok"),
+        engineVersion: (root.engine_version ?? "").trim(),
+        quant: strOr(root.quant, "", defaultSource === "monitor" ? "NVFP4" : "Unknown"),
+        kvFormat: strOr(root.kv_format, "", "auto"),
+        draftMethod: strOr(root.draft_method, "", defaultSource === "monitor" ? "auto" : "none"),
+        os: (root.os ?? "").trim(),
+        osVersion: (root.os_version ?? "").trim(),
+        backend: (root.backend ?? "").trim(),
+        gpuVendor: (root.gpu_vendor ?? "").trim(),
         gpuModel: gpu,
-        gpuArch: pickText("gpu_arch"),
-        gpuCount: pickInt("gpu_count", 1),
+        gpuArch: (root.gpu_arch ?? "").trim(),
+        gpuCount: root.gpu_count ?? 1,
         vramPerGpuMib: vramMib,
-        cpuModel: pickText("cpu_model"),
+        cpuModel: (root.cpu_model ?? "").trim(),
         hostRamMib,
-        topology: pickText("topology"),
+        topology: (root.topology ?? "").trim(),
         workload,
-        suiteVersion: pickText("suite_version"),
-        track: pickText("track"),
-        conditions: pickText("conditions"),
-        promptTokens: pickInt("prompt_tokens", 0),
-        cachedTokens: pickInt("cached_tokens", 0),
-        outputTokens: pickInt("output_tokens", 0),
-        contextLen: pickInt("context_len", 0),
+        suiteVersion: strOr(item.suite_version, root.suite_version),
+        track: strOr(item.track, root.track),
+        conditions: strOr(item.conditions, root.conditions),
+        promptTokens: item.prompt_tokens ?? root.prompt_tokens ?? 0,
+        cachedTokens: item.cached_tokens ?? root.cached_tokens ?? 0,
+        outputTokens: item.output_tokens ?? root.output_tokens ?? 0,
+        contextLen: item.context_len ?? root.context_len ?? 0,
         slots, decodeSolo: solo, decodeAgg: agg, prefillTps: prefill, ttftMs: ttft,
-        watts: pickInt("watts", 0),
-        tokPerW: pickNum("tok_per_w", 0.0),
+        watts: item.watts ?? root.watts ?? 0,
+        tokPerW: item.tok_per_w ?? root.tok_per_w ?? 0.0,
         exactPass,
         vramUsedMib: vramUsed, ramUsedMib: ramUsed,
-        command: pickText("command"),
+        command: strOr(item.command, root.command),
         notes,
         submitter: subHandle, submitterId: subId, submitterAvatar: subAvatar,
-        sourceKind: srcKind, sourceLabel: pickText("source_label"), sourceUrl: pickText("source_url"),
+        sourceKind: srcKind,
+        sourceLabel: strOr(item.source_label, root.source_label),
+        sourceUrl: strOr(item.source_url, root.source_url),
         attested,
-        measuredDay: pickText("measured_day"),
-        verified: item.get("verified") !== undefined ? item.field("verified").booleanOr(defaultVerified) : root.field("verified").booleanOr(defaultVerified)
+        measuredDay: strOr(item.measured_day, root.measured_day),
+        verified: item.verified ?? root.verified ?? defaultVerified
     };
 }
 
-export function telemetryFromJson(root: Json, item: Json): Attest.RunTelemetry {
-    const pickInt = (k: string, def: i64): i64 => item.get(k) !== undefined ? item.field(k).integerOr(def) : root.field(k).integerOr(def);
-    const pickNum = (k: string, def: f64): f64 => item.get(k) !== undefined ? item.field(k).numberOr(def) : root.field(k).numberOr(def);
-    const slots = Math.maxI64(1, pickInt("slots", pickInt("peak_c", 1)));
-    const wallMs = pickInt("wall_ms", 0);
-    const ttftMs = pickInt("ttft_ms", 0);
-    const decodeMs = pickInt("decode_ms", wallMs > ttftMs ? wallMs - ttftMs : wallMs);
+export function telemetryFromWire(root: SubmitBatchWire, item: SubmitRunWire): Attest.RunTelemetry {
+    const slots = Math.maxI64(1, item.slots ?? item.peak_c ?? root.slots ?? root.peak_c ?? 1);
+    const wallMs = item.wall_ms ?? root.wall_ms ?? 0;
+    const ttftMs = item.ttft_ms ?? root.ttft_ms ?? 0;
+    const decodeMs = item.decode_ms ?? root.decode_ms ?? (wallMs > ttftMs ? wallMs - ttftMs : wallMs);
     return {
         slots,
-        outputTokens: pickInt("output_tokens", 0),
-        promptTokens: pickInt("prompt_tokens", 0),
-        cachedTokens: pickInt("cached_tokens", 0),
+        outputTokens: item.output_tokens ?? root.output_tokens ?? 0,
+        promptTokens: item.prompt_tokens ?? root.prompt_tokens ?? 0,
+        cachedTokens: item.cached_tokens ?? root.cached_tokens ?? 0,
         ttftMs, decodeMs, wallMs,
-        chunkCount: pickInt("chunk_count", 1),
-        decodeSoloTps: pickNum("decode_solo_tps", pickNum("c1_tps", 0.0)),
-        decodeAggTps: pickNum("decode_agg_tps", pickNum("peak_tps", 0.0)),
-        prefillTps: pickNum("prefill_tps", 0.0)
+        chunkCount: item.chunk_count ?? root.chunk_count ?? 1,
+        decodeSoloTps: item.decode_solo_tps ?? item.c1_tps ?? root.decode_solo_tps ?? root.c1_tps ?? 0.0,
+        decodeAggTps: item.decode_agg_tps ?? item.peak_tps ?? root.decode_agg_tps ?? root.peak_tps ?? 0.0,
+        prefillTps: item.prefill_tps ?? root.prefill_tps ?? 0.0
     };
 }

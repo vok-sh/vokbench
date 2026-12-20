@@ -12,7 +12,7 @@ import * as Task from "vok/task";
 import * as Data from "@vok/model/data";
 import {AuthConfig} from "./auth.vok";
 import {
-    AppContext, CachedSnapshot, RENDER_CACHE_BYTES,
+    AppContext, CachedSnapshot, TokenHandoff, RENDER_CACHE_BYTES,
     errJson, notFoundPage, sessionOf
 } from "./context.vok";
 import {apiRoutes} from "./routes_api.vok";
@@ -76,6 +76,9 @@ export function createContext(db: Data.Db, auth: AuthConfig): AppContext {
         limiter: Http.limiter(300, 3600000, []),
         dataVersion,
         snapCache: Memory.create<CachedSnapshot>({ version: -1, snap: undefined }),
+        snapLock: Task.atomic(0),
+        snapDone: Task.lasting<i64>(0),
+        tokenHandoffs: Memory.create<Map<string, TokenHandoff>>(new Map<string, TokenHandoff>()),
         renderCache,
         service,
         logoLightAsset: Http.assetAt("/assets/logo-light.svg", "image/svg+xml; charset=utf-8", utf8(LOGO_LIGHT_SVG)),

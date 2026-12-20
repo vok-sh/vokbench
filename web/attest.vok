@@ -10,14 +10,14 @@
 //   4. Per-workload streaming telemetry coherence (tokens/wall/ttft/decode_ms/chunk_count match claimed tok/s)
 import * as Security from "vok/security";
 import * as Text from "vok/text";
-import * as JsonMod from "vok/json";
 import {Json} from "vok/json";
 import * as Data from "@vok/model/data";
 import {BenchChallenge} from "./schema.vok";
-import {extractJsonObject} from "../workloads/suite_v1.vok";
+import {verifyGateAnswer} from "../common/gates.vok";
+import {AttestationWire} from "../common/wire.vok";
 
 const CHALLENGE_PURPOSE = "vokbench live challenge v1";
-const CHALLENGE_TTL_MS: i64 = 900000; // 15 minutes
+const CHALLENGE_TTL_MS: i64 = 7200000; // 2 hours (supports long full/swarm runs while blocking replay & timing forgery)
 
 export type LiveChallenge = {
     challengeId: string;
@@ -143,23 +143,9 @@ function verifyDynamicGates(claims: ChallengeClaims, ans: GateAnswers): { arithO
     const a = claims.a;
     const b = claims.b;
     const c = claims.c;
-    const expectedArith = `${a * b + c}`;
-    const arithOk = a > 0 && ans.arithOutput.includes(expectedArith);
-
-    const jn = claims.jn;
-    let jsonOk = false;
-    if (jn > 0 && ans.jsonOutput.trim() !== "") {
-        const parsed = JsonMod.parse(extractJsonObject(ans.jsonOutput)).maybe();
-        if (parsed !== undefined && parsed!.isObject()) {
-            const eng = parsed!.field("engine").text().trim();
-            const st = parsed!.field("status").text().trim().toLowerCase();
-            const cnt = parsed!.field("count").integerOr(-1);
-            jsonOk = eng !== "" && st === "ok" && cnt === jn;
-        }
-    }
-
-    const needle = claims.nd.trim().toUpperCase();
-    const niahOk = needle !== "" && ans.niahOutput.toUpperCase().includes(needle);
+    const arithOk = a > 0 && verifyGateAnswer("arithmetic", ans.arithOutput, `${a * b + c}`, 0).passed;
+    const jsonOk = claims.jn > 0 && verifyGateAnswer("json-schema", ans.jsonOutput, "", claims.jn).passed;
+    const niahOk = claims.nd.trim() !== "" && verifyGateAnswer("niah", ans.niahOutput, claims.nd, 0).passed;
     return { arithOk, jsonOk, niahOk };
 }
 
@@ -234,18 +220,19 @@ export function verifyRunTelemetry(t: RunTelemetry): void throws string {
 export function verifyAndConsume(
     db: Data.Db,
     secret: bytes,
-    attestJson: Json,
+    attestOpt: Option<AttestationWire>,
     runs: Vec<RunTelemetry>,
     submitterId: string,
     now: i64,
     allowFastTest: bool = false
 ): VerifiedAttestation throws string {
-    if (!attestJson.isObject()) {
+    if (attestOpt === undefined) {
         throw "Official tool attestation is required. Run `vokbench run --url <server> --submit` or submit from Vok /monitor.";
     }
-    const token = attestJson.field("challenge_token").text().trim();
-    const clientTool = attestJson.field("tool").text().trim().toLowerCase();
-    const clientVersion = attestJson.field("version").text().trim();
+    const attest = attestOpt!;
+    const token = attest.challenge_token.trim();
+    const clientTool = attest.tool.trim().toLowerCase();
+    const clientVersion = (attest.version ?? "").trim();
     if (token === "") {
         throw "Missing server challenge_token. Obtain a fresh challenge from POST /api/v1/challenge before running the benchmark.";
     }
@@ -265,7 +252,7 @@ export function verifyAndConsume(
         throw "Malformed challenge_token claims.";
     }
     if (now > expiresAt) {
-        throw "Challenge expired (>15 minutes). Re-run the benchmark with a fresh server challenge.";
+        throw "Challenge expired (>2 hours). Re-run the benchmark with a fresh server challenge.";
     }
     if (now < issuedAt - 2000) {
         throw "Invalid challenge timestamp.";
@@ -300,11 +287,11 @@ export function verifyAndConsume(
     }
 
     // Dynamic correctness gate verification.
-    const gatesJ = attestJson.field("gate_answers");
+    const gatesJ = attest.gate_answers;
     const ans: GateAnswers = {
-        arithOutput: gatesJ.field("arithmetic").text(),
-        jsonOutput: gatesJ.field("json").text(),
-        niahOutput: gatesJ.field("niah").text()
+        arithOutput: gatesJ !== undefined ? (gatesJ!.arithmetic ?? "") : "",
+        jsonOutput: gatesJ !== undefined ? (gatesJ!.json ?? "") : "",
+        niahOutput: gatesJ !== undefined ? (gatesJ!.niah ?? "") : ""
     };
     const gRes = verifyDynamicGates(claims, ans);
     // Arithmetic gate is mandatory for both CLI and /monitor to prove a live LLM answered this challenge.
@@ -314,7 +301,11 @@ export function verifyAndConsume(
     // Every client tool (CLI or /monitor) must pass all 3 dynamic gates to earn exactPass=1 so no tool string can bypass json/niah checks.
     const exactPass: i64 = (gRes.arithOk && gRes.jsonOk && gRes.niahOk) ? 1 : 0;
 
-    // Consume the challenge atomically so it can never be replayed.
+    // Consume the challenge atomically so it can never be replayed, and purge expired challenge rows.
+    const cutoff = now - CHALLENGE_TTL_MS - 60000;
+    try {
+        void(db.from<BenchChallenge>().filter((it) => it.issuedAt < cutoff).remove());
+    } catch { /* non-fatal cleanup */ }
     try {
         db.insert<BenchChallenge>({
             id: cid,

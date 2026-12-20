@@ -24,18 +24,6 @@ import {
 } from "./normalize.vok";
 import {applyBuiltinCatalog} from "./seed.vok";
 
-export {
-    cleanText, cleanCommand, slugify, isoDay,
-    canonicalOs, canonicalBackend, canonicalVendor,
-    canonicalEngineSlug, canonicalModelSlug, canonicalHardwareSlug,
-    inferFamily, configSlotHash
-} from "./normalize.vok";
-
-export {
-    CatalogSyncResult, CatalogModelWire, CatalogEngineWire, CatalogHardwareWire,
-    CatalogRunWire, CatalogExportWire, applyCatalog, exportCatalogWire
-} from "./catalog.vok";
-
 export type SubmitInput = {
     modelName: string;
     modelHfRepo: string;
