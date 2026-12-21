@@ -141,6 +141,7 @@ export function buildApplication(
         .signIn(peopleConfig(authCfg))
         .public("")
         .mount(embeddedStaticMount())
+        .security({ csp: "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://avatars.githubusercontent.com; font-src 'self' data:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'" })
         .cors("/api/v1", { origin: "*", methods: "GET, POST, OPTIONS", headers: "content-type, authorization" })
         .throttle("/api/v1/auth/cli/start", 30, 3600000, proxies)
         .throttle("/api/v1/auth/github-token", 30, 3600000, proxies)

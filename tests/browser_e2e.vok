@@ -6,7 +6,7 @@
 // - Official VokBench light/dark SVG brand logo rendering
 // - VokApp SPA DOM-morphing navigation: ZERO full page reload (`window.__spaAlive` survives!),
 //   URL updates cleanly via pushState, ZERO scroll jump on tab/sort/filter clicks, and ZERO table column jitter!
-// - Theme toggle via VokApp g.appearance cookie persists across SPA morphs
+// - Theme toggle via VokApp vok.appearance cookie persists across SPA morphs
 // - Official-tool-only /submit hub (no manual number entry)
 // - Entity names open model/engine/GPU pages whose filters stay on their own path
 import * as Http from "vok/http";

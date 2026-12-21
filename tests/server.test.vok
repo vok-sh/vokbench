@@ -541,6 +541,14 @@ test("VokApp SPA shell, hashed kernel script, brand SVGs, and admin curated sour
         for (const p of pages) {
             const r = ctx.answer(Request("GET", p, [], b""));
             expect(`${p} ${r.status}`).toBe(`${p} 200`);
+            if (p === "/") {
+                const csp = Http.header(r.headers, "content-security-policy") ?? "";
+                expect(csp.includes("frame-ancestors 'self'")).toBe(true);
+                expect(csp.includes("https://avatars.githubusercontent.com")).toBe(true);
+                expect(Http.header(r.headers, "x-frame-options") ?? "").toBe("SAMEORIGIN");
+                expect(Http.header(r.headers, "x-content-type-options") ?? "").toBe("nosniff");
+                expect(Http.header(r.headers, "referrer-policy") ?? "").toBe("strict-origin-when-cross-origin");
+            }
             const html = string(r.body);
             expect(html.includes(ctx.hosted.shell.style.path)).toBe(true);
             expect(html.includes(ctx.hosted.shell.kernel.path)).toBe(true);

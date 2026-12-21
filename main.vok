@@ -126,7 +126,8 @@ function cmdServe(ctx: Cli.Context): i64 throws string {
     }
     const hosted = built.app.hosted();
     ctx.line(`VokBench ${VERSION} listening on http://${listen}:${port} (db=${dbPath}, origin=${authCfg.origin})`);
-    try { void(Http.serve(listener, Http.whole(hosted.answer))); } catch (e) {
+    const answer = Http.whole(hosted.answer);
+    try { void(Http.serve(listener, (req: Http.Request): Http.Response => Http.compressed(req, answer(req)))); } catch (e) {
         return failMsg(ctx, `Server stopped with error: ${e.message()}`);
     }
     return 0;
