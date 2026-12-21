@@ -142,6 +142,7 @@ export function patchFilter(x: Ex, key: string, val: string): string {
     else if (key === "source") { nf.source = val; }
     else if (key === "track") { nf.track = val; }
     else if (key === "exact") { nf.exactOnly = val === "1"; }
+    else if (key === "all") { nf.allVersions = val === "1" || val === "all"; }
     return filterHref({ f: nf, base: x.base, lock: x.lock }, nf.sort, nf.view);
 }
 

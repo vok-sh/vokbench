@@ -518,8 +518,13 @@ test("anti-tamper attestation blocks unauthenticated, forged, and replayed runs;
             expect(uHtml.includes(`href="/runs/${j3.field("id").text()}"`)).toBe(true);
         }
         const home = string(ctx.answer(Request("GET", "/", [], b"")).body);
-        expect(home.includes("href=\"/users/alice\"")).toBe(true);
+        // Explorer caps default home table to 60 rows and links ?versions=all; querying ?versions=all includes all matching runs including @alice.
+        const homeAll = home.includes("href=\"/users/alice\"")
+            ? home
+            : string(ctx.answer(Request("GET", "/?versions=all", [], b"")).body);
+        expect(homeAll.includes("href=\"/users/alice\"")).toBe(true);
         expect(home.includes("github.com/alice")).toBe(false);
+        expect(homeAll.includes("github.com/alice")).toBe(false);
     } finally {
         cleanupDb(dbPath);
     }
