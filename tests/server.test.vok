@@ -629,7 +629,16 @@ test("VokApp SPA shell, hashed kernel script, brand SVGs, and admin curated sour
         for (const assetPath of [ctx.hosted.shell.style.path, ctx.hosted.shell.kernel.path, "/assets/logo-light.svg", "/assets/logo-dark.svg", "/assets/mark.svg", "/install.sh", "/health"]) {
             const r = ctx.answer(Request("GET", assetPath, [], b""));
             expect(r.status).toBe(200);
+            if (assetPath === "/assets/logo-light.svg" || assetPath === "/assets/logo-dark.svg") {
+                expect((Http.header(r.headers, "content-type") ?? "").includes("image/svg+xml")).toBe(true);
+                expect(string(r.body).includes("<svg")).toBe(true);
+            } else if (assetPath === "/install.sh") {
+                expect(string(r.body).includes("#!/bin/sh")).toBe(true);
+            }
         }
+        const logoHead = ctx.answer(Request("HEAD", "/assets/logo-light.svg", [], b""));
+        expect(logoHead.status).toBe(200);
+        expect(logoHead.body.length).toBe(0);
 
         // /moderate requires admin sign-in (303 unauthenticated, 403 non-admin, 200 admin) and admin API accepts curated runs.
         const anonMod = ctx.answer(Request("GET", "/moderate", [], b""));

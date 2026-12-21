@@ -5,7 +5,9 @@
 // `OAuth.github`, `cors`, `throttle`, theme tokens, and client island enhancements.
 import * as Http from "vok/http";
 import {Request, Response} from "vok/http";
+import * as Crypto from "vok/crypto";
 import * as Sql from "vok/sql";
+import * as Text from "vok/text";
 import * as Data from "@vok/model/data";
 import * as Pages from "@vok/app/pages";
 import {tables} from "../.tables";
@@ -14,6 +16,52 @@ import {AuthConfig, peopleConfig} from "./auth.vok";
 import * as Store from "./store.vok";
 import {benchThemeCss} from "./theme.vok";
 import {BenchRuntime, registerRuntime, trustedProxies} from "./api_util.vok";
+import {text as LOGO_LIGHT_SVG} from "../public/assets/logo-light.svg";
+import {text as LOGO_DARK_SVG} from "../public/assets/logo-dark.svg";
+import {text as MARK_SVG} from "../public/assets/mark.svg";
+import {text as INSTALL_SH} from "../public/install.sh";
+
+type EmbeddedAsset = {
+    asset: Http.Asset;
+    cacheControl: string;
+    etag: string;
+};
+
+function embeddedAsset(path: string, contentType: string, text: string, cacheControl: string): EmbeddedAsset {
+    const body = utf8(text);
+    const etag = `"${Text.hexEncode(Crypto.sha256(body)).byteSlice(0, 16)}"`;
+    return { asset: Http.assetAt(path, contentType, body), cacheControl, etag };
+}
+
+function embeddedStaticMount(): Pages.Mounting {
+    const items: Vec<EmbeddedAsset> = [
+        embeddedAsset("/assets/logo-light.svg", "image/svg+xml; charset=utf-8", LOGO_LIGHT_SVG, "public, max-age=3600"),
+        embeddedAsset("/assets/logo-dark.svg", "image/svg+xml; charset=utf-8", LOGO_DARK_SVG, "public, max-age=3600"),
+        embeddedAsset("/assets/mark.svg", "image/svg+xml; charset=utf-8", MARK_SVG, "public, max-age=3600"),
+        embeddedAsset("/install.sh", "text/x-shellscript; charset=utf-8", INSTALL_SH, "public, max-age=300")
+    ];
+    return (_context, _shell): Pages.Mount => {
+        return {
+            answer: (request: Request, _owner: bool): Option<Http.ReplyPlan> => {
+                if (request.method !== "GET" && request.method !== "HEAD") { return undefined; }
+                const path = Http.pathOf(request);
+                for (const item of items) {
+                    if (item.asset.path !== path) { continue; }
+                    let reply = Http.assetReply(request, item.asset, [
+                        Http.Header("content-type", item.asset.contentType),
+                        Http.Header("cache-control", item.cacheControl),
+                        Http.Header("etag", item.etag),
+                        Http.Header("x-content-type-options", "nosniff")
+                    ]);
+                    if (request.method === "HEAD") { reply = Response(reply.status, reply.headers, b""); }
+                    return Option.some(reply.plan());
+                }
+                return undefined;
+            },
+            upload: (_request: Request): Option<Pages.Upload> => undefined
+        };
+    };
+}
 
 const ANALYTICS_JS = `
 class BenchAnalytics extends HTMLElement {
@@ -91,7 +139,8 @@ export function buildApplication(
         .theme(benchThemeCss())
         .origin(authCfg.origin)
         .signIn(peopleConfig(authCfg))
-        .public("public")
+        .public("")
+        .mount(embeddedStaticMount())
         .cors("/api/v1", { origin: "*", methods: "GET, POST, OPTIONS", headers: "content-type, authorization" })
         .throttle("/api/v1/auth/cli/start", 30, 3600000, proxies)
         .throttle("/api/v1/auth/github-token", 30, 3600000, proxies)
