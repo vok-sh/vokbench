@@ -25,8 +25,13 @@ html[data-busy]::before {
   background: var(--color-accent); z-index: 999; opacity: 0.85;
 }
 :where(a) { color: var(--color-link); text-decoration: none; }
-a:hover { text-decoration: underline; }
-a.ui-button.pri, button.ui-button.pri {
+:where(a):hover { text-decoration: underline; }
+a.ui-button, a.ui-button:visited {
+  color: var(--color-fg);
+  text-decoration: none;
+}
+a.ui-button:hover { text-decoration: none; }
+a.ui-button.pri, a.ui-button.pri:visited, button.ui-button.pri {
   background: var(--color-series-1);
   border-color: transparent;
   color: #ffffff;
