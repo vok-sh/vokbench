@@ -558,7 +558,24 @@ test("VokApp SPA shell, hashed kernel script, brand SVGs, and admin curated sour
             expect(html.includes(ctx.hosted.shell.style.path)).toBe(true);
             expect(html.includes(ctx.hosted.shell.kernel.path)).toBe(true);
             expect(html.includes("/assets/logo-light.svg")).toBe(true);
+            if (p === "/") {
+                expect(html.includes("href=\"https://vok.sh\"")).toBe(true);
+                expect(html.includes("href=\"https://github.com/vok-sh/vok\"")).toBe(true);
+                expect(html.includes("id=\"gb-mobile-menu\"")).toBe(true);
+            }
         }
+
+        // Favicon endpoints serve SVG mark instead of 404, and /api/v1/meta includes gpu_count & contributor_count.
+        const fav = ctx.answer(Request("GET", "/favicon.ico", [], b""));
+        expect(fav.status).toBe(200);
+        expect((Http.header(fav.headers, "content-type") ?? "").includes("image/svg+xml")).toBe(true);
+        const metaRes = ctx.answer(Request("GET", "/api/v1/meta", [], b""));
+        expect(metaRes.status).toBe(200);
+        const metaJson = JsonMod.parseBytes(metaRes.body)!;
+        expect(metaJson.field("total_runs").integer() > 0).toBe(true);
+        expect(metaJson.field("verified_runs").integer() > 0).toBe(true);
+        expect(metaJson.field("gpu_count").integer() > 0).toBe(true);
+        expect(metaJson.field("engines").list().length > 0).toBe(true);
 
         // FlashSpec detail page discloses specialized conditions and shows same-hardware peer comparison.
         const fsDetail = string(ctx.answer(Request("GET", "/runs/cur-fs-q38fn-pro6000-c64", [], b"")).body);

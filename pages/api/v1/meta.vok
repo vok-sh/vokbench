@@ -16,6 +16,7 @@ type MetaTrackWire = { id: string; label: string; short_label: string; summary: 
 type MetaConditionWire = { id: string; label: string; summary: string; restricts_parity: bool; };
 type MetaWire = {
     total_runs: i64; verified_runs: i64; exact_runs: i64; community_runs: i64;
+    gpu_count: i64; contributor_count: i64;
     models: Vec<MetaModelWire>; engines: Vec<MetaEngineWire>;
     workloads: Vec<MetaWorkloadWire>; tracks: Vec<MetaTrackWire>; conditions: Vec<MetaConditionWire>;
 };
@@ -26,6 +27,7 @@ export function GET(props: Pages.Props): Http.Response {
         const out: MetaWire = {
             total_runs: meta.totalRuns, verified_runs: meta.verifiedRuns,
             exact_runs: meta.exactRuns, community_runs: meta.communityRuns,
+            gpu_count: meta.gpus.length, contributor_count: meta.contributors,
             models: meta.models.map((m): MetaModelWire => ({
                 slug: m.slug, name: m.name, family: m.family, architecture: m.architecture,
                 params_total_m: m.paramsTotalM, params_active_m: m.paramsActiveM, hf_repo: m.hfRepo

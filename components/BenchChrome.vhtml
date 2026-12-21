@@ -43,6 +43,7 @@ export function activeNavForPath(path: string): string {
                     <img class="gb-logo-img gb-logo-dark" src="/assets/logo-dark.svg" alt="VokBench" width="148" height="22"/>
                 </a>
                 <div class="gb-nav-right">
+                    <a class="gb-vok-link" href="https://vok.sh" target="_blank" rel="noopener" title="Vok — Compiler, VokApp, VokDB &amp; Local AI">vok.sh ↗</a>
                     <a class="gb-star-badge" href="https://github.com/vok-sh/vokbench" target="_blank" rel="noopener" aria-label="Star vok-sh/vokbench on GitHub" title="Star vok-sh/vokbench on GitHub">
                         <span class="gb-star-main">
                             <svg class="gb-gh-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
@@ -66,6 +67,9 @@ export function activeNavForPath(path: string): string {
                         <svg class="gb-gh-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
                         <span>Sign in<span class="gb-hide-xs"> with GitHub</span></span>
                     </a>
+                    <button type="button" class="gb-menu-btn" popovertarget="gb-mobile-menu" aria-label="Menu" title="Navigation menu">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg>
+                    </button>
                 </div>
             </div>
             <nav class="gb-links" aria-label="Primary navigation">
@@ -79,6 +83,28 @@ export function activeNavForPath(path: string): string {
                 <a class={navClass(activeNav, "submit")} href="/submit">Submit</a>
                 <a if={isAdmin} class={navClass(activeNav, "moderate")} href="/moderate">Moderate</a>
             </nav>
+            <div id="gb-mobile-menu" class="gb-mobile-drawer" popover="auto" aria-label="Navigation menu">
+                <div class="gb-drawer-head">
+                    <span>VokBench</span>
+                    <button type="button" class="gb-menu-close" popovertarget="gb-mobile-menu" popovertargetaction="hide" aria-label="Close menu">✕</button>
+                </div>
+                <nav class="gb-drawer-links" aria-label="Mobile navigation">
+                    <a class={navClass(activeNav, "leaderboard")} href="/">Leaderboard</a>
+                    <a class={navClass(activeNav, "models")} href="/models">Models</a>
+                    <a class={navClass(activeNav, "engines")} href="/engines">Engines</a>
+                    <a class={navClass(activeNav, "gpus")} href="/gpus">GPUs</a>
+                    <a class={navClass(activeNav, "users")} href="/users">Contributors</a>
+                    <a class={navClass(activeNav, "advisor")} href="/advisor">Advisor</a>
+                    <a class={navClass(activeNav, "methodology")} href="/methodology">Methodology</a>
+                    <a class={navClass(activeNav, "submit")} href="/submit">Submit</a>
+                    <a if={isAdmin} class={navClass(activeNav, "moderate")} href="/moderate">Moderate</a>
+                </nav>
+                <div class="gb-drawer-ext">
+                    <a href="https://vok.sh" target="_blank" rel="noopener">vok.sh — Vok Platform ↗</a>
+                    <a href="https://github.com/vok-sh/vok" target="_blank" rel="noopener">github.com/vok-sh/vok ↗</a>
+                    <a href="https://github.com/vok-sh/vokbench" target="_blank" rel="noopener">github.com/vok-sh/vokbench ↗</a>
+                </div>
+            </div>
         </div>
     </header>
     <main class="gb-main" data-nav="">
@@ -89,6 +115,8 @@ export function activeNavForPath(path: string): string {
         <div class="gb-footer-in">
             <div><strong>VokBench</strong> · Open-Source LLM Inference Benchmark Platform (Apache-2.0)</div>
             <div class="gb-footer-links">
+                <a href="https://vok.sh" target="_blank" rel="noopener">vok.sh ↗</a>
+                <a href="https://github.com/vok-sh/vok" target="_blank" rel="noopener">github.com/vok-sh/vok ↗</a>
                 <a href="/methodology#api">REST API</a>
                 <a href="/methodology">Methodology</a>
                 <a href="https://github.com/vok-sh/vokbench" target="_blank" rel="noopener">github.com/vok-sh/vokbench</a>

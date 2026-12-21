@@ -28,6 +28,7 @@ function verifyDesktop(b: mut Browser): void throws string {
         b.require("document.documentElement.scrollWidth <= window.innerWidth + 2");
         b.require("document.querySelector('.gb-logo-light') && document.querySelector('.gb-logo-light').complete && document.querySelector('.gb-logo-light').naturalWidth > 0");
         b.require("!!document.querySelector('a.gb-star-badge[href=\"https://github.com/vok-sh/vokbench\"]')");
+        b.require("!!document.querySelector('header a[href=\"https://vok.sh\"]') && !!document.querySelector('footer a[href=\"https://vok.sh\"]') && !!document.querySelector('footer a[href=\"https://github.com/vok-sh/vok\"]')");
         b.require("!document.querySelector('header a[href*=\"vok.sh/inference\"], footer a[href*=\"vok.sh/inference\"]')");
         const h1 = b.eval("document.querySelector('h1').textContent.trim()").valueOr(Json.string("")).text();
         console.log(`desktop ok ${path} -> "${h1}"`);
@@ -88,9 +89,11 @@ function verifyDesktop(b: mut Browser): void throws string {
     b.require("document.body.innerText.includes('9,170')");
 
     // Toggle dark/light theme via VokApp native data-theme-toggle -> persists across SPA click!
+    b.require("getComputedStyle(document.querySelector('a.ui-button.pri[href=\"/advisor\"]')).color === 'rgb(255, 255, 255)'");
     b.tap("[data-theme-toggle]");
     b.until("document.documentElement.getAttribute('data-theme') === 'dark' || document.documentElement.getAttribute('data-theme') === 'light'", 5000);
     const chosenTheme = b.eval("document.documentElement.getAttribute('data-theme')").valueOr(Json.string("")).text();
+    b.require("getComputedStyle(document.querySelector('a.ui-button.pri[href=\"/advisor\"]')).color === 'rgb(255, 255, 255)'");
     b.tap(".b-sort-bar a[href*='sort=prefill']");
     b.until("location.search.includes('sort=prefill')", 10000);
     b.require("window.__spaAlive === 42");
@@ -98,7 +101,7 @@ function verifyDesktop(b: mut Browser): void throws string {
     console.log(`SPA filter + theme (${chosenTheme}) persistence ok`);
 
     // Verify Reset link restores <select name="model"> back to "" (VokApp morph <select> sync fix!).
-    b.tap("a.btn.sm[href='/']");
+    b.tap("a.ui-button.sm[href='/']");
     b.until("location.search === '' && document.querySelector('select[name=\"model\"]').value === ''", 10000);
     b.require("window.__spaAlive === 42");
     console.log("SPA Reset <select> sync ok");
@@ -348,6 +351,18 @@ function verifyMobile(b: mut Browser, label: string, shotDir: string): void thro
     const issues = auditMobileViewport(b, label, shotDir);
     if (issues.length > 0) {
         throw issues.join("\n  - ");
+    }
+    if (label === "mob390") {
+        b.goto(`http://${HOST}/`);
+        b.until("document.readyState === 'complete' && !!document.querySelector('.gb-menu-btn')", 15000);
+        b.require("document.querySelector('.gb-menu-btn').offsetWidth > 0 && document.querySelector('.gb-links').offsetWidth === 0");
+        b.tap(".gb-menu-btn");
+        b.until("document.querySelector('#gb-mobile-menu').matches(':popover-open')", 5000);
+        b.require("document.querySelector('#gb-mobile-menu a[href=\"/advisor\"]').getBoundingClientRect().right <= window.innerWidth + 1");
+        b.require("document.querySelector('#gb-mobile-menu a[href=\"/methodology\"]').getBoundingClientRect().right <= window.innerWidth + 1");
+        b.require("document.querySelector('#gb-mobile-menu a[href=\"/submit\"]').getBoundingClientRect().right <= window.innerWidth + 1");
+        b.require("!!document.querySelector('#gb-mobile-menu a[href=\"https://vok.sh\"]')");
+        b.tap(".gb-menu-close");
     }
 }
 
