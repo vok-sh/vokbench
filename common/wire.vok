@@ -47,6 +47,8 @@ export type WorkloadWire = {
     warm_ttft_ms?: i64;
     cache_speedup?: f64;
     wall_ms: i64;
+    raw_wall_ms?: i64;
+    raw_agg_tps?: f64;
     chunk_count?: i64;
     error_count?: i64;
     watts: i64;

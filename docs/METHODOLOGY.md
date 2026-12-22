@@ -15,7 +15,9 @@ Every CLI run is tagged with `suite_version: "suite-v1"` and uses `temperature =
 | `prefill-2k` / `prefill-16k` | 1 | Long-context technical design log summarization (`64` tok out, cold + warm repeat) | Cold prefill (`tok/s`), warm prefix-cache `TTFT (ms)` |
 | `parallel-Nx` (`4x` quick; `4x/8x/16x/32x` full) | 4–32 | Distinct prompts per stream (`128` tok quick / `256` tok full; prevents shared-prefix collapse) | Aggregate decode (`tok/s`), per-stream `tok/s`, TTFT p50/p95/max |
 | `parallel-Nx` (`--suite swarm`) | 2–1,024 | 3-axis polyglot coding pool (`16` langs × `16` modules × `4` variants = `1,024` unique prompts; `420` tok out), auto-scaling to server slots (default `64`) or `--concs` (`--prompt-set systems` supported) | Sustained avg & live peak `tok/s`, active GPU lanes, exact token sum, TTFT p50/p95/max |
-| `agents-Nx` (`--suite full`, largest `--concs`) | 2–1,024 | Staggered (`250 ms`) independent agent lanes at `temperature = 0.7` (chat, prose, code, JSON, 1K–2K context; `256` tok out) | Aggregate decode (`tok/s`), per-stream `tok/s`, TTFT p50/p95/max |
+| `agents-Nx` (`--suite full`, largest `--concs`) | 2–1,024 | Staggered (`250 ms`) independent agent lanes at `temperature = 0.7` (chat, prose, code, JSON, 1K–2K context; `256` tok out) | Stagger-adjusted and raw aggregate decode (`tok/s`), per-stream `tok/s`, TTFT p50/p95/max |
+
+`agents-Nx` reports two aggregates. Lanes start 250 ms apart, so `decode_agg_tps` divides all output tokens by the wall time less the arrival span (`(N - 1) x 250 ms`), and never by less than the longest request. `raw_agg_tps` divides the same tokens by the whole wall time (`raw_wall_ms`). The first compares how fast engines serve lanes that overlap; the second is what a client saw from the first request to the last token. Both rules are the same for every engine.
 
 A first-party Lab row states its method in `suite_version`, and every run in VokBench carries an explicit **comparability track** (`track`) and **condition disclosures** (`conditions`):
 

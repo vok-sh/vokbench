@@ -111,6 +111,8 @@ export type WorkloadResult = {
     warmTtftMs: i64;
     cacheSpeedup: f64;
     wallMs: i64;
+    rawWallMs?: i64;
+    rawAggTps?: f64;
     chunkCount: i64;
     errorCount: i64;
     watts: i64;
@@ -606,6 +608,7 @@ function runWorkload(
     const staggerSpan = agents && spec.slots > 1 ? (spec.slots - 1) * Suite.AGENT_STAGGER_MS : 0;
     const wallMs = agents ? Math.maxI64(maxDurMs, rawWallMs - staggerSpan) : rawWallMs;
     const aggTps = f64(totalOut) / (f64(wallMs) / 1000.0);
+    const rawAggTps = f64(totalOut) / (f64(rawWallMs) / 1000.0);
     const soloTps = aggTps / f64(okCount);
     const peakAggTps = Math.max(aggTps, mon.liveTps);
     const activeSlotsPeak = mon.slotsRunning > 0 ? mon.slotsRunning : okCount;
@@ -627,7 +630,8 @@ function runWorkload(
         durP50Ms: percentileI64(durs, 0.5),
         durMaxMs: percentileI64(durs, 1.0),
         warmTtftMs: 0, cacheSpeedup: 0.0,
-        wallMs, chunkCount: Math.maxI64(1, totalChunks), errorCount,
+        wallMs, rawWallMs: agents ? rawWallMs : undefined, rawAggTps: agents ? rawAggTps : undefined,
+        chunkCount: Math.maxI64(1, totalChunks), errorCount,
         watts, tokPerW, vramUsedMib: vramUsed
     };
 }
@@ -770,8 +774,9 @@ export function runSuite(opts: RunOptions): BenchReport throws string {
             const pStr = wr.prefillTps > 0.0 ? ` prefill=${i64(Math.round(wr.prefillTps))} tok/s` : "";
             const wStr = wr.warmTtftMs > 0 ? ` warm_ttft=${wr.warmTtftMs}ms` : "";
             const pkStr = wr.slots > 1 && wr.peakAggTps > wr.decodeAggTps * 1.02 ? ` peak=${i64(Math.round(wr.peakAggTps))} tok/s` : "";
+            const rawStr = wr.rawAggTps !== undefined && (wr.rawWallMs ?? 0) > wr.wallMs ? ` raw_agg=${fmtTpsShortF64(wr.rawAggTps!)} tok/s (${wr.rawWallMs!}ms)` : "";
             const laneStr = wr.slots > 1 ? ` lanes=${wr.activeSlotsPeak}/${wr.slots} ttft_p50=${wr.ttftP50Ms}ms` : "";
-            sys.printError(`[done] ${wr.id}: solo=${fmtTpsShortF64(wr.decodeSoloTps)} tok/s agg=${fmtTpsShortF64(wr.decodeAggTps)} tok/s${pkStr}${laneStr} ttft=${wr.ttftMs}ms${pStr}${wStr}`);
+            sys.printError(`[done] ${wr.id}: solo=${fmtTpsShortF64(wr.decodeSoloTps)} tok/s agg=${fmtTpsShortF64(wr.decodeAggTps)} tok/s${rawStr}${pkStr}${laneStr} ttft=${wr.ttftMs}ms${pStr}${wStr}`);
         }
     }
     if (opts.events !== undefined) {

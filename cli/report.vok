@@ -37,7 +37,10 @@ function workloadWire(w: WorkloadResult): WorkloadWire {
         ttft_ms: w.ttftMs, ttft_p50_ms: w.ttftP50Ms, ttft_p95_ms: w.ttftP95Ms, ttft_max_ms: w.ttftMaxMs,
         decode_ms: w.decodeMs, dur_p50_ms: w.durP50Ms, dur_max_ms: w.durMaxMs,
         warm_ttft_ms: w.warmTtftMs, cache_speedup: round1(w.cacheSpeedup),
-        wall_ms: w.wallMs, chunk_count: w.chunkCount, error_count: w.errorCount,
+        wall_ms: w.wallMs,
+        raw_wall_ms: w.rawWallMs,
+        raw_agg_tps: w.rawAggTps !== undefined ? round1(w.rawAggTps!) : undefined,
+        chunk_count: w.chunkCount, error_count: w.errorCount,
         watts: w.watts, tok_per_w: round1(w.tokPerW), vram_used_mib: w.vramUsedMib
     };
 }
@@ -110,6 +113,8 @@ export function parseReport(raw: string): BenchReport throws string {
             warmTtftMs: rw.warm_ttft_ms ?? 0,
             cacheSpeedup: rw.cache_speedup ?? 0.0,
             wallMs: rw.wall_ms,
+            rawWallMs: rw.raw_wall_ms,
+            rawAggTps: rw.raw_agg_tps,
             chunkCount: Math.maxI64(1, rw.chunk_count ?? 1),
             errorCount: rw.error_count ?? 0,
             watts: rw.watts, tokPerW: rw.tok_per_w, vramUsedMib: rw.vram_used_mib
@@ -160,7 +165,10 @@ export function renderMarkdown(r: BenchReport): string {
             : (w.ttftMs > 0 ? `${w.ttftMs} ms` : "—");
         const active = w.slots > 1 ? `${w.activeSlotsPeak}` : "1";
         const watts = w.watts > 0 ? `${w.watts} W` : "—";
-        lines.push(`| ${w.label} | ${w.slots} | ${active} | ${fmtTpsShortF64(w.decodeSoloTps)} | ${fmtTpsShortF64(w.decodeAggTps)} | ${fmtTpsShortF64(w.peakAggTps)} | ${fmtTpsShortF64(w.prefillTps)} | ${ttft} | ${watts} | ${fmtTpsShortF64(w.tokPerW)} |`);
+        const aggCell = w.rawAggTps !== undefined && (w.rawWallMs ?? 0) > w.wallMs
+            ? `${fmtTpsShortF64(w.decodeAggTps)} (${fmtTpsShortF64(w.rawAggTps!)} raw)`
+            : fmtTpsShortF64(w.decodeAggTps);
+        lines.push(`| ${w.label} | ${w.slots} | ${active} | ${fmtTpsShortF64(w.decodeSoloTps)} | ${aggCell} | ${fmtTpsShortF64(w.peakAggTps)} | ${fmtTpsShortF64(w.prefillTps)} | ${ttft} | ${watts} | ${fmtTpsShortF64(w.tokPerW)} |`);
     }
     if (r.gates.length > 0) {
         lines.push("");
