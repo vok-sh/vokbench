@@ -86,7 +86,7 @@ function verifyDesktop(b: mut Browser): void throws string {
     void(b.eval("const s = document.querySelector('select[name=\"model\"]'); s.value = 'qwen4-35b-a3b'; s.dispatchEvent(new Event('change', { bubbles: true }));"));
     b.until("location.search.includes('model=qwen4-35b-a3b')", 10000);
     b.require("window.__spaAlive === 42");
-    b.require("document.body.innerText.includes('9,170')");
+    b.require("document.body.innerText.includes('3,662')");
 
     // Toggle dark/light theme via VokApp native data-theme-toggle -> persists across SPA click!
     b.require("getComputedStyle(document.querySelector('a.ui-button.pri[href=\"/advisor\"]')).color === 'rgb(255, 255, 255)'");

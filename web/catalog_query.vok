@@ -537,6 +537,8 @@ export function filterRuns(cat: Catalog, f: Filter): Vec<RunView> {
         scanned += 1;
         if ((scanned & 31) === 0) { Task.pause(); }
         if (r.status === "removed") { continue; }
+        // A run on a replaced package is an older version: it shows with all versions.
+        if (!f.allVersions && r.conditions.includes("superseded-weights")) { continue; }
         if (f.verifiedOnly && r.status !== "verified") { continue; }
         if (f.exactOnly && r.exactPass <= 0) { continue; }
         if (scopeLo === "solo" && r.slots !== 1) { continue; }

@@ -266,14 +266,12 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
             "nvidia-rtx-pro-6000-blackwell-server-edition-1x-96g-linux-cuda"
         );
 
-        // Default view (latest version per config) returns 9,170 JSONL WITHOUT stacking older 8,569 JSONL under it.
+        // The default view leaves out runs on a replaced package.
         const latestRes = ctx.answer(Request("GET", "/api/v1/runs?model=qwen4-35b-a3b&workload=parallel-32x-jsonl&gpu=nvidia-geforce-rtx-5090&sort=agg", [], b""));
         expect(latestRes.status).toBe(200);
-        const latestDoc = JsonMod.parseBytes(latestRes.body)!;
-        expect(latestDoc.field("count").integer()).toBe(1);
-        expect(latestDoc.field("runs").list()[0].field("decode_agg_tps").numberOr(0.0) >= 9170.0).toBe(true);
+        expect(JsonMod.parseBytes(latestRes.body)!.field("count").integer()).toBe(0);
 
-        // With versions=all, BOTH 35976fdf2 (9,170) and older ca6a6b112 (8,569) appear!
+        // With versions=all, both appear.
         const allRes = ctx.answer(Request("GET", "/api/v1/runs?model=qwen4-35b-a3b&workload=parallel-32x-jsonl&gpu=nvidia-geforce-rtx-5090&versions=all&sort=agg", [], b""));
         expect(allRes.status).toBe(200);
         expect(JsonMod.parseBytes(allRes.body)!.field("count").integer()).toBe(2);

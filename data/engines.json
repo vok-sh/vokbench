@@ -149,7 +149,7 @@
     "backends": "CUDA,ROCm/HIP,SYCL,Metal",
     "os_list": "Linux,Windows,macOS",
     "pros": "Runs MoE models larger than graphics memory: hot experts in VRAM, the rest computed on the CPU beside the GPU\nMeasured on NVIDIA (Pascal to Blackwell), AMD Radeon and Strix Halo, Intel Arc and Apple Silicon, with DFlash 2 and MTP drafting\nDesktop app, terminal app and OpenAI / Anthropic compatible APIs",
-    "cons": "Request slots depend on the model build: its launcher runs one request at a time for Qwen4-35B-A3B GGUF builds and up to 8 for .strata builds (0.2.39)\nA separate engine package for each model family\nFrequent releases; check the open issues for your GPU before an update",
+    "cons": "Starts with few request slots: Qwen4-35B-A3B Q4_K_S on an RTX 5090 gets 4 unless --parallel asks for more (0.2.39)\nA separate engine package for each model family\nFrequent releases; check the open issues for your GPU before an update",
     "install_cmd": "strata launch --family qwen4-35b-a3b --model GSQ-RCO-Q4_K_S",
     "engine_kind": "fork",
     "base_engine": "llama.cpp"
