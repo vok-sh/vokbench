@@ -134,7 +134,8 @@ export function dynamicCorrectnessGates(
             id: "niah",
             name: `Needle-in-a-Haystack (${niahNeedle})`,
             prompt: buildNiahPromptWithNeedle(niahTokens, niahNeedle),
-            maxTokens: 64,
+            // A model that always thinks spends its first tokens there: at 64, right answers were cut off.
+            maxTokens: 512,
             expectedText: niahNeedle,
             expectedCount: 0
         }
