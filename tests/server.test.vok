@@ -882,6 +882,20 @@ test("Cache invalidation on write, summary/advisor routes, and snapshot DB error
             Header("authorization", "Bearer lab-ingest-token-xyz")
         ], utf8(JSON.stringify({ action: "unverify", note: "cache invalidation check" }))));
         expect(modRes.status).toBe(200);
+
+        // A run on a replaced model package keeps its status and leaves the standard ranking.
+        const oldId = "lab-q4-5090-20261223-vok-parallel-32x";
+        expect(Catalog.loadCatalog(tableCtx(ctx)).runsById.get(oldId)!.track).toBe("suite");
+        const supRes = ctx.answer(Request("POST", `/api/v1/runs/${oldId}/moderate`, [
+            Header("content-type", "application/json"),
+            Header("authorization", "Bearer lab-ingest-token-xyz")
+        ], utf8(JSON.stringify({ action: "supersede", note: "The package was replaced." }))));
+        expect(supRes.status).toBe(200);
+        const oldRun = Catalog.loadCatalog(tableCtx(ctx)).runsById.get(oldId)!;
+        expect(oldRun.status).toBe("verified");
+        expect(oldRun.track).toBe("custom");
+        expect(oldRun.conditions.includes("superseded-weights")).toBe(true);
+
         const detailAfter = ctx.answer(Request("GET", "/runs/cur-vl-dsv41-4xb200-c256", [
             Header("accept-encoding", "gzip"),
             Header("if-none-match", etagBefore)

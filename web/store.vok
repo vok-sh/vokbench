@@ -14,7 +14,7 @@ import * as Security from "vok/security";
 import {
     BenchModel, BenchEngine, BenchHardware, BenchRun, BenchFlag,
     BenchChallenge, BenchProfile, BenchMeta,
-    MAX_SLOTS, SEED_VERSION, defaultWorkloadForSlots, validFlagReason, validSourceKind, validStatus
+    MAX_SLOTS, SEED_VERSION, defaultWorkloadForSlots, parseConditions, validFlagReason, validSourceKind, validStatus
 } from "./schema.vok";
 import {
     cleanText, cleanCommand, slugify, isoDay,
@@ -566,16 +566,35 @@ export function flagRun(
     }
 }
 
-/** Admin moderation action: verify, unverify, flag, remove (takedown), or restore a run. */
+/** Marks a run whose model package was replaced by its publisher. Its status and attestation stay; it leaves the standard ranking. */
+function supersedeRun(db: Data.Db, runId: string, note: string, moderator: string, now: i64): BenchRun throws string {
+    let found: Option<BenchRun> = undefined;
+    try {
+        found = db.from<BenchRun>().filter((it) => it.id === runId).first();
+    } catch (e) { throw `Could not load benchmark run: ${e.message}`; }
+    if (found === undefined) { throw "Benchmark run not found."; }
+    let tags = parseConditions(found!.conditions);
+    if (!tags.includes("superseded-weights")) { tags.push("superseded-weights"); }
+    const conditions = tags.join(",");
+    const cleanNote = cleanText(note, 300);
+    try {
+        db.from<BenchRun>().filter((it) => it.id === runId).update(() => ({
+            track: "custom", conditions, moderationNote: cleanNote, moderatedBy: moderator, moderatedAt: now, updated: now
+        }));
+        return db.from<BenchRun>().filter((it) => it.id === runId).first()!;
+    } catch (e) { throw `Moderation failed: ${e.message}`; }
+}
+
 export function moderateRun(
     db: Data.Db, runId: string, action: string, note: string, moderator: string, now: i64
 ): BenchRun throws string {
+    if (action === "supersede") { return supersedeRun(db, runId, note, moderator, now); }
     let nextStatus = "";
     if (action === "verify") { nextStatus = "verified"; }
     else if (action === "unverify" || action === "restore") { nextStatus = "unverified"; }
     else if (action === "flag") { nextStatus = "flagged"; }
     else if (action === "remove") { nextStatus = "removed"; }
-    else { throw "Invalid moderation action (expected verify, unverify, flag, remove, or restore)."; }
+    else { throw "Invalid moderation action (expected verify, unverify, flag, supersede, remove, or restore)."; }
     const cleanNote = cleanText(note, 300);
     let found: Option<BenchRun> = undefined;
     try {

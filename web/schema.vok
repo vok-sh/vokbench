@@ -6,7 +6,7 @@ import {Table, PublicRead, Key, Index, Column} from "@vok/model/model";
 import {VERSION, USER_AGENT, MAX_SLOTS, trimTrailingSlash} from "../common/format.vok";
 
 export {VERSION, USER_AGENT, MAX_SLOTS, trimTrailingSlash};
-export const SEED_VERSION = "2026-12-19-vok-engine-1";
+export const SEED_VERSION = "2026-12-23-superseded-weights-1";
 
 /** Canonical LLM model metadata tracked across inference engines. */
 @Table("bench_models")
@@ -433,7 +433,8 @@ export function conditionSpecs(): Vec<ConditionInfo> {
         { id: "ext-drafter", label: "Ext Drafter", summary: "Loads a separate external draft model (e.g. DFlash 2 k=7) instead of built-in MTP or AR.", restrictsParity: false },
         { id: "fp8-kv-uncal", label: "Uncal. FP8 KV", summary: "Uses FP8 KV cache on a checkpoint without calibrated KV scale factors.", restrictsParity: false },
         { id: "low-bit-kv", label: "2-Bit KV", summary: "Uses 2-bit quantized KV cache (e.g. Q2-RHT or SealKV-2) to maximize context length.", restrictsParity: false },
-        { id: "ram-offload", label: "RAM Offload", summary: "Streams MoE experts or n-gram/PLE tables from host RAM or NVMe.", restrictsParity: false }
+        { id: "ram-offload", label: "RAM Offload", summary: "Streams MoE experts or n-gram/PLE tables from host RAM or NVMe.", restrictsParity: false },
+        { id: "superseded-weights", label: "Superseded Weights", summary: "Measured on a model package that its publisher has since replaced; the current package has its own runs.", restrictsParity: true }
     ];
 }
 

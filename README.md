@@ -107,7 +107,7 @@ All `/api/*` endpoints include `Access-Control-Allow-Origin: *`:
 | `POST /api/v1/auth/github-token` | Exchange a GitHub OAuth / `gh` access token for a revocable VokBench `t.*` API token |
 | `POST /api/v1/auth/cli/start` | Start browser-mediated CLI GitHub login (`vokbench login`) |
 | `POST /api/v1/runs/{id}/flag` | Submit an accuracy or abuse report |
-| `POST /api/v1/runs/{id}/moderate` | Admin moderation (`verify`, `unverify`, `flag`, `remove`, `restore`) |
+| `POST /api/v1/runs/{id}/moderate` | Admin moderation (`verify`, `unverify`, `flag`, `supersede`, `remove`, `restore`) |
 
 ## Repository Layout
 
