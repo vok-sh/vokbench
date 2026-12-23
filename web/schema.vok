@@ -6,7 +6,7 @@ import {Table, PublicRead, Key, Index, Column} from "@vok/model/model";
 import {VERSION, USER_AGENT, MAX_SLOTS, trimTrailingSlash} from "../common/format.vok";
 
 export {VERSION, USER_AGENT, MAX_SLOTS, trimTrailingSlash};
-export const SEED_VERSION = "2026-12-23-superseded-weights-2";
+export const SEED_VERSION = "2026-12-23-nemochonk-1";
 
 /** Canonical LLM model metadata tracked across inference engines. */
 @Table("bench_models")
