@@ -61,7 +61,7 @@ const pareto = f.view === "pareto" ? Analytics.buildPareto(rows, f.track, cat, f
     <section class="b-foot-strip ui-card">
         <div class="in">
             <h3>Attested Benchmarking Across Every Engine</h3>
-            <p class="hint">Sign in with GitHub and run the official CLI against {Catalog.engineNamesSummary(meta.allEngines, "or")}: <code>vokbench login &amp;&amp; vokbench run --url http://127.0.0.1:8000 --submit</code>.</p>
+            <p class="hint">Sign in with GitHub and run the official CLI against {Catalog.engineNamesSummary(meta.allEngines, "or")}: <code>vok bench login &amp;&amp; vok bench run ai/endpoint -- --url http://127.0.0.1:8000 --submit</code>.</p>
             <p class="small muted">
                 <a href="/submit">Submit via Official Tool →</a>{" · "}
                 <a href="/methodology">Methodology &amp; API</a>

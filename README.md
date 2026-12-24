@@ -7,18 +7,15 @@
 
 **VokBench is the benchmark site of [Vok](https://github.com/vok-sh/vok)**, live at [bench.vok.sh](https://bench.vok.sh): every area that Vok covers beside the other products measured with it, where it wins and where it loses. Each number is a row of a record that `vok bench` wrote (`vok.bench.v1`) and names its machine, date, build and method.
 
-It is also **an open-source, cross-engine local LLM benchmark runner, hardware probe, correctness verifier, and public leaderboard**.
+It is also **a public leaderboard of LLM servers**: anyone measures a server with `vok bench` and sends the result in.
 
 Written end-to-end in [Vok](https://github.com/vok-sh/vok) (Apache-2.0) as a single native binary with zero Python dependencies.
 
 ## Features
 
-- **Cross-Engine CLI Runner (`vokbench run`)**: Auto-discovers model, engine, version, quant, KV cache, drafter, slots, context, and VRAM — using dedicated probes for **Vok**, **RustingStrata**, **llama.cpp**, **Ollama**, **vLLM**, and **SGLang**, and OpenAI `/v1/models` heuristics for **MLX**, **Basalt**, **seppia**, **PolyStrata**, **Strata**, **ExLlamaV2/V3**, **TensorFold**, **Infernix**, and **TensorRT-LLM** — then runs standardized OpenAI SSE workloads (`suite-v1`: `quick`, `full`, or auto-scaling `swarm` parallel runs up to `1,024` streams via `--concs`) with automatic `stream_options` / `chat_template_kwargs` fallback, live `@vok/hw/device` + `/monitor/data` telemetry sampling, and TTFT/duration percentiles.
-- **Native Live Studio, 1.0× Real-Time Video & Thumbnails (`--ui`, `--record`, `--thumb`)**: Zero-dependency live adaptive browser dashboard (auto-scales grid layout from `1×1` to `32×32` for any concurrency), 1.0× real-time 1080p H.264 MP4 recording via Chrome CDP + `ffmpeg`, and 1280×720 publication thumbnails rendered directly from verified run metrics.
 - **Attested Official-Tool Submissions**: No manual raw-number web form. Every submission to the public leaderboard requires **GitHub authentication** (`read:user`, zero repository access) and a **4-layer live challenge attestation** (`POST /api/v1/challenge` single-use HMAC nonce, server wall-clock elapsed check, dynamic arithmetic/JSON/NIAH correctness gates, and SSE telemetry coherence), paired with **3× outlier auto-quarantine** and moderation review.
 - **Automatic Config Deduplication & Version History**: Re-running the same configuration on the same `engine_version` updates the existing row in place (slot-key upsert). Upgrading to a new `engine_version` creates a distinct row, while the default leaderboard shows the latest version per config with an optional `"Show older versions"` view.
 - **Explicit Provenance**: Official-tool runs display the authenticated GitHub `@username` and avatar; curated internet benchmarks (Reddit, GitHub, vendor reports) require an explicit source label and clickable source URL.
-- **Automatic Hardware & Power Telemetry (`vokbench probe`)**: Detects OS, CPU, RAM, GPU vendor/model/architecture/VRAM/multi-GPU count across Linux, macOS, and Windows via `@vok/hw/device` and system probes, plus live GPU wattage (`tok/s/W`) and temperature on NVIDIA (NVML) and Linux AMD (`hwmon`/ROCm).
 - **Public Leaderboard & Engine Advisor (`vokbench serve`)**:
   - Zero-reload SPA morphing UI powered by `@vok/app` with fixed table geometry (zero scroll jump, zero column jitter)
   - One run explorer (**Runs Table** + **Hardware × Engine Matrix**) on the leaderboard and on every entity page
@@ -29,63 +26,24 @@ Written end-to-end in [Vok](https://github.com/vok-sh/vok) (Apache-2.0) as a sin
 
 ## Quick Start
 
-### Install / Build from Source
+### Measure a server and send the result
 
-Requires the open-source [Vok](https://github.com/vok-sh/vok) toolchain (`curl -fsSL https://vok.sh/install | sh`):
+`vok bench` comes with [Vok](https://github.com/vok-sh/vok) (`curl -fsSL https://vok.sh/install | sh`). It works with every server that speaks the OpenAI chat protocol.
 
 ```sh
-curl -fsSL https://bench.vok.sh/install.sh | sh
+vok bench run ai/endpoint -- --url http://127.0.0.1:8000             # measure only
+vok bench login                                                     # sign in with GitHub, once
+vok bench run ai/endpoint -- --url http://127.0.0.1:8000 --submit    # measure and send
 ```
 
-Or build directly from this repository:
+The [suite's README](https://github.com/vok-sh/vok/tree/main/bench/ai/endpoint) says how each value is measured.
+
+### Run the site yourself
 
 ```sh
 git clone https://github.com/vok-sh/vokbench.git
 cd vokbench
-vok build --release main.vok -o vokbench
-```
-
-### 1. Probe Local Hardware
-
-```sh
-./vokbench probe
-./vokbench probe --json
-```
-
-### 2. Sign In with GitHub (Required for Publishing)
-
-```sh
-# Browser GitHub OAuth sign-in (saves revocable t.* token to ~/.config/vokbench/auth.json)
-./vokbench login
-
-# Or authenticate instantly using your existing GitHub CLI session (`gh auth token`)
-./vokbench login --gh
-
-# Inspect current login or sign out
-./vokbench whoami
-./vokbench logout
-```
-
-### 3. Benchmark Any OpenAI-Compatible Local LLM Server
-
-```sh
-# Local run only (no login required, auto-discovers engine, model, quant, and hardware)
-./vokbench run --url http://127.0.0.1:8000 --suite quick --md
-
-# Full suite + challenge-attested publish to bench.vok.sh
-./vokbench run --url http://127.0.0.1:8000 --suite full --submit
-
-# High-concurrency polyglot coding swarm (auto-scales to server slots, or pass --concs)
-# with live 1.0x real-time 1080p MP4 recording + 1280x720 thumbnail in one command
-./vokbench run --url http://127.0.0.1:8000 --suite swarm --record demo.mp4 --thumb thumb.png --out report.json --md
-
-# Works out of the box with Ollama, llama.cpp, vLLM, SGLang, MLX, Vok, etc.
-./vokbench run --url http://127.0.0.1:11434 --suite quick --submit
-```
-
-### 4. Run the Public Leaderboard Server Locally
-
-```sh
+vok build --release --single-binary main.vok -o vokbench
 ./vokbench serve --port 8810 --db bench.db
 # Open http://127.0.0.1:8810
 ```
@@ -98,7 +56,7 @@ All `/api/*` endpoints include `Access-Control-Allow-Origin: *`:
 | --- | --- |
 | `GET /api/v1/runs` | Filterable, sortable JSON leaderboard (`model`, `engine`, `gpu`, `user`, `os`, `backend`, `workload`, `verified`, `exact`, `versions`, `sort`); `model`, `engine`, `gpu`, and `user` take the keys of the entity page URLs |
 | `POST /api/v1/challenge` | Issue a single-use HMAC live attestation challenge (nonce + dynamic correctness gates) |
-| `POST /api/v1/runs` | Submit an attested CLI run batch (requires `Authorization: Bearer t....` + live challenge proof) |
+| `POST /api/v1/runs` | Submit a run of `vok bench` as its document (requires `Authorization: Bearer t....` + live challenge proof) |
 | `POST /api/v1/ingest/monitor` | Submit an attested run from an inference `/monitor` console (requires GitHub `t....` token + live challenge proof) |
 | `POST /api/v1/admin/ingest` | Admin verified lab/CI batch ingestion |
 | `POST /api/v1/admin/records` | Admin: publish a `vok bench` record (a new comparison must come from one run) |
@@ -109,7 +67,7 @@ All `/api/*` endpoints include `Access-Control-Allow-Origin: *`:
 | `GET /api/v1/advisor?model=qwen4-35b-a3b` | Ranked engine recommendations with relative throughput and launch commands |
 | `GET /api/v1/summary` | Compact hardware summary grouped by GPU/engine/model |
 | `POST /api/v1/auth/github-token` | Exchange a GitHub OAuth / `gh` access token for a revocable VokBench `t.*` API token |
-| `POST /api/v1/auth/cli/start` | Start browser-mediated CLI GitHub login (`vokbench login`) |
+| `POST /api/v1/auth/cli/start` | Start the sign-in of an older client; `vok bench login` uses `/oauth/device_authorization` |
 | `POST /api/v1/runs/{id}/flag` | Submit an accuracy or abuse report |
 | `POST /api/v1/runs/{id}/moderate` | Admin moderation (`verify`, `unverify`, `flag`, `supersede`, `remove`, `restore`) |
 
@@ -117,24 +75,15 @@ All `/api/*` endpoints include `Access-Control-Allow-Origin: *`:
 
 ```text
 vokbench/
-├── main.vok               # Unified CLI & server entrypoint (serve, run, submit, sync, probe, login, whoami, logout)
+├── main.vok               # The program: serve and sync
 ├── data/
 │   ├── engines.json       # Single source of truth for canonical engine slugs, aliases, lineage & metadata
 │   └── catalog.json       # Declarative seed & curated benchmark catalog (same schema as /api/v1/admin/catalog)
 ├── common/
 │   ├── engines.vok        # Shared engine registry loader & matcher backed by data/engines.json
 │   ├── format.vok         # Shared constants (VERSION, MAX_SLOTS), date/text hygiene, OS/vendor/backend canonicalizers & formatters
-│   ├── gates.vok          # Shared correctness gate verifier (reasoning strip, exact integer match, JSON schema, NIAH)
 │   ├── http_client.vok    # Shared HTTP/TLS JSON & URL request client
 │   └── wire.vok           # Canonical JSON wire records decoded via Json.decode
-├── workloads/suite_v1.vok # Versioned suite-v1 prompts (systems + 1,024-unique polyglot pool), dynamic suites, and correctness gates
-├── cli/
-│   ├── probe.vok          # Cross-platform OS/CPU/RAM/GPU/power/temperature detector over @vok/hw/device
-│   ├── engines.vok        # Runtime auto-discovery adapters over common/engines.vok
-│   ├── auth_cli.vok       # Local ~/.config/vokbench/auth.json & GitHub browser/gh CLI login flow
-│   ├── runner.vok         # OpenAI SSE streaming runner with live telemetry sampling, vok/stats percentiles, and attestation
-│   ├── studio.vok         # Unified Live Studio: adaptive web UI (--ui), 1.0x MP4 recorder (--record), and thumbnailer (--thumb)
-│   └── report.vok         # Canonical JSON report encoder/decoder, Markdown renderer, attested batch submitter
 ├── pages/
 │   ├── _layout.vhtml      # Shared VokBench chrome & navigation wrapper
 │   ├── _error.vhtml       # Custom 500 error page
@@ -153,6 +102,9 @@ vokbench/
 ├── public/                # Static installer script (install.sh) & SVG brand assets
 ├── web/
 │   ├── schema.vok         # Normalized VokModel @Table definitions & physics-based run classification
+│   ├── document.vok       # A run as the vok.bench.v1 document of `vok bench`, and back
+│   ├── device.vok         # Sign-in of a program by the standard device grant (`vok bench login`)
+│   ├── sync.vok           # `vokbench sync`: the catalog of a running site
 │   ├── attest.vok         # 4-layer HMAC challenge, elapsed wall-time, dynamic gate & telemetry verifier
 │   ├── auth.vok           # GitHub-only OAuth 2.0 (read:user) via @vok/app Auth & revocable API tokens
 │   ├── normalize.vok      # Canonical slug normalization, slot-key hashing & DB-aware run classification
@@ -167,15 +119,15 @@ vokbench/
 │   ├── format.vok         # Web formatting helpers & URL builders
 │   ├── theme.vok          # Design tokens & leaderboard CSS theme layer
 │   └── server.vok         # VokApp Pages.appOn composition root, CORS/throttling, OAuth & hosted entrypoint
-├── tests/                 # Unit, CLI mock-server, and real Chrome CDP browser E2E tests
+├── tests/                 # The site, a run sent by `vok bench` itself, and real Chrome CDP browser E2E tests
 └── docs/                  # Suite methodology and self-hosting guide
 ```
 
 ## Testing
 
 ```sh
-vok check main.vok tests/server.test.vok tests/cli.test.vok tests/browser_e2e.vok
-vok test tests/server.test.vok tests/cli.test.vok
+vok check main.vok tests/server.test.vok tests/submit.test.vok tests/browser_e2e.vok
+vok test tests/server.test.vok tests/submit.test.vok
 VOK_BROWSER=/usr/bin/google-chrome vok run tests/browser_e2e.vok
 ```
 

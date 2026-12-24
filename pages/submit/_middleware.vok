@@ -11,6 +11,6 @@ export function before(props: Pages.Props): Option<Http.Response> {
     if (raw.includes("_a=") || raw.includes("_revision=")) { return undefined; }
     return Http.text(
         Http.STATUS_METHOD_NOT_ALLOWED,
-        "Manual web form submission is disabled. Sign in with GitHub and submit via `vokbench run --url <server> --submit` or Vok /monitor."
+        "Manual web form submission is disabled. Sign in with GitHub and submit via `vok bench run ai/endpoint -- --url <server> --submit` or Vok /monitor."
     );
 }

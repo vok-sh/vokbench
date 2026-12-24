@@ -102,7 +102,7 @@ const shownNotice = notice !== "" ? notice : initialNotice;
                         </p>
                     </div>
                     <div if={user !== undefined}>
-                        <p>Signed in as <a href={Catalog.entityHref("user", user!.login)}><strong>{"@" + user!.login}</strong></a> ({user!.name}). Run <code>vokbench login</code> in your terminal or generate a revocable personal token below.</p>
+                        <p>Signed in as <a href={Catalog.entityHref("user", user!.login)}><strong>{"@" + user!.login}</strong></a> ({user!.name}). Run <code>vok bench login</code> in your terminal or generate a revocable personal token below.</p>
                         <form onsubmit={createToken()} class="b-form">
                             <div class="b-grid-2">
                                 <label>Token Label
@@ -130,45 +130,45 @@ const shownNotice = notice !== "" ? notice : initialNotice;
             <section class="ui-card b-section">
                 <div class="in">
                     <h3>Step 2 — Install &amp; Sign in from Your Terminal</h3>
-                    <p class="hint">A single static native binary (zero Python). Sign in once via browser GitHub OAuth or your local GitHub CLI (<code>gh</code>).</p>
-                    <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"curl -fsSL " + origin + "/install.sh | sh\nvokbench login          # browser GitHub OAuth\nvokbench login --gh     # or reuse your gh CLI session"}</code></pre></div>
+                    <p class="hint"><code>vok bench</code> comes with Vok. Sign in once with GitHub in your browser.</p>
+                    <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"curl -fsSL https://vok.sh/install | sh\nvok bench login"}</code></pre></div>
                 </div>
             </section>
 
             <section class="ui-card b-section">
                 <div class="in">
                     <h3>Step 3 — Run the Official Benchmark Against Any Engine</h3>
-                    <p class="hint"><code>vokbench</code> auto-discovers engine, version, model, quantization, KV format, slots, GPU/CPU hardware, and live power draw. Add <code>--suite full</code> for C=1…32 plus 2K/16K cold/warm prefill.</p>
+                    <p class="hint"><code>vok bench</code> auto-discovers engine, version, model, quantization, KV format, slots, GPU/CPU hardware, and live power draw. Add <code>--suite full</code> for C=1…32 plus 2K/16K cold/warm prefill.</p>
                     <div class="b-engine-grid">
                         <div class="b-engine-box">
                             <h4><a class="b-cell-link" href="/engines/vok">Vok</a></h4>
                             <p>Auto-reads <code>/monitor/data</code> (version, KV bits, drafter, VRAM) — or use 1-click Submit inside <code>/monitor</code>.</p>
-                            <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"vokbench run --url http://127.0.0.1:8000 --submit"}</code></pre></div>
+                            <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"vok bench run ai/endpoint -- --url http://127.0.0.1:8000 --submit"}</code></pre></div>
                         </div>
                         <div class="b-engine-box">
                             <h4><a class="b-cell-link" href="/engines/llama.cpp">llama.cpp</a></h4>
                             <p>Auto-reads <code>/props</code> (build info, slots, n_ctx, GGUF quantization).</p>
-                            <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"vokbench run --url http://127.0.0.1:8080 --submit"}</code></pre></div>
+                            <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"vok bench run ai/endpoint -- --url http://127.0.0.1:8080 --submit"}</code></pre></div>
                         </div>
                         <div class="b-engine-box">
                             <h4><a class="b-cell-link" href="/engines/ollama">Ollama</a></h4>
                             <p>Auto-reads <code>/api/version</code>, <code>/api/ps</code>, and <code>/api/show</code> (quantization, VRAM, context).</p>
-                            <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"vokbench run --url http://127.0.0.1:11434 --submit"}</code></pre></div>
+                            <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"vok bench run ai/endpoint -- --url http://127.0.0.1:11434 --submit"}</code></pre></div>
                         </div>
                         <div class="b-engine-box">
                             <h4><a class="b-cell-link" href="/engines/vllm">vLLM</a>{" & "}<a class="b-cell-link" href="/engines/sglang">SGLang</a></h4>
                             <p>Auto-reads <code>/version</code>, <code>/get_server_info</code>, and <code>/v1/models</code>.</p>
-                            <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"vokbench run --url http://127.0.0.1:8000 --suite full --submit"}</code></pre></div>
+                            <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"vok bench run ai/endpoint -- --url http://127.0.0.1:8000 --suite full --submit"}</code></pre></div>
                         </div>
                         <div class="b-engine-box">
                             <h4><a class="b-cell-link" href="/engines/mlx">MLX</a> (macOS)</h4>
                             <p>Auto-detects Metal unified memory, <code>mlx_lm.server</code>, and 4-bit/8-bit quant tags.</p>
-                            <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"vokbench run --url http://127.0.0.1:8080 --submit"}</code></pre></div>
+                            <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"vok bench run ai/endpoint -- --url http://127.0.0.1:8080 --submit"}</code></pre></div>
                         </div>
                         <div class="b-engine-box">
                             <h4>{Catalog.otherOpenAiEngineNames(engines)}</h4>
                             <p>Any OpenAI-compatible server works out of the box (pass <code>--engine</code> to override if needed). <a href="/engines">All engines →</a></p>
-                            <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"vokbench run --url http://127.0.0.1:8000 --engine Basalt --submit"}</code></pre></div>
+                            <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"vok bench run ai/endpoint -- --url http://127.0.0.1:8000 --engine Basalt --submit"}</code></pre></div>
                         </div>
                     </div>
                 </div>
@@ -179,8 +179,8 @@ const shownNotice = notice !== "" ? notice : initialNotice;
             <section class="ui-card">
                 <div class="in">
                     <h3>Useful Commands</h3>
-                    <p class="hint">Inspect detected OS/CPU/GPU/VRAM/watts, check your login, or self-host your own VokBench.</p>
-                    <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"vokbench probe --json\nvokbench whoami\nvokbench serve --port 8810 --listen 127.0.0.1 --db bench.db"}</code></pre></div>
+                    <p class="hint">Keep a run as a file, film it, or list the other suites.</p>
+                    <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"vok bench run ai/endpoint --out run.json -- --url http://127.0.0.1:8000\nvok bench run ai/endpoint -- --url http://127.0.0.1:8000 --record run.mp4\nvok bench list"}</code></pre></div>
                 </div>
             </section>
             <section class="ui-card">

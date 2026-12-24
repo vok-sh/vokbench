@@ -36,7 +36,7 @@ A first-party Lab row states its method in `suite_version`, and every run in Vok
 
 ## 2. Dynamic Correctness Gates & 4-Layer Live Challenge Checks
 
-Manual web submission of raw numbers is disabled (`POST /submit` returns `405`). To publish results from `vokbench run --submit` or a local `/monitor` console, the client must authenticate with GitHub and pass **4 automated live challenge checks**:
+Manual web submission of raw numbers is disabled (`POST /submit` returns `405`). To publish results from `vok bench run ai/endpoint -- --submit` or a local `/monitor` console, the client must authenticate with GitHub and pass **4 automated live challenge checks**:
 
 1. **Single-Use Server Challenge (`POST /api/v1/challenge`)**: The server issues an HMAC-signed, time-bounded, single-use nonce bound to a dynamic arithmetic problem (`A * B + C = expected`), a dynamic JSON key challenge, and a dynamic Needle-in-a-Haystack code.
 2. **Real Wall-Clock Elapsed Check**: Submission must arrive after the actual minimum wall-clock duration required for the reported tokens/throughput (rejects instant replay or synthetic pre-computed JSON).

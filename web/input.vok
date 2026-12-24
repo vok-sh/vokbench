@@ -18,7 +18,7 @@ import * as Attest from "./attest.vok";
 import {SubmitBatchWire, SubmitRunWire, decodeSubmitBatchWire} from "../common/wire.vok";
 
 export function authNoticeMessage(code: string): string {
-    if (code === "unconfigured") { return "GitHub OAuth app credentials are being configured. You can sign in from the CLI right now with `vokbench login --gh`."; }
+    if (code === "unconfigured") { return "GitHub OAuth app credentials are being configured."; }
     if (code === "declined") { return "GitHub sign-in was cancelled."; }
     if (code === "expired") { return "GitHub sign-in session expired. Please try again."; }
     if (code === "mismatch") { return "GitHub sign-in state mismatch. Please try again."; }
