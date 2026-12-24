@@ -1,12 +1,16 @@
 # Self-Hosting VokBench
 
-VokBench compiles into a single static native binary backed by SQLite (via `@vok/model/data`) with zero external runtime dependencies.
+VokBench compiles into one native file with SQLite (via `@vok/model/data`) in it. It needs nothing else at run time.
 
 ## 1. Build
 
 ```sh
-vok build --release main.vok -o vokbench
+vok build --release --single-binary main.vok -o vokbench
 ```
+
+Without `--single-binary`, the program needs the files that the build puts beside it (`vokbench.program`, `vokbench.so`).
+The one file unpacks its libraries at the first start, into `~/.cache/vok` or `XDG_CACHE_HOME`: the user of the service must
+be able to write there.
 
 ## 2. Environment Variables
 
