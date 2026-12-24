@@ -15,7 +15,7 @@ let freshToken = "";
 let notice = "";
 
 const engTbl = table<BenchEngine>();
-const rt = runtimeFor(engTbl.context);
+const rt = runtimeFor(engTbl.context)!;
 const user = resolveContextUser(engTbl.context, rt.auth);
 const pid = engTbl.context.me.startsWith("person:") ? engTbl.context.me.byteSlice(7, engTbl.context.me.byteLength) : "";
 const q = Http.queryOf(request);

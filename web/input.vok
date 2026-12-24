@@ -131,6 +131,15 @@ type FilterWireQuery = {
     sort: string; view: string;
 };
 
+/** Whether Q has a filter of the LLM runs (FilterWireQuery). */
+export function hasFilter(q: Http.Params): bool {
+    const names = [
+        "q", "model", "engine", "gpu", "multi", "vram_min", "vram_max", "os", "backend", "quant", "workload", "source", "user",
+        "verified", "exact", "versions", "scope", "track", "best", "engine_kind", "sort", "view", "all"
+    ];
+    return names.some(name => hasQueryKey(q, name));
+}
+
 export function filterFromQuery(q: Http.Params, db: Data.Db): Filter {
     const raw = Pages.queried<FilterWireQuery>(q, {
         q: "", model: "", engine: "", gpu: "",

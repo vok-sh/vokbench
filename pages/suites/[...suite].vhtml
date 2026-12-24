@@ -1,0 +1,39 @@
+<!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<script>
+import * as Bench from "vok/bench";
+import * as Table from "@vok/app/table";
+import * as Pages from "@vok/app/pages";
+import {BenchRecord} from "../../web/schema.vok";
+import * as Records from "../../web/records.vok";
+import * as View from "../../components/Records.vhtml";
+import * as EntityView from "../../components/EntityView.vhtml";
+
+export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
+
+function documentAt(c: Table.Context, name: string): Option<Bench.Published> {
+    const named = Records.loaded(c)!.get(name);
+    if (named === undefined) { Pages.notFound(c); }
+    return named;
+}
+const records = table<BenchRecord>();
+const suite = params.get("suite");
+const document = documentAt(records.context, suite);
+const area = Records.areaNamed(Records.areaOf(suite))!;
+</script>
+
+<title>{document !== undefined ? document!.title + " · VokBench" : "Suite not found · VokBench"}</title>
+<template if={document === undefined}>{EntityView.notFoundSection("404 · Not Found", "Suite not found", `VokBench has no record of "${suite}".`)}</template>
+<div if={document !== undefined} class="bench-hub">
+    <nav class="b-crumbs"><a href="/">All areas</a>{" / "}<a href={"/areas/" + area.key}>{area.title}</a>{" / "}<span>{document!.title}</span></nav>
+    <section class="b-hero">
+        <div class="b-hero-top">
+            <div>
+                <h1>{document!.title}</h1>
+                <p class="b-lede">Vok is {View.tallyText(Records.tallyOf(document!))}. Run it: <code>vok bench run {suite}</code></p>
+            </div>
+            <div class="b-hero-actions"><a class="ui-button" href={"/api/v1/records/" + suite} data-hard="">JSON</a></div>
+        </div>
+    </section>
+    {View.tables(document!)}
+</div>

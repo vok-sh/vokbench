@@ -1,0 +1,29 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+import * as Http from "vok/http";
+import * as Pages from "@vok/app/pages";
+import * as Records from "../../../../web/records.vok";
+import {cacheableJson, errJson} from "../../../../web/api_util.vok";
+
+export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
+
+type SuiteWire = { suite: string; area: string; title: string; day: string; rows: i64; ahead: i64; even: i64; behind: i64; };
+
+/** The suites that have a record, by area. */
+export function GET(props: Pages.Props): Http.Response {
+    try {
+        const found = Records.loaded(props.context);
+        let suites: Vec<SuiteWire> = [];
+        for (const area of Records.areas()) {
+            for (const document of Records.inArea(found, area)) {
+                const tally = Records.tallyOf(document);
+                suites.push({
+                    suite: document.suite, area: area.key, title: document.title, day: Records.lastDay(document),
+                    rows: document.rows.length, ahead: tally.ahead, even: tally.even, behind: tally.behind
+                });
+            }
+        }
+        return cacheableJson({ suites });
+    } catch (r) { return errJson(Http.STATUS_INTERNAL_ERROR, r.message); }
+}

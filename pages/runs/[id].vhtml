@@ -32,7 +32,7 @@ let modNote = "";
 let banner = "";
 let bannerKind = "note";
 
-const rt = runtimeFor(context);
+const rt = runtimeFor(context)!;
 const user = resolveContextUser(context, rt.auth);
 const isAdmin = user !== undefined && user!.admin;
 const runId = params.get("id");
@@ -85,7 +85,7 @@ function loadRun(c: Table.Context, catalog: Catalog.Catalog, id: string, admin: 
     Pages.notFound(c);
     return undefined;
 }
-const cat = Catalog.loadCatalog(context, isAdmin);
+const cat = Catalog.loadCatalog(context, isAdmin)!;
 const v = loadRun(context, cat, runId, isAdmin);
 const r = v !== undefined ? v!.run : undefined;
 const login = r !== undefined ? Catalog.userHandle(r!) : "";
@@ -100,7 +100,7 @@ const flags: Vec<BenchFlag> = (v !== undefined && isAdmin) ? Catalog.flagsOf(con
 <template if={v === undefined}>{EntityView.notFoundSection("404 · Not Found", "Benchmark run not found", "This benchmark run does not exist or has been removed.")}</template>
 <div if={v !== undefined} class="bench-hub">
     <nav class="b-crumbs" aria-label="Breadcrumb">
-        <a href="/">Leaderboard</a>{" / "}
+        <a href="/llm">LLM runs</a>{" / "}
         <a href={modelHref(v!)}>{v!.model.name}</a>{" / "}
         <a href={engineHref(v!)}>{v!.engine.name}</a>{" / "}
         <a href={gpuHref(v!)}>{Catalog.gpuShortLabel(v!.hw)}</a>
@@ -114,13 +114,13 @@ const flags: Vec<BenchFlag> = (v !== undefined && isAdmin) ? Catalog.flagsOf(con
                 <div>
                     <div class="b-badges">
                         <span class={provenanceBadgeClass(r!)}>{provenanceBadgeLabel(r!)}</span>
-                        <a class={trackBadgeClass(r!.track) + " b-pill-link"} href={"/?track=" + Http.encode(r!.track)}>{trackLabel(r!.track)}</a>
+                        <a class={trackBadgeClass(r!.track) + " b-pill-link"} href={"/llm?track=" + Http.encode(r!.track)}>{trackLabel(r!.track)}</a>
                         <a if={lineage !== "" && v!.engine.baseEngine !== ""} class="b-lineage-tag b-chip-link" href={Catalog.entityHref("engine", v!.engine.baseEngine)}>{lineage}</a>
                         <span if={r!.sourceKind === "curated" && r!.sourceLabel !== "" && r!.sourceLabel !== "Cited"} class="b-chip">{r!.sourceLabel}</span>
                         <span if={r!.exactPass > 0} class="b-pill b-exact">Exact Pass</span>
                         <span if={r!.exactPass < 0} class="b-pill b-removed">Gate Failed</span>
-                        <a class="b-chip b-chip-link" href={"/?quant=" + Http.encode(r!.quant)}>{r!.quant}</a>
-                        <a class="b-chip b-chip-link" href={"/?workload=" + Http.encode(r!.workload)}>{workloadLabel(r!.workload)}</a>
+                        <a class="b-chip b-chip-link" href={"/llm?quant=" + Http.encode(r!.quant)}>{r!.quant}</a>
+                        <a class="b-chip b-chip-link" href={"/llm?workload=" + Http.encode(r!.workload)}>{workloadLabel(r!.workload)}</a>
                         <span if={r!.suiteVersion !== ""} class="b-chip">{r!.suiteVersion}</span>
                         <span if={r!.flagCount > 0} class="b-pill b-flagged">{string(r!.flagCount) + " flag(s)"}</span>
                     </div>
@@ -129,7 +129,7 @@ const flags: Vec<BenchFlag> = (v !== undefined && isAdmin) ? Catalog.flagsOf(con
                 </div>
                 <div class="b-hero-actions">
                     <a class="ui-button pri" href={"/advisor?model=" + Http.encode(v!.model.slug) + "&gpu=" + Http.encode(Catalog.gpuSlug(v!.hw.gpuModel))}>Compare Engines</a>
-                    <a class="ui-button" href={"/?view=pareto&model=" + Http.encode(v!.model.slug) + "&gpu=" + Http.encode(Catalog.gpuSlug(v!.hw.gpuModel))}>Pareto Chart</a>
+                    <a class="ui-button" href={"/llm?view=pareto&model=" + Http.encode(v!.model.slug) + "&gpu=" + Http.encode(Catalog.gpuSlug(v!.hw.gpuModel))}>Pareto Chart</a>
                     <a class="ui-button" href={revsHref(v!)}>Version History</a>
                 </div>
             </div>
@@ -167,7 +167,7 @@ const flags: Vec<BenchFlag> = (v !== undefined && isAdmin) ? Catalog.flagsOf(con
                     <div><dt>GPU</dt><dd><a class="b-cell-link" href={gpuHref(v!)}>{Catalog.gpuShortLabel(v!.hw)}</a><span if={v!.hw.gpuArch !== ""}>{" (" + v!.hw.gpuArch + ")"}</span></dd></div>
                     <div><dt>GPU Vendor</dt><dd>{v!.hw.gpuVendor}</dd></div>
                     <div><dt>VRAM Capacity</dt><dd>{Catalog.fmtVram(v!.hw.vramPerGpuMib, v!.hw.gpuCount) + (v!.hw.vramTotalMib > 0 ? " (" + Text.grouped(v!.hw.vramTotalMib) + " MiB)" : "")}</dd></div>
-                    <div><dt>OS &amp; Backend</dt><dd><a class="b-cell-link" href={"/?os=" + Http.encode(v!.hw.os)}>{v!.hw.os}</a><span if={v!.hw.osVersion !== ""}>{" (" + v!.hw.osVersion + ")"}</span>{" · "}<a class="b-cell-link" href={"/?backend=" + Http.encode(v!.hw.backend)}>{v!.hw.backend}</a></dd></div>
+                    <div><dt>OS &amp; Backend</dt><dd><a class="b-cell-link" href={"/llm?os=" + Http.encode(v!.hw.os)}>{v!.hw.os}</a><span if={v!.hw.osVersion !== ""}>{" (" + v!.hw.osVersion + ")"}</span>{" · "}<a class="b-cell-link" href={"/llm?backend=" + Http.encode(v!.hw.backend)}>{v!.hw.backend}</a></dd></div>
                     <div><dt>CPU</dt><dd>{v!.hw.cpuModel !== "" ? v!.hw.cpuModel : "—"}</dd></div>
                     <div><dt>Host RAM</dt><dd>{Catalog.fmtMib(v!.hw.hostRamMib)}</dd></div>
                     <div><dt>Interconnect / Topology</dt><dd>{v!.hw.topology !== "" ? v!.hw.topology : "—"}</dd></div>
@@ -181,8 +181,8 @@ const flags: Vec<BenchFlag> = (v !== undefined && isAdmin) ? Catalog.flagsOf(con
                 <dl class="b-dl">
                     <div><dt>Model</dt><dd><a class="b-cell-link" href={modelHref(v!)}>{v!.model.name}</a><span if={v!.model.paramsTotalM > 0}>{" · " + Catalog.fmtParams(v!.model.paramsTotalM, v!.model.paramsActiveM)}</span></dd></div>
                     <div><dt>Engine &amp; Version</dt><dd><a class="b-cell-link" href={engineHref(v!)}>{v!.engine.name}</a><span if={r!.engineVersion !== ""}>{" · " + r!.engineVersion}</span><span if={lineage !== ""}>{" (" + lineage + ")"}</span></dd></div>
-                    <div><dt>Quant / KV / Draft</dt><dd><a class="b-cell-link" href={"/?quant=" + Http.encode(r!.quant)}>{r!.quant}</a>{" · KV " + r!.kvFormat + " · " + r!.draftMethod}</dd></div>
-                    <div><dt>Workload &amp; Slots</dt><dd><a class="b-cell-link" href={"/?workload=" + Http.encode(r!.workload)}>{workloadLabel(r!.workload)}</a>{" (C=" + string(r!.slots) + ")"}</dd></div>
+                    <div><dt>Quant / KV / Draft</dt><dd><a class="b-cell-link" href={"/llm?quant=" + Http.encode(r!.quant)}>{r!.quant}</a>{" · KV " + r!.kvFormat + " · " + r!.draftMethod}</dd></div>
+                    <div><dt>Workload &amp; Slots</dt><dd><a class="b-cell-link" href={"/llm?workload=" + Http.encode(r!.workload)}>{workloadLabel(r!.workload)}</a>{" (C=" + string(r!.slots) + ")"}</dd></div>
                     <div><dt>Track &amp; Method</dt><dd>{trackLabel(r!.track) + " · " + methodLabel(r!.suiteVersion) + " · " + exactLabel(r!.exactPass)}</dd></div>
                     <div><dt>Tokens (Prompt / Cached / Out)</dt><dd class="mono small">{formatTokensTriple(r!.promptTokens, r!.cachedTokens, r!.outputTokens)}</dd></div>
                     <div><dt>Context Length</dt><dd class="mono small">{r!.contextLen > 0 ? Text.grouped(r!.contextLen) + " tokens" : "—"}</dd></div>
@@ -221,7 +221,7 @@ const flags: Vec<BenchFlag> = (v !== undefined && isAdmin) ? Catalog.flagsOf(con
                     <h3>{"Same-Hardware Engine Peers — " + v!.model.name + " on " + Catalog.gpuShortLabel(v!.hw)}</h3>
                     <p class="hint">Best competing run per engine and comparability track on the exact same GPU profile.</p>
                 </div>
-                <a class="ui-button sm" href={"/?view=matrix&model=" + Http.encode(v!.model.slug) + "&gpu=" + Http.encode(Catalog.gpuSlug(v!.hw.gpuModel))}>Open Matrix →</a>
+                <a class="ui-button sm" href={"/llm?view=matrix&model=" + Http.encode(v!.model.slug) + "&gpu=" + Http.encode(Catalog.gpuSlug(v!.hw.gpuModel))}>Open Matrix →</a>
             </div>
             <div class="scrollx">
                 <table class="b-table b-table-plain">

@@ -19,13 +19,15 @@ import * as Store from "../web/store.vok";
 import * as Normalize from "../web/normalize.vok";
 import * as Catalog from "../web/catalog_query.vok";
 import * as Analytics from "../web/analytics.vok";
-import {BenchRun} from "../web/schema.vok";
+import {BenchRecord, BenchRun} from "../web/schema.vok";
+import * as Bench from "vok/bench";
+import * as Records from "../web/records.vok";
 import {engineSpecs} from "../common/engines.vok";
 import * as Auth from "../web/auth.vok";
 import * as WebServer from "../web/server.vok";
 
 function freshContext(tag: string, importFile: string = ""): { ctx: WebServer.BenchApp; dbPath: string; } {
-    const dbPath = `${sys.temporaryDir().temporaryPath()}/vokbench-test-${tag}-${sys.time()}.db`;
+    const dbPath = `${sys.temporaryDir()!.temporaryPath()!}/vokbench-test-${tag}-${sys.time()}.db`;
     const cfg: Auth.AuthConfig = {
         origin: "http://127.0.0.1:18810",
         secure: false,
@@ -39,7 +41,7 @@ function freshContext(tag: string, importFile: string = ""): { ctx: WebServer.Be
         ingestToken: "lab-ingest-token-xyz",
         allowFastAttest: true
     };
-    return { ctx: WebServer.createHostedApp(dbPath, importFile, cfg), dbPath };
+    return { ctx: WebServer.createHostedApp(dbPath, importFile, cfg)!, dbPath };
 }
 
 function tableCtx(ctx: WebServer.BenchApp): Table.Context {
@@ -55,20 +57,20 @@ function cleanupDb(path: string): void {
 function issueTestUserToken(ctx: WebServer.BenchApp, login: string = "alice", githubId: string = "1001"): string {
     const now = sys.time();
     const pid = Auth.ensureGithubAccount(
-        ctx.db.inSchema("auth"), ctx.db, githubId, login, login === "alice" ? "Alice Dev" : login,
+        ctx.db.inSchema("auth")!, ctx.db, githubId, login, login === "alice" ? "Alice Dev" : login,
         `https://avatars.githubusercontent.com/u/${githubId}?v=4`, now
-    );
-    return AppAuth.newApiToken(ctx.db.inSchema("auth"), pid, "test-cli", 0, now);
+    )!;
+    return AppAuth.newApiToken(ctx.db.inSchema("auth")!, pid, "test-cli", 0, now)!;
 }
 
 function sessionCookieHdr(
     ctx: WebServer.BenchApp, githubId: string, login: string, name: string
 ): string {
     const now = sys.time();
-    const adb = ctx.db.inSchema("auth");
-    const pid = Auth.ensureGithubAccount(adb, ctx.db, githubId, login, name, "", now);
+    const adb = ctx.db.inSchema("auth")!;
+    const pid = Auth.ensureGithubAccount(adb, ctx.db, githubId, login, name, "", now)!;
     const person = AppAuth.personById(adb, pid)!;
-    const tok = AppAuth.startSession(adb, person, "test", now);
+    const tok = AppAuth.startSession(adb, person, "test", now)!;
     return `${AppAuth.COOKIE}=${tok}`;
 }
 
@@ -279,7 +281,7 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
         // /api/v1/export.jsonl is disabled (404) and hidden from public pages.
         const exp = ctx.answer(Request("GET", "/api/v1/export.jsonl", [], b""));
         expect(exp.status).toBe(404);
-        const homeHtml = string(ctx.answer(Request("GET", "/", [], b"")).body);
+        const homeHtml = string(ctx.answer(Request("GET", "/llm", [], b"")).body);
         expect(homeHtml.includes("export.jsonl")).toBe(false);
         expect(homeHtml.includes("Download JSONL")).toBe(false);
         const methHtml = string(ctx.answer(Request("GET", "/methodology", [], b"")).body);
@@ -338,7 +340,7 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
         const liveApiDoc = JsonMod.parseBytes(liveApiRes.body)!;
         expect(liveApiDoc.field("count").integer()).toBe(1);
         expect(liveApiDoc.field("runs").list()[0].field("engine_slug").text()).toBe("livestrata");
-        const homeWithLive = string(ctx.answer(Request("GET", "/", [], b"")).body);
+        const homeWithLive = string(ctx.answer(Request("GET", "/llm", [], b"")).body);
         expect(homeWithLive.includes("LiveStrata")).toBe(true);
         Store.bootstrap(ctx.db, "");
         expect(ctx.answer(Request("GET", "/runs/cat-live-test-1", [], b"")).status).toBe(200);
@@ -515,11 +517,11 @@ test("anti-tamper attestation blocks unauthenticated, forged, and replayed runs;
             expect(uHtml.includes("href=\"/gpus/nvidia-geforce-rtx-4080\"")).toBe(true);
             expect(uHtml.includes(`href="/runs/${j3.field("id").text()}"`)).toBe(true);
         }
-        const home = string(ctx.answer(Request("GET", "/", [], b"")).body);
+        const home = string(ctx.answer(Request("GET", "/llm", [], b"")).body);
         // Explorer caps default home table to 60 rows and links ?versions=all; querying ?versions=all includes all matching runs including @alice.
         const homeAll = home.includes("href=\"/users/alice\"")
             ? home
-            : string(ctx.answer(Request("GET", "/?versions=all", [], b"")).body);
+            : string(ctx.answer(Request("GET", "/llm?versions=all", [], b"")).body);
         expect(homeAll.includes("href=\"/users/alice\"")).toBe(true);
         expect(home.includes("github.com/alice")).toBe(false);
         expect(homeAll.includes("github.com/alice")).toBe(false);
@@ -533,9 +535,9 @@ test("VokApp SPA shell, hashed kernel script, brand SVGs, and admin curated sour
     try {
         // Every page renders via VokApp Server.shell with kernel script attached automatically.
         const pages = [
-            "/", "/?view=matrix", "/?view=pareto", "/?view=matrix&model=qwen3.8-flash-next", "/?view=matrix&model=qwen3.8-flash-next&best=all", "/?view=pareto&model=qwen3.8-flash-next", "/?view=pareto&model=qwen3.8-flash-next&best=all",
-            "/?track=comparable&model=qwen3.8-flash-next", "/advisor?model=qwen4-35b-a3b", "/advisor?model=qwen3.8-flash-next", "/advisor?model=qwen3.8-flash-next&track=all", "/submit", "/methodology",
-            "/models", "/engines", "/gpus", "/users",
+            "/", "/llm", "/llm?view=matrix", "/llm?view=pareto", "/llm?view=matrix&model=qwen3.8-flash-next", "/llm?view=matrix&model=qwen3.8-flash-next&best=all", "/llm?view=pareto&model=qwen3.8-flash-next", "/llm?view=pareto&model=qwen3.8-flash-next&best=all",
+            "/llm?track=comparable&model=qwen3.8-flash-next", "/advisor?model=qwen4-35b-a3b", "/advisor?model=qwen3.8-flash-next", "/advisor?model=qwen3.8-flash-next&track=all", "/submit", "/methodology",
+            "/models", "/engines", "/gpus", "/users", "/areas/database", "/areas/llm",
             "/models/qwen4-35b-a3b", "/models/qwen4-35b-a3b?view=matrix", "/models/qwen3.8-flash-next", "/models/qwen3.8-flash-next?view=matrix", "/models/qwen3.8-flash-next?view=pareto", "/models/qwen3.6-35b-a3b", "/models/qwen3.6-35b-a3b?view=matrix",
             "/engines/llama.cpp", "/engines/flashspec", "/engines/exllamav2", "/engines/exllamav3", "/engines/tensorfold", "/engines/rustingstrata",
             "/gpus/nvidia-geforce-rtx-5090", "/gpus/nvidia-geforce-rtx-5090?sort=solo&quant=NVFP4",
@@ -583,7 +585,7 @@ test("VokApp SPA shell, hashed kernel script, brand SVGs, and admin curated sour
         expect(fsDetail.includes("vLLM overlay")).toBe(true);
 
         // Pareto page renders SVG frontier chart and legend.
-        const paretoHtml = string(ctx.answer(Request("GET", "/?view=pareto&model=qwen3.8-flash-next", [], b"")).body);
+        const paretoHtml = string(ctx.answer(Request("GET", "/llm?view=pareto&model=qwen3.8-flash-next", [], b"")).body);
         expect(paretoHtml.includes("<svg")).toBe(true);
         expect(paretoHtml.includes("Pareto Frontier Points")).toBe(true);
 
@@ -632,11 +634,11 @@ test("VokApp SPA shell, hashed kernel script, brand SVGs, and admin curated sour
         expect(gi4070.conditions.includes("ram-offload")).toBe(true);
 
         // Matrix Standard hides Text-Only restricted runs, All reveals them!
-        const matHtml = string(ctx.answer(Request("GET", "/?view=matrix&model=qwen3.8-flash-next", [], b"")).body);
+        const matHtml = string(ctx.answer(Request("GET", "/llm?view=matrix&model=qwen3.8-flash-next", [], b"")).body);
         expect(matHtml.includes("In-Process")).toBe(true);
         expect(matHtml.includes("RAM Offload")).toBe(true);
         expect(matHtml.includes("/runs/cur-fs-q38fn-pro6000-c64")).toBe(false);
-        const matAllHtml = string(ctx.answer(Request("GET", "/?view=matrix&model=qwen3.8-flash-next&best=all", [], b"")).body);
+        const matAllHtml = string(ctx.answer(Request("GET", "/llm?view=matrix&model=qwen3.8-flash-next&best=all", [], b"")).body);
         expect(matAllHtml.includes("/runs/cur-fs-q38fn-pro6000-c64")).toBe(true);
         expect(matAllHtml.includes("Text-Only")).toBe(true);
 
@@ -838,12 +840,12 @@ test("DeepSeek-V4.1-Flash separates practical full-cap runs from Restricted prof
         expect(sawSpark4Best).toBe(true);
 
         // Standard HTML shows M5 Max text-only run, hides Short-Ctx B200, and exposes "All (+5 Restricted)".
-        const htmlStd = string(ctx.answer(Request("GET", "/?view=matrix&model=deepseek-v4.1-flash", [], b"")).body);
+        const htmlStd = string(ctx.answer(Request("GET", "/llm?view=matrix&model=deepseek-v4.1-flash", [], b"")).body);
         expect(htmlStd.includes("NVIDIA GB10 (DGX Spark)")).toBe(true);
         expect(htmlStd.includes("/runs/cur-st-dsv41-m5max-iq2")).toBe(true);
         expect(htmlStd.includes("All (+5 Restricted)")).toBe(true);
         expect(htmlStd.includes("/runs/cur-vl-dsv41-4xb200-c256")).toBe(false);
-        const htmlAll = string(ctx.answer(Request("GET", "/?view=matrix&model=deepseek-v4.1-flash&best=all", [], b"")).body);
+        const htmlAll = string(ctx.answer(Request("GET", "/llm?view=matrix&model=deepseek-v4.1-flash&best=all", [], b"")).body);
         expect(htmlAll.includes("/runs/cur-vl-dsv41-4xb200-c256")).toBe(true);
         expect(htmlAll.includes("Short Ctx")).toBe(true);
 
@@ -913,14 +915,14 @@ test("Cache invalidation on write, summary/advisor routes, and snapshot DB error
         let threw = false;
         try { void(Catalog.loadCatalog(tableCtx(ctx))); } catch { threw = true; }
         expect(threw).toBe(true);
-        expect(ctx.answer(Request("GET", "/?fresh=1", [], b"")).status).toBe(500);
+        expect(ctx.answer(Request("GET", "/llm?fresh=1", [], b"")).status).toBe(500);
         expect(ctx.answer(Request("GET", "/api/v1/runs?fresh=1", [], b"")).status).toBe(500);
 
         // Fresh context with dropped table returns 500 on both SSR and API routes.
         const { ctx: errCtx, dbPath: errDbPath } = freshContext("snap-empty-fail");
         try {
             errCtx.db.sql("DROP TABLE bench_runs", []);
-            expect(errCtx.answer(Request("GET", "/", [], b"")).status).toBe(500);
+            expect(errCtx.answer(Request("GET", "/llm", [], b"")).status).toBe(500);
             expect(errCtx.answer(Request("GET", "/api/v1/runs", [], b"")).status).toBe(500);
         } finally {
             cleanupDb(errDbPath);
@@ -984,7 +986,7 @@ test("Atomic partial batch rollback, throttle isolation, Darwin OS canonicalizat
         const missingModel = ctx.answer(Request("GET", "/models/definitely-missing-model", [], b""));
         expect(missingModel.status).toBe(404);
         expect(Http.header(missingModel.headers, "cache-control")).toBe(Option.some("no-store"));
-        expect(string(missingModel.body)).toContain("Leaderboard");
+        expect(string(missingModel.body)).toContain("LLM runs");
         expect(string(missingModel.body)).toContain("Model not found");
 
         const crossCookieFlag = ctx.answer(Request("POST", "/api/v1/runs/missing-id/flag", [
@@ -997,4 +999,82 @@ test("Atomic partial batch rollback, throttle isolation, Darwin OS canonicalizat
     } finally {
         cleanupDb(dbPath);
     }
+});
+
+function sampleRow(id: string, unit: string, better: string, values: Vec<Bench.Value>): Bench.Row {
+    return {
+        item: { id, group: "main", title: `Row ${id}`, unit, better }, size: "full", date: "2026-12-23",
+        machine: "One CPU (2 threads), 4 GB, Linux 7.0", build: "a4228602e", source: "run", note: "", values
+    };
+}
+function sampleRecord(ours: f64): Bench.Published {
+    return {
+        suite: "db/sample", title: "A sample suite",
+        subjects: [{ id: "vokdb", name: "VokDB" }, { id: "duckdb", name: "DuckDB" }, { id: "postgres", name: "PostgreSQL" }],
+        groups: [{ id: "main", title: "The sample table", method: "Each query `Q` once. <b>No markup.</b>" }], goals: [],
+        rows: [
+            sampleRow("fast", "ms", "lower", [Bench.of("vokdb", ours), Bench.of("duckdb", 20.0, "DuckDB 1.5.6"), Bench.of("postgres", 90.0)]),
+            sampleRow("even", "req/s", "higher", [Bench.of("vokdb", 101.0), Bench.of("duckdb", 100.0)]),
+            sampleRow("slow", "req/s", "higher", [Bench.of("vokdb", 50.0), Bench.of("duckdb", 100.0)]),
+            sampleRow("timer", "ms", "lower", [Bench.of("vokdb", 0.2), Bench.of("duckdb", 0.0)]),
+            sampleRow("mean", "x", "lower", [Bench.of("vokdb", 0.5), Bench.of("duckdb", 1.0)]),
+            sampleRow("alone", "ms", "lower", [Bench.of("vokdb", 3.0)])
+        ]
+    };
+}
+
+test("a comparison sets Vok beside its best rival in the same row, and says where it loses", () => {
+    const record = sampleRecord(10.0);
+    const states = record.rows.map(row => Records.comparisons(record, row).map(each => `${each.rival.subject} ${Records.verdict(each)}`).join(","));
+    // A rival whose timer shows 0 is faster than the timer's step: a loss with no factor.
+    expect(states).toEqual(["duckdb 2× better", "duckdb even", "duckdb 2× worse", "duckdb worse", "duckdb 2× better", ""]);
+    // The mean of the other rows does not count again.
+    expect(Records.tallyOf(record)).toEqual({ ahead: 1, even: 1, behind: 2 });
+    // Two stores of one suite are each compared with their own kind.
+    const stores: Bench.Published = {
+        ...record, subjects: ["vokdb-memory", "vokdb-disk", "duckdb-memory", "duckdb-disk"].map((id): Bench.Subject => ({ id, name: id })),
+        rows: [sampleRow("both", "ms", "lower", [Bench.of("vokdb-memory", 4.0), Bench.of("vokdb-disk", 9.0), Bench.of("duckdb-memory", 2.0), Bench.of("duckdb-disk", 18.0)])]
+    };
+    expect(Records.comparisons(stores, stores.rows[0]).map(each => each.state)).toEqual(["behind", "ahead"]);
+    // Every suite that an area names belongs to that area, and one that no area names goes by its folder.
+    for (const area of Records.areas()) { for (const suite of area.suites) { expect(Records.areaOf(suite)).toBe(area.key); } }
+    expect(Records.areaOf("db/new")).toBe("database");
+});
+
+test("records are published by an admin, kept as sent, and shown by area and suite", () => {
+    const { ctx, dbPath } = freshContext("records");
+    try {
+        const bearer = [Header("authorization", "Bearer lab-ingest-token-xyz")];
+        const first = utf8(Bench.encode(sampleRecord(10.0)));
+        const post = (body: bytes, headers: Vec<Header>): Http.Response => ctx.answer(Request("POST", "/api/v1/admin/records", headers, body));
+        const page = (path: string): string => string(ctx.answer(Request("GET", path, [], b"")).body);
+        expect(post(first, []).status).toBe(403);
+        expect(page("/areas/database").includes("A sample suite")).toBe(false);
+        expect(post(first, bearer).status).toBe(201);
+        // The same record again changes nothing.
+        expect(post(first, bearer).status).toBe(200);
+        expect(post(b"{}", bearer).status).toBe(400);
+        expect(post(utf8(Bench.encode({ ...sampleRecord(1.0), suite: "../x" })), bearer).status).toBe(400);
+        expect(post(utf8(Bench.encode({ ...sampleRecord(1.0), rows: [] })), bearer).status).toBe(400);
+        expect(ctx.answer(Request("GET", "/api/v1/records/db/sample", [], b"")).body).toEqual(first);
+        const home = page("/");
+        expect(home.includes("ahead in 1, even in 1, behind in 2")).toBe(true);
+        expect(home.includes("DuckDB")).toBe(true);
+        expect(page("/areas/database").includes("/suites/db/sample")).toBe(true);
+        const suite = page("/suites/db/sample");
+        for (const text of ["The sample table", "<code>Q</code>", "source tree a4228602e", "DuckDB 1.5.6", "One CPU (2 threads)"]) {
+            expect(`${text} ${suite.includes(text)}`).toBe(`${text} true`);
+        }
+        expect(suite.includes("<b>No markup.</b>")).toBe(false);
+        // A newer record of the suite is shown, and the one before it stays in the database.
+        expect(post(utf8(Bench.encode(sampleRecord(5.0))), bearer).status).toBe(201);
+        expect(page("/suites/db/sample").includes(">4× better<")).toBe(true);
+        expect(ctx.db.trusted().from<BenchRecord>().rows()!.length).toBe(2);
+        expect(ctx.answer(Request("GET", "/suites/db/none", [], b"")).status).toBe(404);
+        expect(ctx.answer(Request("GET", "/areas/none", [], b"")).status).toBe(404);
+        // The first page was the LLM leaderboard: its links still open it.
+        const moved = ctx.answer(Request("GET", "/?view=pareto&model=qwen4-35b-a3b", [], b""));
+        expect(moved.status).toBe(308);
+        expect(Http.header(moved.headers, "location") ?? "").toBe("/llm?view=pareto&model=qwen4-35b-a3b");
+    } finally { cleanupDb(dbPath); }
 });

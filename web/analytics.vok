@@ -844,6 +844,16 @@ export type EntityViewData = {
 /** Loads all data for an entity detail page (`/models/{key}`, `/engines/{key}`, `/gpus/{key}`, `/users/{key}`). */
 export function loadEntityData(
     context: Table.Context, kind: string, key: string, initialFilter: Filter
+): Option<EntityViewData> {
+    // A fault of the database answers the page with its own status (not 404, as an entity that does not exist).
+    try { return entityData(context, kind, key, initialFilter); } catch (fault) {
+        context.meter.fault.store(fault);
+        return undefined;
+    }
+}
+
+function entityData(
+    context: Table.Context, kind: string, key: string, initialFilter: Filter
 ): Option<EntityViewData> throws Model.Rejection {
     const cat = loadCatalog(context);
     const meta = catalogMeta(context, cat);

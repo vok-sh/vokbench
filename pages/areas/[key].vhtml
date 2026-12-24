@@ -1,0 +1,36 @@
+<!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<script>
+import * as Pages from "@vok/app/pages";
+import * as Table from "@vok/app/table";
+import {BenchRecord} from "../../web/schema.vok";
+import * as Records from "../../web/records.vok";
+import * as View from "../../components/Records.vhtml";
+import * as EntityView from "../../components/EntityView.vhtml";
+
+export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
+
+function areaAt(c: Table.Context, name: string): Option<Records.Area> {
+    const named = Records.areaNamed(name);
+    if (named === undefined) { Pages.notFound(c); }
+    return named;
+}
+const key = params.get("key");
+const area = areaAt(context, key);
+const records = table<BenchRecord>();
+const found = Records.loaded(records.context)!;
+const lines = area === undefined ? [] : Records.inArea(found, area!).map((document): View.Line => View.suiteLine(document));
+</script>
+
+<title>{area !== undefined ? area!.title + " · VokBench" : "Area not found · VokBench"}</title>
+<template if={area === undefined}>{EntityView.notFoundSection("404 · Not Found", "Area not found", `VokBench has no area named "${key}".`)}</template>
+<div if={area !== undefined} class="bench-hub">
+    <nav class="b-crumbs"><a href="/">All areas</a>{" / "}<span>{area!.title}</span></nav>
+    <section class="b-hero">
+        <div class="b-hero-top">
+            <div><h1>{area!.title}</h1><p class="b-lede">{area!.about}</p></div>
+            <div if={key === "llm"} class="b-hero-actions"><a class="ui-button pri" href="/llm">Every LLM run, by model, engine and GPU</a></div>
+        </div>
+    </section>
+    {View.summary("Suite", lines)}
+</div>

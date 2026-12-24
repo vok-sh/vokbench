@@ -20,7 +20,7 @@ import * as Explorer from "./Explorer.vhtml";
             <h1 class="b-auth-h1">{heading}</h1>
             <p class="hint">{detail}</p>
             <div class="b-submit-actions b-center-actions">
-                <a class="ui-button pri" href="/">Back to Leaderboard</a>
+                <a class="ui-button pri" href="/llm">Back to the LLM runs</a>
                 <a class="ui-button" href="/advisor">Engine Advisor</a>
             </div>
         </div>
@@ -32,7 +32,7 @@ import * as Explorer from "./Explorer.vhtml";
     <template const={eng = e.engine}/>
     <div class="bench-hub">
         <nav class="b-crumbs" aria-label="Breadcrumb">
-            <a href="/">Leaderboard</a>{" / "}
+            <a href="/llm">LLM runs</a>{" / "}
             <a href={"/" + kindPath(e.kind)}>{kindLabel(e.kind, true)}</a>{" / "}
             <span>{e.title}</span>
         </nav>

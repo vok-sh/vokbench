@@ -9,7 +9,7 @@ import * as EntityView from "../../../components/EntityView.vhtml";
 export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
 
 const runsTbl = table<BenchRun>();
-const cat = Catalog.loadCatalog(runsTbl.context);
+const cat = Catalog.loadCatalog(runsTbl.context)!;
 const rows = Catalog.entityIndex(cat, "engine");
 </script>
 <title>Engines · VokBench</title>

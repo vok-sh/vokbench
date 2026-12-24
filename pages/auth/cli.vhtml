@@ -10,7 +10,7 @@ let code = "" @url;
 let done = false;
 let errMsg = "";
 
-const rt = runtimeFor(context);
+const rt = runtimeFor(context)!;
 const user = resolveContextUser(context, rt.auth);
 const pid = me.startsWith("person:") ? me.byteSlice(7, me.byteLength) : "";
 const nextPath = code !== "" ? `/auth/cli?code=${Http.encode(code)}` : "/auth/cli";

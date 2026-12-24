@@ -1,0 +1,21 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+import * as Bench from "vok/bench";
+import * as Http from "vok/http";
+import * as Pages from "@vok/app/pages";
+import * as Records from "../../../../web/records.vok";
+import {errJson} from "../../../../web/api_util.vok";
+
+export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
+
+/** The newest record of a suite, as `vok bench` wrote it. */
+export function GET(props: Pages.Props): Http.Response {
+    try {
+        const document = Records.loaded(props.context).get(props.params.get("suite"));
+        if (document === undefined) { return errJson(Http.STATUS_NOT_FOUND, "No record of this suite."); }
+        return Http.Response(Http.STATUS_OK, [
+            Http.Header("content-type", "application/json; charset=utf-8"), Http.Header("cache-control", "public, max-age=30")
+        ], utf8(Bench.encode(document)));
+    } catch (r) { return errJson(Http.STATUS_INTERNAL_ERROR, r.message); }
+}

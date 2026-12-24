@@ -1,0 +1,187 @@
+<!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<script>
+// Records as tables: a line for an area or a suite (Vok, the best rival, the factor, the day), and a suite's full tables.
+import * as Bench from "vok/bench";
+import * as Text from "vok/text";
+import {Html} from "vok/html";
+import {Markdown} from "@vok/app";
+import * as Records from "../web/records.vok";
+
+/** One line of a summary table. */
+export type Line = { key: string; title: string; href: string; documents: Vec<Bench.Published>; };
+
+export function suiteLine(document: Bench.Published): Line {
+    return { key: document.suite.replaceAll("/", "-"), title: document.title, href: `/suites/${document.suite}`, documents: [document] };
+}
+
+/** What a line shows of its first document: the row that speaks for it, and the comparison in that row. */
+type Shown = {
+    item: string; unit: string; ours: string; rival: string; rivalName: string; verdict: string; state: string; day: string;
+    tally: Records.Tally;
+};
+
+function shownOf(line: Line): Shown {
+    let out: Shown = {
+        item: "", unit: "", ours: "—", rival: "—", rivalName: "", verdict: "", state: "", day: "",
+        tally: Records.tallied(line.documents.map(document => Records.tallyOf(document)))
+    };
+    if (line.documents.length === 0) { return out; }
+    const document = line.documents[0];
+    const row = Records.headline(document);
+    if (row === undefined) { return out; }
+    out.item = plain(line.documents.length > 1 ? `${document.title}: ${row.item.title}` : row.item.title);
+    out.day = row.date;
+    const compared = Records.comparisons(document, row);
+    if (compared.length > 0) {
+        const first = compared[0];
+        out.ours = Bench.shown(first.ours, row.item.unit); out.rival = Bench.shown(first.rival, row.item.unit);
+        out.rivalName = document.name(first.rival.subject); out.verdict = Records.verdict(first); out.state = first.state;
+        return out;
+    }
+    for (const value of row.values) {
+        if (Records.isOwn(value.subject)) { out.ours = Bench.shown(value, row.item.unit); break; }
+    }
+    return out;
+}
+
+/** TEXT without the marks of inline code, for a cell. */
+function plain(text: string): string { return text.replaceAll("`", ""); }
+
+function stateClass(state: string): string {
+    return state === "ahead" ? "b-ahead" : state === "behind" ? "b-behind" : "";
+}
+
+export function tallyText(tally: Records.Tally): string {
+    if (Records.total(tally) === 0) { return "no rival measured"; }
+    let parts = [`ahead in ${tally.ahead}`];
+    if (tally.even > 0) { parts.push(`even in ${tally.even}`); }
+    parts.push(`behind in ${tally.behind}`);
+    return parts.join(", ");
+}
+
+/** The subjects that have a value in ROWS, in the document's order, Vok's first. */
+function columns(document: Bench.Published, rows: Vec<Bench.Row>): Vec<Bench.Subject> {
+    const used = document.subjects.filter(subject => rows.some(row => row.value(subject.id) !== undefined));
+    return [...used.filter(subject => Records.isOwn(subject.id)), ...used.filter(subject => !Records.isOwn(subject.id))];
+}
+
+/** The best value of ROW, by its text: every subject that has it is marked. */
+function isBest(row: Bench.Row, value: Bench.Value): bool {
+    if (row.values.length < 2 || (row.item.better !== "higher" && row.item.better !== "lower")) { return false; }
+    for (const other of row.values) {
+        if (row.item.better === "higher" ? other.value > value.value : other.value < value.value) { return false; }
+    }
+    return true;
+}
+
+function cellText(row: Bench.Row, subject: string): string {
+    const value = row.value(subject);
+    return value === undefined ? "—" : Bench.shown(value, row.item.unit);
+}
+
+function cellClass(row: Bench.Row, subject: string): string {
+    const value = row.value(subject);
+    return value !== undefined && isBest(row, value) ? "num b-best" : "num";
+}
+
+function factor(document: Bench.Published, row: Bench.Row): string {
+    return Records.comparisons(document, row).map(each => Records.verdict(each)).join(" · ");
+}
+
+function factorClass(document: Bench.Published, row: Bench.Row): string {
+    const compared = Records.comparisons(document, row);
+    return compared.length === 1 ? `num ${stateClass(compared[0].state)}` : "num";
+}
+
+/** The different values of FIELD in ROWS, in order. */
+function distinctOf(rows: Vec<Bench.Row>, field: (row: Bench.Row) => string): Vec<string> {
+    let some: Vec<string> = [];
+    for (const row of rows) { const text = field(row); if (text !== "" && !some.includes(text)) { some.push(text); } }
+    return some;
+}
+
+/** `Node v24.21.0, DuckDB 1.5.6`: the versions that a row's values name. */
+function versions(document: Bench.Published, rows: Vec<Bench.Row>): string {
+    let some: Vec<string> = [];
+    for (const row of rows) {
+        for (const value of row.values) {
+            if (value.version === "") { continue; }
+            const name = document.name(value.subject);
+            const text = value.version.startsWith(name) ? value.version : `${name}: ${value.version}`;
+            if (!some.includes(text)) { some.push(text); }
+        }
+    }
+    return some.join("; ");
+}
+
+type Part = { id: string; title: string; method: string; rows: Vec<Bench.Row>; };
+
+/** The tables of DOCUMENT: its groups in their order, and the rows of no group. */
+function parts(document: Bench.Published): Vec<Part> {
+    let made: Vec<Part> = [];
+    for (const group of document.groups) {
+        const rows = document.rows.filter(row => row.item.group === group.id);
+        if (rows.length > 0) { made.push({ id: group.id === "" ? "all" : group.id, title: group.title, method: group.method, rows }); }
+    }
+    const known = document.groups.map(group => group.id);
+    const rest = document.rows.filter(row => !known.includes(row.item.group));
+    if (rest.length > 0) { made.push({ id: "rows", title: document.title, method: "", rows: rest }); }
+    return made;
+}
+
+function prose(text: string): Html { return { markup: utf8(Markdown.html(text)) }; }
+</script>
+
+<template fn="lineCells(line: Line, s: Shown)">
+    <td><a class="b-index-name" href={line.href}><strong>{line.title}</strong></a><div class="b-subline">{s.item !== "" ? s.item : "Nothing recorded yet"}</div><div class="b-subline">{s.day}</div></td>
+    <td class="num"><strong>{s.ours}</strong></td>
+    <td class="num">{s.rival}<div if={s.rivalName !== ""} class="b-subline">{s.rivalName}</div></td>
+    <td class={"num " + stateClass(s.state)}>{s.verdict !== "" ? s.verdict : "—"}</td>
+    <td class="small b-wide">{tallyText(s.tally)}</td>
+</template>
+
+<template fn="summary(first: string, lines: Vec<Line>)" export>
+    <section class="ui-card b-section">
+        <div class="scrollx">
+            <table class="b-table b-table-plain b-lines">
+                <thead><tr><th>{first}</th><th class="num">Vok</th><th class="num">Best rival</th><th class="num">Vok is</th><th class="b-wide">All rows with a rival</th></tr></thead>
+                <tbody>
+                    <tr each={line of lines} data-k={"l-" + line.key}>{lineCells(line, shownOf(line))}</tr>
+                </tbody>
+            </table>
+        </div>
+    </section>
+</template>
+
+<template fn="tables(document: Bench.Published)" export>
+    <section each={part of parts(document)} class="ui-card b-section" id={part.id}>
+        <div class="in">
+            <h2 class="b-part">{part.title}</h2>
+            <div class="b-method small">{prose(part.method)}</div>
+        </div>
+        <div class="scrollx">
+            <table class="b-table b-table-plain">
+                <thead>
+                    <tr>
+                        <th>Row</th>
+                        <th each={subject of columns(document, part.rows)} class="num">{subject.name}</th>
+                        <th class="num">Vok is</th><th>Date and build</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr each={row of part.rows} data-k={"r-" + row.item.id}>
+                        <td>{plain(row.item.title)}<div class="b-subline">{row.item.better === "higher" ? "higher is better" : "lower is better"}</div><div if={row.note !== ""} class="b-subline">{plain(row.note)}</div></td>
+                        <td each={subject of columns(document, part.rows)} class={cellClass(row, subject.id)}>{cellText(row, subject.id)}</td>
+                        <td class={factorClass(document, row)}>{factor(document, row) !== "" ? factor(document, row) : "—"}</td>
+                        <td class="mono small">{row.date}<div class="b-subline">{Records.buildText(row.build)}</div><div if={row.source === "migrated"} class="b-subline">from an older page, not run by vok bench</div></td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+        <div class="in small muted">
+            <p each={machine of distinctOf(part.rows, row => row.machine)}>{"Machine: " + machine}</p>
+            <p if={versions(document, part.rows) !== ""}>{"Versions: " + versions(document, part.rows)}</p>
+        </div>
+    </section>
+</template>

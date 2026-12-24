@@ -17,12 +17,14 @@ import * as Cdp from "vok/cdp";
 import {Browser} from "vok/cdp";
 import * as Auth from "../web/auth.vok";
 import * as WebServer from "../web/server.vok";
+import * as Bench from "vok/bench";
+import * as Records from "../web/records.vok";
 
 const HOST = "vokbench.localhost";
 
 function verifyDesktop(b: mut Browser): void throws string {
     // 1. Verify every core route loads cleanly with zero horizontal overflow + VokBench brand logo loaded.
-    for (const path of ["/", "/?view=matrix", "/?view=pareto", "/?view=matrix&model=qwen3.8-flash-next", "/?view=matrix&model=qwen3.8-flash-next&best=all", "/?view=pareto&model=qwen3.8-flash-next&best=all", "/advisor?model=qwen4-35b-a3b", "/submit", "/methodology", "/models", "/engines/llama.cpp", "/engines/flashspec", "/runs/cur-fs-q38fn-pro6000-c64", "/runs/cur-ba-q38fn-5090-json", "/gpus/nvidia-geforce-rtx-5090"]) {
+    for (const path of ["/", "/areas/database", "/suites/db/sample", "/llm", "/llm?view=matrix", "/llm?view=pareto", "/llm?view=matrix&model=qwen3.8-flash-next", "/llm?view=matrix&model=qwen3.8-flash-next&best=all", "/llm?view=pareto&model=qwen3.8-flash-next&best=all", "/advisor?model=qwen4-35b-a3b", "/submit", "/methodology", "/models", "/engines/llama.cpp", "/engines/flashspec", "/runs/cur-fs-q38fn-pro6000-c64", "/runs/cur-ba-q38fn-5090-json", "/gpus/nvidia-geforce-rtx-5090"]) {
         b.goto(`http://${HOST}${path}`);
         b.until("document.readyState === 'complete' && !!document.querySelector('h1')", 20000);
         b.require("document.documentElement.scrollWidth <= window.innerWidth + 2");
@@ -42,7 +44,7 @@ function verifyDesktop(b: mut Browser): void throws string {
     b.require("document.body.innerText.includes('vokbench run')");
 
     // 3. Verify VokApp SPA navigation: ZERO full page reload, ZERO scroll jump, ZERO table column width jitter!
-    b.goto(`http://${HOST}/`);
+    b.goto(`http://${HOST}/llm`);
     b.until("document.querySelectorAll('.b-table tbody tr').length >= 10", 20000);
     // Mark the JS window context and scroll down to the table while keeping sort/tab controls in view.
     void(b.eval("window.__spaAlive = 42; window.scrollTo(0, 220);"));
@@ -101,7 +103,7 @@ function verifyDesktop(b: mut Browser): void throws string {
     console.log(`SPA filter + theme (${chosenTheme}) persistence ok`);
 
     // Verify Reset link restores <select name="model"> back to "" (VokApp morph <select> sync fix!).
-    b.tap("a.ui-button.sm[href='/']");
+    b.tap("a.ui-button.sm[href='/llm']");
     b.until("location.search === '' && document.querySelector('select[name=\"model\"]').value === ''", 10000);
     b.require("window.__spaAlive === 42");
     console.log("SPA Reset <select> sync ok");
@@ -130,7 +132,7 @@ function verifyDesktop(b: mut Browser): void throws string {
     console.log("Advisor All models (honest no-Recommended) ok");
 
     // Verify Matrix Standard vs All (+N Restricted) actually hides Restricted runs and reveals them via SPA without reload!
-    b.goto(`http://${HOST}/?view=matrix&model=qwen3.8-flash-next`);
+    b.goto(`http://${HOST}/llm?view=matrix&model=qwen3.8-flash-next`);
     b.until("!!document.querySelector('.b-matrix') && !!document.querySelector(\"a[href*='best=all']\")", 10000);
     void(b.eval("window.__spaAlive = 42;"));
     b.require("document.querySelector('a[href=\"/runs/cur-ba-q38fn-5090-json\"]').classList.contains('b-mcell-best')");
@@ -142,7 +144,7 @@ function verifyDesktop(b: mut Browser): void throws string {
     console.log("Matrix Standard (Restricted hidden, Basalt wins 5090) -> All (+6 Restricted, FlashSpec appears & wins PRO 6000) SPA ok");
 
     // Verify DeepSeek-V4.1-Flash: full-cap patched engines compete cleanly in Standard (zero Restricted pills, TensorFold wins 2x Spark), All reveals B200 Restricted
-    b.goto(`http://${HOST}/?view=matrix&model=deepseek-v4.1-flash`);
+    b.goto(`http://${HOST}/llm?view=matrix&model=deepseek-v4.1-flash`);
     b.until("!!document.querySelector('.b-matrix') && !!document.querySelector('a[href=\"/runs/cur-tf-dsv41-2xgb10-c4\"]')", 10000);
     void(b.eval("window.__spaAlive = 99;"));
     b.require("document.querySelector('a[href=\"/runs/cur-tf-dsv41-2xgb10-c4\"]').classList.contains('b-mcell-best')");
@@ -155,12 +157,12 @@ function verifyDesktop(b: mut Browser): void throws string {
     console.log("DeepSeek-V4.1-Flash Matrix Standard (M5 Max visible, B200 hidden) -> All (+5 Restricted reveals 4x B200) SPA ok");
 
     // Verify Matrix defaults to Qwen4-35B-A3B apples-to-apples, TTFT renders ms, and Solo scope filters C=1 cleanly
-    b.goto(`http://${HOST}/?view=matrix&sort=ttft`);
+    b.goto(`http://${HOST}/llm?view=matrix&sort=ttft`);
     b.until("!!document.querySelector('.b-matrix') && document.querySelector('select[name=\"model\"]').value === 'qwen4-35b-a3b' && document.querySelector('.b-mcell-val').textContent.includes('ms')", 10000);
     console.log("Matrix single-model default + TTFT mode ok");
 
     // Verify entity names open entity pages (zero reload), and a filter there stays on the entity page.
-    b.goto(`http://${HOST}/`);
+    b.goto(`http://${HOST}/llm`);
     b.until("!!document.querySelector('a.b-eng-name') && !!document.querySelector('a.b-hw-title')", 10000);
     void(b.eval("window.__spaAlive = 42;"));
     b.tap("a.b-eng-name");
@@ -176,7 +178,7 @@ function verifyDesktop(b: mut Browser): void throws string {
     console.log("SPA engine & GPU entity page links ok");
 
     // Verify cross-page SPA click to Run Detail page
-    b.goto(`http://${HOST}/`);
+    b.goto(`http://${HOST}/llm`);
     b.until("!!document.querySelector('a.b-run-link')", 10000);
     void(b.eval("window.__spaAlive = 42;"));
     b.tap("a.b-run-link");
@@ -189,9 +191,11 @@ function verifyDesktop(b: mut Browser): void throws string {
 function auditMobileViewport(b: mut Browser, label: string, shotDir: string): Vec<string> throws string {
     const routes = [
         { path: "/", slug: "home" },
-        { path: "/?view=matrix&model=qwen3.8-flash-next", slug: "matrix" },
-        { path: "/?view=matrix&model=qwen3.8-flash-next&best=all", slug: "matrix-all" },
-        { path: "/?view=pareto&model=qwen3.8-flash-next", slug: "pareto" },
+        { path: "/suites/db/sample", slug: "suite" },
+        { path: "/llm", slug: "llm" },
+        { path: "/llm?view=matrix&model=qwen3.8-flash-next", slug: "matrix" },
+        { path: "/llm?view=matrix&model=qwen3.8-flash-next&best=all", slug: "matrix-all" },
+        { path: "/llm?view=pareto&model=qwen3.8-flash-next", slug: "pareto" },
         { path: "/advisor?model=qwen4-35b-a3b", slug: "advisor" },
         { path: "/submit", slug: "submit" },
         { path: "/methodology", slug: "methodology" },
@@ -353,7 +357,7 @@ function verifyMobile(b: mut Browser, label: string, shotDir: string): void thro
         throw issues.join("\n  - ");
     }
     if (label === "mob390") {
-        b.goto(`http://${HOST}/`);
+        b.goto(`http://${HOST}/llm`);
         b.until("document.readyState === 'complete' && !!document.querySelector('.gb-menu-btn')", 15000);
         b.require("document.querySelector('.gb-menu-btn').offsetWidth > 0 && document.querySelector('.gb-links').offsetWidth === 0");
         b.tap(".gb-menu-btn");
@@ -364,6 +368,23 @@ function verifyMobile(b: mut Browser, label: string, shotDir: string): void thro
         b.require("!!document.querySelector('#gb-mobile-menu a[href=\"https://vok.sh\"]')");
         b.tap(".gb-menu-close");
     }
+}
+
+/** A record with a long table and wide cells. */
+function sampleRecord(): string {
+    let rows: Vec<Bench.Row> = [];
+    for (const i of range(0, 30)) {
+        rows.push({
+            item: { id: `q${i}`, group: "main", title: `Query ${i}: join three tables and group`, unit: "ms", better: "lower" }, size: "full",
+            date: "2026-12-23", machine: "One CPU (2 threads), 4 GB, Linux 7.0", build: "a4228602e", source: "run", note: "",
+            values: ["vokdb", "duckdb", "postgres"].map((id, at) => Bench.of(id, f64(i + at + 1) * 1000.0))
+        });
+    }
+    return Bench.encode({
+        suite: "db/sample", title: "A sample suite", goals: [], rows,
+        subjects: [{ id: "vokdb", name: "VokDB" }, { id: "duckdb", name: "DuckDB" }, { id: "postgres", name: "PostgreSQL" }],
+        groups: [{ id: "main", title: "The sample table", method: "Each query once." }]
+    });
 }
 
 function main(): i64 {
@@ -386,7 +407,8 @@ function main(): i64 {
         ingestToken: "token",
         allowFastAttest: true
     };
-    const bench = WebServer.createHostedApp(dbPath, "", cfg);
+    const bench = WebServer.createHostedApp(dbPath, "", cfg)!;
+    void(Records.publish(bench.db.trusted(), sampleRecord(), sys.time())!);
     const serverTask = Task.spawn((): i64 => {
         try { void(Http.serve(listener, (req: Http.Request): Http.Response => bench.answer(req))); } catch {}
         return 0;

@@ -10,7 +10,7 @@ import {runtimeFor} from "../../web/api_util.vok";
 let issuedToken = "";
 let authError = "";
 
-const rt = runtimeFor(context);
+const rt = runtimeFor(context)!;
 const user = resolveContextUser(context, rt.auth);
 const pid = me.startsWith("person:") ? me.byteSlice(7, me.byteLength) : "";
 const rawOrigin = Http.queryOf(request).get("origin").trim();

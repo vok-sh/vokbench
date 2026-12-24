@@ -464,6 +464,15 @@ code, pre, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-
 .b-dl dt { color: var(--color-muted); font-weight: 500; flex-shrink: 0; }
 .b-dl dd { margin: 0; text-align: right; color: var(--color-fg); word-break: break-word; }
 .b-section { margin-bottom: 16px; }
+.b-part { margin: 0 0 6px; font-size: var(--text-lg); }
+.b-method { max-width: 90ch; color: var(--color-muted); overflow-wrap: anywhere; }
+.b-method p { margin: 0 0 8px; }
+.b-lines { min-width: 0; }
+.b-lines td.num, .b-lines td.num .b-subline { white-space: nowrap; }
+@media (max-width: 640px) { .b-lines .b-wide { display: none; } .b-lines td, .b-lines th { padding-inline: 6px; } .b-lines td.num, .b-lines td.num .b-subline { white-space: normal; } }
+.b-table td.b-best { font-weight: 700; }
+.b-table td.b-ahead { font-weight: 700; color: var(--color-success); }
+.b-table td.b-behind { font-weight: 700; color: var(--color-warning); }
 .b-section h3 { margin: 0 0 10px; font-size: var(--text-lg); }
 .b-notes { margin: 10px 0 0; color: var(--color-muted); }
 

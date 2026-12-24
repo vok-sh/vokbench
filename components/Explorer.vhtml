@@ -57,13 +57,13 @@ import * as Conditions from "./Conditions.vhtml";
 
     <div if={x.lock === ""} class="b-presets" aria-label="Quick views">
         <span class="b-sort-label">Quick views:</span>
-        <a class={f.model === "qwen3.8-flash-next" && isMatrix ? "active" : ""} href="/?view=matrix&model=qwen3.8-flash-next" data-keep-scroll="">RTX PRO 6000 (Qwen3.8-FN)</a>
-        <a class={f.model === "qwen4-35b-a3b" && f.gpu === "nvidia-geforce-rtx-5090" ? "active" : ""} href="/?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-5090&sort=solo" data-keep-scroll="">RTX 5090 H2H</a>
-        <a class={f.scope === "solo" && f.vramMaxGb === 24 ? "active" : ""} href="/?scope=solo&vram_max=24&sort=solo" data-keep-scroll="">Consumer ≤24 GB (1×)</a>
-        <a class={f.os === "macOS" ? "active" : ""} href="/?os=macOS&sort=solo" data-keep-scroll="">Apple Silicon</a>
-        <a class={f.backend === "ROCm/HIP" ? "active" : ""} href="/?backend=ROCm%2FHIP&sort=solo" data-keep-scroll="">AMD ROCm</a>
-        <a class={f.model === "deepseek-r1" ? "active" : ""} href="/?model=deepseek-r1&sort=agg" data-keep-scroll="">DeepSeek-R1</a>
-        <a class={f.model === "gpt-oss-120b" ? "active" : ""} href="/?model=gpt-oss-120b&sort=solo" data-keep-scroll="">gpt-oss-120b</a>
+        <a class={f.model === "qwen3.8-flash-next" && isMatrix ? "active" : ""} href="/llm?view=matrix&model=qwen3.8-flash-next" data-keep-scroll="">RTX PRO 6000 (Qwen3.8-FN)</a>
+        <a class={f.model === "qwen4-35b-a3b" && f.gpu === "nvidia-geforce-rtx-5090" ? "active" : ""} href="/llm?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-5090&sort=solo" data-keep-scroll="">RTX 5090 H2H</a>
+        <a class={f.scope === "solo" && f.vramMaxGb === 24 ? "active" : ""} href="/llm?scope=solo&vram_max=24&sort=solo" data-keep-scroll="">Consumer ≤24 GB (1×)</a>
+        <a class={f.os === "macOS" ? "active" : ""} href="/llm?os=macOS&sort=solo" data-keep-scroll="">Apple Silicon</a>
+        <a class={f.backend === "ROCm/HIP" ? "active" : ""} href="/llm?backend=ROCm%2FHIP&sort=solo" data-keep-scroll="">AMD ROCm</a>
+        <a class={f.model === "deepseek-r1" ? "active" : ""} href="/llm?model=deepseek-r1&sort=agg" data-keep-scroll="">DeepSeek-R1</a>
+        <a class={f.model === "gpt-oss-120b" ? "active" : ""} href="/llm?model=gpt-oss-120b&sort=solo" data-keep-scroll="">gpt-oss-120b</a>
     </div>
 
     <form method="get" action={x.base} class="ui-card b-filters" data-keep-scroll="" aria-label="Filter benchmarks">

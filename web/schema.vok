@@ -238,6 +238,19 @@ export type BenchProfile = {
     updated: i64;
 };
 
+/** One record of a suite, as `vok bench` wrote it (vok.bench.v1). The newest one of a suite is shown; none is changed. */
+@Table("bench_records")
+@PublicRead
+export type BenchRecord = {
+    /** The SHA-256 of the document. */
+    @Key
+    id: string;
+    @Index("suite")
+    suite: string;
+    document: string;
+    published: i64;
+};
+
 /** Key-value metadata persisted in SQLite (e.g. applied seed_version for non-clobbering DB-first restarts). */
 @Table("bench_meta")
 export type BenchMeta = {

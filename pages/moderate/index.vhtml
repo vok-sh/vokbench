@@ -37,7 +37,7 @@ let modNote = "";
 let banner = "";
 
 const runsTbl = table<BenchRun>();
-const rt = runtimeFor(runsTbl.context);
+const rt = runtimeFor(runsTbl.context)!;
 const user = resolveContextUser(runsTbl.context, rt.auth);
 const isAdmin = user !== undefined && user!.admin;
 const q = Http.queryOf(request);
@@ -102,8 +102,8 @@ function filterModItems(cat: Catalog.Catalog, flagsByRun: Map<string, Vec<BenchF
     return list;
 }
 
-const cat = Catalog.loadCatalog(runsTbl.context, true);
-const meta = Catalog.catalogMeta(runsTbl.context, cat);
+const cat = Catalog.loadCatalog(runsTbl.context, true)!;
+const meta = Catalog.catalogMeta(runsTbl.context, cat)!;
 const flagsByRun = Catalog.allFlagsByRun(runsTbl.context.scoped!);
 const items = filterModItems(cat, flagsByRun, tab);
 </script>
@@ -118,7 +118,7 @@ const items = filterModItems(cat, flagsByRun, tab);
                 <p class="b-lede">Review flagged outliers, verify attested submissions, or add cited benchmarks from published internet reports (Reddit, GitHub, official engine docs).</p>
             </div>
             <div class="b-hero-actions">
-                <a class="ui-button" href="/">Back to Leaderboard</a>
+                <a class="ui-button" href="/llm">Back to the LLM runs</a>
             </div>
         </div>
     </section>

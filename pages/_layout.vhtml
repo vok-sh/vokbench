@@ -5,7 +5,7 @@ import {resolveContextUser} from "../web/auth.vok";
 import {runtimeFor} from "../web/api_util.vok";
 import {activeNavForPath} from "../components/BenchChrome.vhtml";
 
-const rt = runtimeFor(context);
+const rt = runtimeFor(context)!;
 const user = resolveContextUser(context, rt.auth);
 const isAdmin = user !== undefined && user!.admin;
 const activeNav = activeNavForPath(request.path);

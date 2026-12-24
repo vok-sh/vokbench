@@ -30,7 +30,8 @@ export function activeNavForPath(path: string): string {
     if (path.startsWith("/methodology")) { return "methodology"; }
     if (path.startsWith("/submit") || path.startsWith("/auth/")) { return "submit"; }
     if (path.startsWith("/moderate")) { return "moderate"; }
-    if (path === "/" || path.startsWith("/runs")) { return "leaderboard"; }
+    if (path.startsWith("/llm") || path.startsWith("/runs")) { return "llm"; }
+    if (path === "/" || path.startsWith("/areas") || path.startsWith("/suites")) { return "areas"; }
     return "";
 }
 </script>
@@ -73,7 +74,8 @@ export function activeNavForPath(path: string): string {
                 </div>
             </div>
             <nav class="gb-links" aria-label="Primary navigation">
-                <a class={navClass(activeNav, "leaderboard")} href="/">Leaderboard</a>
+                <a class={navClass(activeNav, "areas")} href="/">All areas</a>
+                <a class={navClass(activeNav, "llm")} href="/llm">LLM runs</a>
                 <a class={navClass(activeNav, "models")} href="/models">Models</a>
                 <a class={navClass(activeNav, "engines")} href="/engines">Engines</a>
                 <a class={navClass(activeNav, "gpus")} href="/gpus">GPUs</a>
@@ -89,7 +91,8 @@ export function activeNavForPath(path: string): string {
                     <button type="button" class="gb-menu-close" popovertarget="gb-mobile-menu" popovertargetaction="hide" aria-label="Close menu">✕</button>
                 </div>
                 <nav class="gb-drawer-links" aria-label="Mobile navigation">
-                    <a class={navClass(activeNav, "leaderboard")} href="/">Leaderboard</a>
+                    <a class={navClass(activeNav, "areas")} href="/">All areas</a>
+                    <a class={navClass(activeNav, "llm")} href="/llm">LLM runs</a>
                     <a class={navClass(activeNav, "models")} href="/models">Models</a>
                     <a class={navClass(activeNav, "engines")} href="/engines">Engines</a>
                     <a class={navClass(activeNav, "gpus")} href="/gpus">GPUs</a>
@@ -113,7 +116,7 @@ export function activeNavForPath(path: string): string {
     <bench-analytics></bench-analytics>
     <footer class="gb-footer">
         <div class="gb-footer-in">
-            <div><strong>VokBench</strong> · Open-Source LLM Inference Benchmark Platform (Apache-2.0)</div>
+            <div><strong>VokBench</strong> · Open benchmarks of all that Vok does (Apache-2.0)</div>
             <div class="gb-footer-links">
                 <a href="https://vok.sh" target="_blank" rel="noopener">vok.sh ↗</a>
                 <a href="https://github.com/vok-sh/vok" target="_blank" rel="noopener">github.com/vok-sh/vok ↗</a>

@@ -11,7 +11,7 @@ import {trackBadgeClass} from "../web/format.vok";
 export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
 
 const runsTbl = table<BenchRun>();
-const meta = Catalog.catalogMeta(runsTbl.context);
+const meta = Catalog.catalogMeta(runsTbl.context)!;
 </script>
 
 <title>Methodology &amp; API · VokBench</title>
@@ -30,6 +30,20 @@ const meta = Catalog.catalogMeta(runsTbl.context);
         </div>
     </section>
 
+    <section class="ui-card b-section" id="records">
+        <div class="in">
+            <h3>Records of the areas</h3>
+            <ul class="b-guide-list">
+                <li><strong>One format:</strong> <a href="https://vok.sh">Vok</a>'s own command <code>vok bench</code> measures each suite and writes a record (<code>vok.bench.v1</code>): each value with its machine, date, build, versions and method. The site shows that record, and nobody copies a number by hand.</li>
+                <li><strong>One row, one machine:</strong> values are compared only inside a row, where every side ran on the same machine, on the same day, by the same method.</li>
+                <li><strong>Losses stay:</strong> the counts hold every row that has a rival. Values within 2% of each other are even. A mean of other rows does not count again.</li>
+                <li><strong>The build is named:</strong> a release by its version, a source tree by its commit. A row that came from an older page, not from <code>vok bench</code>, says so.</li>
+                <li><strong>Try it:</strong> <code>vok bench list</code> shows the suites, and <code>vok bench compare SUITE</code> measures one on your machine beside the published values.</li>
+            </ul>
+        </div>
+    </section>
+
+    <h2>LLM runs</h2>
     <div class="b-cli-grid">
         <section class="ui-card">
             <div class="in">
@@ -66,7 +80,7 @@ const meta = Catalog.catalogMeta(runsTbl.context);
                     <tbody>
                         <tr each={tr of tracks()}>
                             <td><span class={trackBadgeClass(tr.id)}>{tr.label}</span></td>
-                            <td class="mono small"><a class="b-cell-link" href={"/?track=" + tr.id}>{"track=" + tr.id}</a></td>
+                            <td class="mono small"><a class="b-cell-link" href={"/llm?track=" + tr.id}>{"track=" + tr.id}</a></td>
                             <td>{tr.summary}</td>
                         </tr>
                     </tbody>
@@ -75,7 +89,7 @@ const meta = Catalog.catalogMeta(runsTbl.context);
             <ul class="b-guide-list b-top-gap">
                 <li><strong>Engine lineage (<code>Core</code> / <code>Overlay</code> / <code>Fork</code>):</strong> runtime overlays (such as <a href="/engines/flashspec">FlashSpec</a> on <a href="/engines/vllm">vLLM</a>) and forks (such as <a href="/engines/strata">Strata</a> and <a href="/engines/polystrata">PolyStrata</a> on <a href="/engines/llama.cpp">llama.cpp</a>) are tracked as distinct engines with clickable lineage so they never distort their upstream engine's baseline numbers.</li>
                 <li><strong>Fair Matrix &amp; Pareto filter (<code>Standard</code> vs <code>All</code>):</strong> by default (<code>Standard</code>), Matrix and Pareto compare practical serving runs — including community-patched builds, overlays, and text-only servers — while hiding <code>Restricted</code> profiles that distort real-world serving or auditability (<code>No Prefix Cache</code>, <code>Short Ctx</code> ≤16K, <code>Private Suite</code>). Toggle <strong>All (+N Restricted)</strong> (<code>?best=all</code>) to show and rank every run with zero exclusions.</li>
-                <li><strong>Pareto Frontier:</strong> the <a href="/?view=pareto">Pareto Frontier view</a> plots interactivity (per-user tok/s) against system throughput (aggregate tok/s), filtering out restricted profiles by default or plotting every run under <code>?best=all</code>.</li>
+                <li><strong>Pareto Frontier:</strong> the <a href="/llm?view=pareto">Pareto Frontier view</a> plots interactivity (per-user tok/s) against system throughput (aggregate tok/s), filtering out restricted profiles by default or plotting every run under <code>?best=all</code>.</li>
             </ul>
         </div>
     </section>
@@ -122,7 +136,7 @@ const meta = Catalog.catalogMeta(runsTbl.context);
                     <thead><tr><th>Workload</th><th>ID</th><th>What it measures</th></tr></thead>
                     <tbody>
                         <tr each={w of workloads()}>
-                            <td><a class="b-cell-link" href={"/?workload=" + Http.encode(w.id)}>{w.label}</a></td>
+                            <td><a class="b-cell-link" href={"/llm?workload=" + Http.encode(w.id)}>{w.label}</a></td>
                             <td class="mono small">{w.id}</td>
                             <td>{w.summary}</td>
                         </tr>
@@ -140,6 +154,8 @@ const meta = Catalog.catalogMeta(runsTbl.context);
                 <table class="b-table b-table-plain">
                     <thead><tr><th>Method</th><th>Endpoint</th><th>Description</th></tr></thead>
                     <tbody>
+                        <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/records" data-hard="">/api/v1/records</a></td><td>The suites that have a record, by area, with how often Vok is ahead, even and behind.</td></tr>
+                        <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/records/db/tpch" data-hard="">/api/v1/records/SUITE</a></td><td>The newest record of a suite, as <code>vok bench</code> wrote it.</td></tr>
                         <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/runs" data-hard="">/api/v1/runs</a></td><td>Filtered, sorted runs (<code>model</code>, <code>engine</code>, <code>engine_kind</code>, <code>gpu</code>, <code>track=standard|comparable|suite|serving|kernel|custom</code>, <code>best=all</code>, <code>user</code>, <code>versions=all</code>, <code>sort</code>, …).</td></tr>
                         <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/meta" data-hard="">/api/v1/meta</a></td><td>Catalog metadata: models, engines (with <code>engine_kind</code> &amp; <code>base_engine</code>), tracks, condition definitions, and workloads.</td></tr>
                         <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/advisor?model=qwen4-35b-a3b" data-hard="">/api/v1/advisor</a></td><td>Ranked Engine Advisor recommendations (<code>track=standard|comparable|suite|all</code>) with pros/cons and launch commands.</td></tr>

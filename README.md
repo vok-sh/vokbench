@@ -5,7 +5,9 @@
 
 # VokBench
 
-**VokBench is an open-source, cross-engine local LLM benchmark runner, hardware probe, correctness verifier, and public leaderboard**, live at [bench.vok.sh](https://bench.vok.sh).
+**VokBench is the benchmark site of [Vok](https://github.com/vok-sh/vok)**, live at [bench.vok.sh](https://bench.vok.sh): every area that Vok covers beside its best rival, where it wins and where it loses. Each number is a row of a record that `vok bench` wrote (`vok.bench.v1`) and names its machine, date, build and method.
+
+It is also **an open-source, cross-engine local LLM benchmark runner, hardware probe, correctness verifier, and public leaderboard**.
 
 Written end-to-end in [Vok](https://github.com/vok-sh/vok) (Apache-2.0) as a single native binary with zero Python dependencies.
 

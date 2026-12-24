@@ -16,8 +16,8 @@ import * as Conditions from "../components/Conditions.vhtml";
 export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
 
 const runsTbl = table<BenchRun>();
-const cat = Catalog.loadCatalog(runsTbl.context);
-const meta = Catalog.catalogMeta(runsTbl.context, cat);
+const cat = Catalog.loadCatalog(runsTbl.context)!;
+const meta = Catalog.catalogMeta(runsTbl.context, cat)!;
 const a = Input.advisorQueryFrom(Http.queryOf(request), "qwen4-35b-a3b");
 const cards = Analytics.advise(cat, a.model, a.gpu, a.vram, a.os, a.backend, a.useCase, a.track);
 </script>

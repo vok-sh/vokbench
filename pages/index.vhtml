@@ -1,74 +1,51 @@
 <!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script>
+import * as Bench from "vok/bench";
 import * as Http from "vok/http";
-import * as Text from "vok/text";
 import * as Pages from "@vok/app/pages";
-import * as Model from "@vok/model/data";
-import {BenchRun} from "../web/schema.vok";
-import * as Catalog from "../web/catalog_query.vok";
-import * as Analytics from "../web/analytics.vok";
+import * as Table from "@vok/app/table";
+import {BenchRecord} from "../web/schema.vok";
 import * as Input from "../web/input.vok";
-import * as Explorer from "../components/Explorer.vhtml";
+import * as Records from "../web/records.vok";
+import * as View from "../components/Records.vhtml";
 
 export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
 
-function resolvedHomeFilter(q: Http.Params, db: Model.Db): Catalog.Filter {
-    let f = Input.filterFromQuery(q, db);
-    if ((f.view === "matrix" || f.view === "pareto") && f.model === "" && !Input.hasQueryKey(q, "model")) {
-        f.model = "qwen4-35b-a3b";
-    }
-    f.user = "";
-    return f;
+/** This address was the LLM leaderboard: a link with one of its filters still opens it. */
+function toRuns(c: Table.Context, asked: Http.Request, query: Http.Params): bool {
+    if (!Input.hasFilter(query)) { return false; }
+    Pages.redirect(c, `/llm${asked.path.withoutPrefix(Http.pathOf(asked))}`, 308);
+    return true;
 }
-
-const runsTbl = table<BenchRun>();
-const cat = Catalog.loadCatalog(runsTbl.context);
-const meta = Catalog.catalogMeta(runsTbl.context, cat);
 const q = Http.queryOf(request);
-const f = resolvedHomeFilter(q, runsTbl.context.scoped!);
-const rows = Catalog.filterRuns(cat, f);
-const matrix = f.view === "matrix" ? Analytics.buildMatrix(rows, f.sort, f.track, cat, f.bestMode) : Analytics.emptyMatrix();
-const pareto = f.view === "pareto" ? Analytics.buildPareto(rows, f.track, cat, f.bestMode) : Analytics.emptyPareto();
+const moved = toRuns(context, request, q);
+const records = table<BenchRecord>();
+const found = moved ? new Map<string, Bench.Published>() : Records.loaded(records.context)!;
+const lines = Records.areas().map((area): View.Line => ({
+    key: area.key, title: area.title, href: `/areas/${area.key}`, documents: Records.inArea(found, area)
+}));
+const tally = Records.tallied(lines.map(line => Records.tallied(line.documents.map(each => Records.tallyOf(each)))));
 const notice = Input.authNoticeMessage(q.get("auth_notice").trim());
 </script>
 
-<title>VokBench — Cross-Engine LLM Inference Leaderboard</title>
+<title>VokBench — benchmarks of all that Vok does</title>
 <div class="bench-hub">
     <div if={notice !== ""} class="b-callout" role="status"><p>{notice}</p></div>
 
     <section class="b-hero">
         <div class="b-hero-top">
             <div>
-                <p class="b-eyebrow">Open Local LLM Benchmark Platform · Attested, Lab &amp; Cited</p>
-                <h1>Cross-Engine LLM Inference Leaderboard</h1>
-                <p class="b-lede">VokBench compares LLM engines on the same GPUs across Standardized Serving, In-Process Benches, and Restricted Profiles — with full disclosure of context, quantization, drafting, patches, and provenance. Run <code>vokbench run</code> to add yours.</p>
+                <p class="b-eyebrow">Measured with the same machine and method for each side</p>
+                <h1>Benchmarks of all that Vok does</h1>
+                <p class="b-lede">Each area beside its best rival, where Vok wins and where it loses. Across {string(found.size)} suites, Vok is {View.tallyText(tally)}.</p>
             </div>
             <div class="b-hero-actions">
-                <a class="ui-button pri" href="/advisor">Engine Advisor</a>
-                <a class="ui-button" href="/submit">Submit via Tool</a>
+                <a class="ui-button pri" href="/llm">LLM runs</a>
+                <a class="ui-button" href="/methodology">How it is measured</a>
             </div>
         </div>
-        <div class="b-kpis" aria-label="Database summary">
-            <div class="b-kpi"><strong>{Text.grouped(meta.totalRuns)}</strong><span>Active runs</span></div>
-            <div class="b-kpi"><strong>{Text.grouped(meta.verifiedRuns)}</strong><span>Verified</span></div>
-            <a class="b-kpi b-kpi-link" href="/models"><strong>{Text.grouped(meta.models.length)}</strong><span>Models →</span></a>
-            <a class="b-kpi b-kpi-link" href="/engines"><strong>{Text.grouped(meta.engines.length)}</strong><span>Engines →</span></a>
-            <a class="b-kpi b-kpi-link" href="/gpus"><strong>{Text.grouped(meta.gpus.length)}</strong><span>GPUs →</span></a>
-            <a class="b-kpi b-kpi-link" href="/users"><strong>{Text.grouped(meta.contributors)}</strong><span>Contributors →</span></a>
-        </div>
     </section>
 
-    {Explorer.explorer(meta, { f, base: "/", lock: "" }, rows, matrix, pareto)}
-
-    <section class="b-foot-strip ui-card">
-        <div class="in">
-            <h3>Attested Benchmarking Across Every Engine</h3>
-            <p class="hint">Sign in with GitHub and run the official CLI against {Catalog.engineNamesSummary(meta.allEngines, "or")}: <code>vokbench login &amp;&amp; vokbench run --url http://127.0.0.1:8000 --submit</code>.</p>
-            <p class="small muted">
-                <a href="/submit">Submit via Official Tool →</a>{" · "}
-                <a href="/methodology">Methodology &amp; API</a>
-            </p>
-        </div>
-    </section>
+    {View.summary("Area", lines)}
 </div>

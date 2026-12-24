@@ -1,0 +1,20 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+import * as Http from "vok/http";
+import * as Pages from "@vok/app/pages";
+import * as Records from "../../../../web/records.vok";
+import {noStoreJson, errJson, invalidateCatalog} from "../../../../web/api_util.vok";
+
+/** Keeps the document in the body, a record of `vok bench`, as the newest one of its suite. */
+export function POST(props: Pages.Props): Http.Response {
+    const body = props.request.body;
+    if (body.length > Records.MOST_DOCUMENT) { return errJson(Http.STATUS_CONTENT_TOO_LARGE, "The record is larger than 1 MiB."); }
+    if (!body.isUtf8(0, body.length)) { return errJson(Http.STATUS_BAD_REQUEST, "The record is not UTF-8."); }
+    try {
+        const suite = Records.checked(string(body)).suite;
+        const changed = Records.publish(props.context.scoped!.trusted(), string(body), sys.time());
+        if (changed) { invalidateCatalog(props.context); }
+        return noStoreJson({ ok: true, suite, changed }, changed ? Http.STATUS_CREATED : Http.STATUS_OK);
+    } catch (why: string) { return errJson(Http.STATUS_BAD_REQUEST, why); }
+}
