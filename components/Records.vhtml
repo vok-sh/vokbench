@@ -53,7 +53,7 @@ function stateClass(state: string): string {
 }
 
 export function tallyText(tally: Records.Tally): string {
-    if (Records.total(tally) === 0) { return "nothing else measured"; }
+    if (Records.total(tally) === 0) { return "no comparison from one run yet"; }
     let parts = [`ahead in ${tally.ahead}`];
     if (tally.even > 0) { parts.push(`even in ${tally.even}`); }
     parts.push(`behind in ${tally.behind}`);

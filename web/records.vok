@@ -241,18 +241,27 @@ export function withdraw(db: Data.Db, suite: string, now: i64): bool throws stri
     return true;
 }
 
-/** The newest document of each suite that is not withdrawn. */
-export function loaded(context: Table.Context): Map<string, Bench.Published> throws Model.Rejection {
-    let found = new Map<string, Bench.Published>(); let withdrawn: Vec<string> = [];
+/** The text of the newest document of each suite that is not withdrawn, as it was sent. */
+export function texts(context: Table.Context): Map<string, string> throws Model.Rejection {
+    let newest = new Map<string, string>();
     for (const row of Table.table<BenchRecord>(context, "published desc").rows()) {
-        if (found.has(row.suite) || withdrawn.includes(row.suite)) { continue; }
-        if (row.document === "") { withdrawn.push(row.suite); continue; }
-        try { found.set(row.suite, Bench.decode(row.document)); } catch (why) {
-            throw Model.rejection(500, `the record of ${row.suite} does not decode: ${why}`);
-        }
+        if (!newest.has(row.suite)) { newest.set(row.suite, row.document); }
     }
     const fault = context.meter.fault.load();
     if (fault.status >= 400) { throw fault; }
+    let shown = new Map<string, string>();
+    for (const [suite, document] of newest) { if (document !== "") { shown.set(suite, document); } }
+    return shown;
+}
+
+/** The newest document of each suite that is not withdrawn. */
+export function loaded(context: Table.Context): Map<string, Bench.Published> throws Model.Rejection {
+    let found = new Map<string, Bench.Published>();
+    for (const [suite, document] of texts(context)) {
+        try { found.set(suite, Bench.decode(document)); } catch (why) {
+            throw Model.rejection(500, `the record of ${suite} does not decode: ${why}`);
+        }
+    }
     return found;
 }
 

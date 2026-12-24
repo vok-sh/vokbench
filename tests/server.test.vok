@@ -1049,7 +1049,8 @@ test("records are published by an admin, kept as sent, and shown by area and sui
     const { ctx, dbPath } = freshContext("records");
     try {
         const bearer = [Header("authorization", "Bearer lab-ingest-token-xyz")];
-        const first = utf8(Bench.encode(sampleRecord(10.0)));
+        // A field that this build does not know stays in the record too.
+        const first = utf8(Bench.encode(sampleRecord(10.0)).replace("\"rows\": [", "\"later\": 1,\n  \"rows\": ["));
         const post = (body: bytes, headers: Vec<Header>): Http.Response => ctx.answer(Request("POST", "/api/v1/admin/records", headers, body));
         const page = (path: string): string => string(ctx.answer(Request("GET", path, [], b"")).body);
         expect(post(first, []).status).toBe(403);
