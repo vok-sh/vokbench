@@ -237,7 +237,7 @@ export function verifyAndConsume(
         throw "Missing server challenge_token. Obtain a fresh challenge from POST /api/v1/challenge before running the benchmark.";
     }
     // rename: keep (tool ids that the Vok /monitor client sends)
-    if (clientTool !== "vokbench-cli" && clientTool !== "gizstack-monitor" && clientTool !== "gizinfer-monitor") {
+    if (clientTool !== "vok-bench" && clientTool !== "vokbench-cli" && clientTool !== "gizstack-monitor" && clientTool !== "gizinfer-monitor") {
         throw "Unrecognized attestation client tool. Use the official vokbench CLI or Vok /monitor.";
     }
     const verified = Security.verifyClaims<ChallengeClaims>(challengeKey(secret), token);

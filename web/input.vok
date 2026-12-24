@@ -3,6 +3,7 @@
 
 // Pure HTTP request input parsing, filter normalization, notice-message helpers,
 // and typed wire-to-domain conversion via `common/wire.vok` (`Json.decode`).
+import {batchOf} from "./document.vok";
 import * as Http from "vok/http";
 import * as JsonMod from "vok/json";
 import * as Text from "vok/text";
@@ -229,7 +230,12 @@ export function advisorQueryFrom(q: Http.Params, defaultModel: string): AdvisorQ
 }
 
 export function decodeBatch(raw: string): SubmitBatchWire throws string {
-    return decodeSubmitBatchWire(raw);
+    const root = decodeSubmitBatchWire(raw);
+    const document = root.document;
+    if (document === undefined) { return root; }
+    let batch = batchOf(document);
+    batch.attestation = root.attestation;
+    return batch;
 }
 
 export function batchItems(root: SubmitBatchWire): Vec<SubmitRunWire> {

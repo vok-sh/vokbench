@@ -1,0 +1,147 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// The whole way of a run: `vok bench run ai/endpoint -- --submit` against a chat server that this test plays, sent to the real
+// site program. It needs a `vok` whose bench has the suite.
+import {expect, test} from "vok/test";
+import * as Http from "vok/http";
+import {Header, Request, Response} from "vok/http";
+import {spawnOptions} from "vok/system";
+import * as Task from "vok/task";
+import {Auth as AppAuth} from "@vok/app";
+import * as Auth from "../web/auth.vok";
+import * as WebServer from "../web/server.vok";
+import {BenchRun} from "../web/schema.vok";
+
+type Run = { code: i64; out: string; };
+function measured(server: i64, site: string, token: string): Run {
+    const vok = sys.environment("VOK_CLI") ?? "vok";
+    const options = { ...spawnOptions(), environment: [`VOK_BENCH_SITE=${site}`, `VOK_BENCH_TOKEN=${token}`] };
+    const r = sys.ranBounded(vok, [
+        "bench", "run", "ai/endpoint", "--", "--url", `http://127.0.0.1:${server}`, "--kv", "auto", "--draft", "none",
+        "--command", "vllm serve mock-qwen4-nv4", "--submit"
+    ], options, undefined, { milliseconds: 240000, outputBytes: 262144 });
+    return { code: r.code, out: `${r.out}${r.err}` };
+}
+test("vok bench measures a server, sends the run as its document, and a second run takes its place", () => {
+    // Embedded VokBench server
+    using tmpDir = sys.temporaryDir();
+    const dbPath = `${tmpDir.temporaryPath()}/vokbench-cli-e2e-${sys.time()}.db`;
+    const benchListener = sys.listen("127.0.0.1", 0);
+    const benchPort = benchListener.port();
+    const benchOrigin = `http://127.0.0.1:${benchPort}`;
+    const cfg: Auth.AuthConfig = {
+        origin: benchOrigin, secure: false,
+        secret: utf8("cli-e2e-secret-0123456789abcdef01234567"),
+        githubClientId: "gh", githubClientSecret: "sec",
+        githubAuthorizeUrl: "https://github.com/login/oauth/authorize",
+        githubTokenUrl: "https://github.com/login/oauth/access_token",
+        githubApiUrl: "https://api.github.com",
+        admins: ["maintainer"], ingestToken: "ci", allowFastAttest: true
+    };
+    const bench = WebServer.createHostedApp(dbPath, "", cfg);
+    const now = sys.time();
+    const pid = Auth.ensureGithubAccount(
+        bench.db.inSchema("auth"), bench.db, "9001", "benchdev", "Bench Dev",
+        "https://avatars.githubusercontent.com/u/9001?v=4", now
+    );
+    const cliToken = AppAuth.newApiToken(bench.db.inSchema("auth"), pid, "cli-test", 0, now);
+    const benchTask = Task.spawn((): i64 => {
+        try { void(Http.serve(benchListener, (req: Request): Response => bench.answer(req))); } catch {}
+        return 0;
+    });
+
+    // Embedded mock OpenAI SSE LLM server that dynamically computes arithmetic, JSON nonce, and NIAH needle!
+    const llmListener = sys.listen("127.0.0.1", 0);
+    const llmPort = llmListener.port();
+    const llmTask = Task.spawn((): i64 => {
+        try {
+            Http.serve(llmListener, (req: Request): Response => {
+                const path = Http.pathOf(req);
+                if (path === "/monitor/data") {
+                    return Http.json(200, utf8(`{"gpus":[{"power_w":100,"taken_bytes":10737418240},{"power_w":113,"taken_bytes":10737418240}],"models":[{"id":"other","live_gen_tps":9999999},{"id":"mock-qwen4-nv4","peak_gen_tps":9999999}]}`));
+                }
+                if (path === "/v1/models") {
+                    return Http.json(200, utf8(`{"object":"list","data":[{"id":"mock-qwen4-nv4","owned_by":"vllm"}]}`));
+                }
+                if (path === "/version") {
+                    return Http.json(200, utf8(`{"version":"0.8.5"}`));
+                }
+                if (path === "/v1/chat/completions") {
+                    const bodyText = string(req.body);
+                    let reply = "A deterministic streaming test answer for local LLM benchmark validation.";
+                    // Dynamically solve "Compute A * B + C."
+                    const compIdx = bodyText.indexOf("Compute ");
+                    if (compIdx >= 0) {
+                        const seg = bodyText.slice(compIdx + 8, compIdx + 36);
+                        const star = seg.indexOf(" * ");
+                        const plus = seg.indexOf(" + ");
+                        const dot = seg.indexOf(".");
+                        if (star > 0 && plus > star && dot > plus) {
+                            const a = parseInt(seg.slice(0, star).trim()) ?? 0;
+                            const b = parseInt(seg.slice(star + 3, plus).trim()) ?? 0;
+                            const c = parseInt(seg.slice(plus + 3, dot).trim()) ?? 0;
+                            reply = `${a * b + c}`;
+                        }
+                    } else if (bodyText.includes("JSON object")) {
+                        const intIdx = bodyText.indexOf("(integer ");
+                        let cnt = 42;
+                        if (intIdx >= 0) {
+                            const end = bodyText.indexOf(")", intIdx);
+                            if (end > intIdx) { cnt = parseInt(bodyText.slice(intIdx + 9, end).trim()) ?? 42; }
+                        }
+                        reply = `{"engine":"vllm","status":"ok","count":${cnt}}`;
+                    } else if (bodyText.includes("PRIORITY CALIBRATION RECORD")) {
+                        const pkIdx = bodyText.indexOf("passkey is ");
+                        if (pkIdx >= 0) {
+                            const end = bodyText.indexOf(".", pkIdx + 11);
+                            if (end > pkIdx) { reply = bodyText.slice(pkIdx + 11, end).trim(); }
+                        }
+                    }
+                    Task.sleep(bodyText.includes("35B MoE") ? 500 : 12);
+                    const sse = [
+                        `data: {"id":"cmpl-1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":${JSON.stringify(reply)}}}]}`,
+                        `data: {"id":"cmpl-1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":32,"completion_tokens":4,"total_tokens":36}}`,
+                        `data: [DONE]`,
+                        ""
+                    ].join("\n\n");
+                    return {
+                        status: 200,
+                        headers: [Header("content-type", "text/event-stream")],
+                        body: utf8(sse)
+                    };
+                }
+                return Http.text(404, "not found");
+            });
+        } catch {}
+        return 0;
+    });
+
+    try {
+        const first = measured(llmPort, benchOrigin, cliToken);
+        expect(first.code === 0 ? "" : first.out).toBe("");
+        const sent = bench.db.trusted().from<BenchRun>().filter((it) => it.submitterId === "github:9001").rows();
+        expect(sent.length >= 5).toBe(true);
+        const solo = sent.find(each => each.workload === "solo-conv")!;
+        expect(solo.modelSlug.includes("mock-qwen4")).toBe(true);
+        expect(solo.engineSlug).toBe("vllm");
+        expect(solo.engineVersion).toBe("v0.8.5");
+        expect(solo.quant).toBe("NVFP4");
+        expect(solo.exactPass).toBe(1);
+        expect(solo.attested).toBe(true);
+        expect(solo.watts).toBe(213);
+        expect(solo.vramUsedMib).toBe(20480);
+        expect(solo.command).toBe("vllm serve mock-qwen4-nv4");
+        expect(solo.decodeSoloX10 > 0).toBe(true);
+        // The same server measured again takes the place of its rows.
+        expect(measured(llmPort, benchOrigin, cliToken).code).toBe(0);
+        expect(bench.db.trusted().from<BenchRun>().filter((it) => it.submitterId === "github:9001").rows().length).toBe(sent.length);
+    } finally {
+        llmListener.dispose();
+        benchListener.dispose();
+        for (const p of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
+            if (sys.exists(p)) { try { void(sys.removeTree(p)); } catch {} }
+        }
+        void(llmTask); void(benchTask);
+    }
+});

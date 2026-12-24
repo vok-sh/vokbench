@@ -9,6 +9,7 @@
 import * as Bench from "vok/bench";
 import * as Text from "vok/text";
 import {BenchHardware, BenchRun} from "./schema.vok";
+import {SubmitBatchWire, SubmitRunWire} from "../common/wire.vok";
 
 /** The numbers of a workload: the id in the document, the title, the unit, and which way is better. */
 const METRICS: Vec<Bench.Item> = [
@@ -88,5 +89,39 @@ export function withDocument(row: BenchRun, document: Bench.Published): BenchRun
         cachedTokens: count("cached_tokens"), outputTokens: count("output_tokens"), exactPass: count("exact_pass"),
         decodeSoloX10: x10("solo"), decodeAggX10: x10("all"), prefillX10: x10("prefill"), ttftMs: whole("first"),
         watts: whole("power"), tokPerWX10: x10("per-watt"), vramUsedMib: whole("vram"), ramUsedMib: whole("ram")
+    };
+}
+
+/** The submission that the document TEXT of the suite ai/endpoint makes: one run for each workload that has a speed. */
+export function batchOf(text: string): SubmitBatchWire throws string {
+    const document = Bench.decode(text);
+    if (document.suite !== "ai/endpoint") { throw `a run of ${document.suite} is not one of a chat server`; }
+    const about = (name: string): string => Bench.fact(document.facts, name);
+    const count = (name: string): i64 => Text.parseI64(about(name)).valueOr(0);
+    let runs: Vec<SubmitRunWire> = [];
+    for (const group of document.groups) {
+        const rows = document.rows.filter(each => each.item.group === group.id && each.facts !== undefined);
+        if (rows.length === 0) { continue; }
+        const value = (metric: string): f64 => rows.find(each => each.item.id === `${group.id}/${metric}`)?.values[0].value ?? 0.0;
+        const said = (name: string): i64 => Text.parseI64(Bench.fact(rows[0].facts, name)).valueOr(0);
+        const slots = Math.maxI64(1, said("slots"));
+        const solo = value("solo"); const all = slots > 1 ? value("all") : solo;
+        const warm = said("warm_first_ms");
+        runs.push({
+            workload: group.id, slots, prompt_tokens: said("prompt_tokens"), cached_tokens: said("cached_tokens"),
+            output_tokens: said("output_tokens"), context_len: count("context"), decode_solo_tps: slots > 1 ? all / f64(slots) : solo,
+            decode_agg_tps: all, prefill_tps: value("prefill"), ttft_ms: i64(Math.round(value("first"))), decode_ms: said("decode_ms"),
+            wall_ms: said("wall_ms"), chunk_count: said("chunks"), watts: said("watts"), vram_used_mib: said("gpu_mib_used"),
+            notes: warm > 0 ? `First token with the prompt in the cache: ${warm} ms.` : undefined
+        });
+    }
+    if (runs.length === 0) { throw "the document has no measured workload"; }
+    return {
+        model: about("model"), engine: about("engine"), engine_version: about("engine_version"), quant: about("quantization"),
+        kv_format: about("kv_format"), draft_method: about("draft_method"), os: about("os"), os_version: about("os_version"),
+        backend: about("backend"), gpu_vendor: about("gpu_vendor"), gpu_model: about("gpu"), gpu_arch: about("gpu_arch"),
+        gpu_count: Math.maxI64(1, count("gpus")), vram_per_gpu_mib: count("gpu_mib"), cpu_model: about("cpu"),
+        host_ram_mib: count("ram_mib"), topology: about("topology"), suite_version: about("suite_version"),
+        command: about("command"), notes: about("notes"), measured_day: document.rows[0].date, runs
     };
 }
