@@ -13,7 +13,7 @@ import * as Text from "vok/text";
 import {
     BenchModel, BenchEngine, BenchHardware, BenchRun, BenchFlag,
     workloadLabel, sourceLabel, statusLabel, exactLabel, trackLabel,
-    isComparableTrack, isStandardRankTrack, parseConditions,
+    isComparableTrack, isStandardRankTrack, parseConditions, isRanked, measuredByUs, MEASURED_BY_US,
     engineKindLabel, engineLineageShort, canonicalEngineKind
 } from "./schema.vok";
 import {fmtTpsX10, fmtTpsShort, fmtVram, mibToGbRounded} from "../common/format.vok";
@@ -371,9 +371,12 @@ export function summarize(rows: Vec<RunView>): EntityStats {
     for (const v of rows) {
         const r = v.run;
         if (r.status === "verified") { s.verified += 1; }
-        if (r.decodeSoloX10 > s.bestSoloX10) { s.bestSoloX10 = r.decodeSoloX10; }
-        if (r.decodeAggX10 > s.bestAggX10) { s.bestAggX10 = r.decodeAggX10; }
-        if (r.prefillX10 > s.bestPrefillX10) { s.bestPrefillX10 = r.prefillX10; }
+        if (isRanked(r)) {
+            // The speed of one user alone: one stream among many is another thing.
+            if (r.slots === 1 && r.decodeSoloX10 > s.bestSoloX10) { s.bestSoloX10 = r.decodeSoloX10; }
+            if (r.decodeAggX10 > s.bestAggX10) { s.bestAggX10 = r.decodeAggX10; }
+            if (r.prefillX10 > s.bestPrefillX10) { s.bestPrefillX10 = r.prefillX10; }
+        }
         if (r.measuredDay !== "" && (s.firstDay === "" || r.measuredDay < s.firstDay)) { s.firstDay = r.measuredDay; }
         if (r.measuredDay > s.lastDay) { s.lastDay = r.measuredDay; }
     }
@@ -517,7 +520,9 @@ function versionGroupKey(r: BenchRun): string {
     return `${who.toLowerCase()}|${r.modelSlug}|${r.engineSlug}|${r.hardwareSlug}|${r.quant.toLowerCase()}|${r.workload.toLowerCase()}|${r.slots}|${tier}`;
 }
 
+/** Whether A stands for its configuration instead of B: a run that can be ranked before one that cannot, then the newer one. */
 function isNewerRun(a: BenchRun, b: BenchRun): bool {
+    if (isRanked(a) !== isRanked(b)) { return isRanked(a); }
     if (a.measuredDay !== b.measuredDay) { return a.measuredDay > b.measuredDay; }
     if (a.updated !== b.updated) { return a.updated > b.updated; }
     if (a.created !== b.created) { return a.created > b.created; }
@@ -564,7 +569,7 @@ export function filterRuns(cat: Catalog, f: Filter): Vec<RunView> {
         if (f.vramMaxGb > 0 && vramGb > f.vramMaxGb) { continue; }
         if (f.gpu !== "" && gpuSlug(v.hw.gpuModel) !== f.gpu) { continue; }
         if (qLo !== "") {
-            const hay = `${v.model.name} ${v.engine.name} ${r.engineVersion} ${v.hw.gpuModel} ${v.hw.os} ${v.hw.backend} ${r.quant} ${r.workload} ${r.suiteVersion} ${rTrack} ${r.conditions} ${r.notes} ${r.submitter} ${r.sourceLabel}`.toLowerCase();
+            const hay = `${v.model.name} ${v.engine.name} ${r.engineVersion} ${v.hw.gpuModel} ${v.hw.os} ${v.hw.backend} ${r.quant} ${r.workload} ${r.suiteVersion} ${rTrack} ${r.conditions} ${r.notes} ${r.submitter} ${r.sourceLabel} ${measuredByUs(r) ? MEASURED_BY_US : ""}`.toLowerCase();
             if (!hay.includes(qLo)) { continue; }
         }
         matched.push(v);
@@ -594,6 +599,8 @@ export function filterRuns(cat: Catalog, f: Filter): Vec<RunView> {
 
     const s = f.sort;
     out.sort((a, b) => {
+        // A run that nobody can repeat stands below all that somebody can.
+        if (s !== "newest" && isRanked(a.run) !== isRanked(b.run)) { return isRanked(a.run); }
         if (s === "solo") {
             return a.run.decodeSoloX10 !== b.run.decodeSoloX10 ? a.run.decodeSoloX10 > b.run.decodeSoloX10 : a.run.decodeAggX10 > b.run.decodeAggX10;
         }
@@ -671,7 +678,7 @@ export function inferenceSummaryWire(context: Table.Context): SummaryWire throws
         let idx: i64 = -1;
         for (const i of range(0, keys.length)) { if (keys[i] === k) { idx = i; break; } }
         const c1 = r.slots === 1 ? r.decodeSoloX10 : 0;
-        const std = isComparableTrack(r.track);
+        const std = isComparableTrack(r.track) && isRanked(r);
         if (idx < 0) {
             keys.push(k); bestC1.push(c1); bestPeak.push(r.decodeAggX10); bestPeakC.push(r.slots);
             bestTtft.push(r.ttftMs); hasStd.push(std); counts.push(1);
@@ -740,7 +747,7 @@ export type RunWire = {
 
 export function runWire(v: RunView): RunWire {
     const r = v.run;
-    const srcLbl = r.sourceLabel !== "" ? r.sourceLabel : sourceLabel(r.sourceKind);
+    const srcLbl = measuredByUs(r) ? MEASURED_BY_US : r.sourceLabel !== "" ? r.sourceLabel : sourceLabel(r.sourceKind);
     return {
         id: r.id, model_slug: v.model.slug, model: v.model.name, model_family: v.model.family, hf_repo: v.model.hfRepo,
         engine_slug: v.engine.slug, engine: v.engine.name, engine_kind: canonicalEngineKind(v.engine.engineKind),

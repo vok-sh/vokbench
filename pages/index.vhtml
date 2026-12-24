@@ -2,98 +2,21 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script>
 import * as Http from "vok/http";
-import * as Text from "vok/text";
 import * as Pages from "@vok/app/pages";
 import * as Table from "@vok/app/table";
 import * as Input from "../web/input.vok";
-import * as Results from "../web/results.vok";
-import * as Site from "../web/site.vok";
-import {Area} from "../web/subjects.vok";
-import {plural} from "../web/format.vok";
-import * as View from "../components/Results.vhtml";
+import * as LlmHome from "../components/LlmHome.vhtml";
 
 export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
 
-/** This address was the LLM leaderboard: a link with one of its filters still opens it. */
-function toRuns(c: Table.Context, asked: Http.Request, query: Http.Params): bool {
-    if (!Input.hasFilter(query)) { return false; }
+/** A link with a filter to this address opens the same view at /llm. */
+function toRuns(c: Table.Context, asked: Http.Request): bool {
+    if (!Input.hasFilter(Http.queryOf(asked))) { return false; }
     Pages.redirect(c, `/llm${asked.path.withoutPrefix(Http.pathOf(asked))}`, 308);
     return true;
 }
-
-type Card = { area: Area; rows: i64; products: i64; suites: i64; board: Option<Results.Board>; runs: i64; };
-
-/** An area in short. Its board is the one with the most products that got a place, and of those the one with the most rows. */
-function cardOf(site: Site.Site, area: Area): Card {
-    const lines = site.lines.filter(line => line.area === area.key); const own = lines.filter(line => line.key !== "");
-    let suites: Vec<string> = []; let best: Option<Results.Board> = undefined; let most: i64 = 0; let widest: i64 = 0;
-    for (const line of own) { if (!suites.includes(line.suite)) { suites.push(line.suite); } }
-    for (const board of Results.boards(own, own)) {
-        const n = board.ranks.filter(each => each.place > 0).length;
-        if (n > most || (n === most && n > 0 && board.compared > widest)) { most = n; widest = board.compared; best = board; }
-    }
-    return { area, rows: lines.length, products: Results.tallies(lines, "product").length, suites: suites.length, board: best, runs: area.key === "llm" ? site.runs : 0 };
-}
-const q = Http.queryOf(request);
-const moved = toRuns(context, request, q);
-const site: Site.Site = moved ? { subjects: { areas: [], products: new Map() }, lines: [], runs: 0 } : Site.loadSite(context)!;
-const cards = site.subjects.areas.map(area => cardOf(site, area));
-const products = Results.tallies(site.lines, "product");
-const machines = Results.tallies(site.lines, "machine");
-const open = Site.askOf(request, Site.NO_LOCK);
-const newest = Results.filtered(site.lines.filter(line => line.key !== "" && line.entries.length > 1), { ...open, sort: "newest" }).slice(0, 6);
-const values = site.lines.reduce((sum, line) => sum + line.entries.length, 0);
-const notice = Input.authNoticeMessage(q.get("auth_notice").trim());
+const moved = toRuns(context, request);
+const h = LlmHome.load(context, request)!;
 </script>
-
-<title>VokBench: compare the speed of software, with the evidence</title>
-<div class="bench-hub">
-    <div if={notice !== ""} class="b-callout" role="status"><p>{notice}</p></div>
-
-    <section class="b-hero">
-        <div class="b-hero-top">
-            <div>
-                <h1>Compare software by measurement</h1>
-                <p class="b-lede">Databases, web servers, languages, LLM engines and more. Look up any product, see who it was measured against, on which machine and how, and open every value behind a place.</p>
-            </div>
-            <div class="b-hero-actions">
-                <a class="ui-button pri" href="/submit">Send your results</a>
-                <a class="ui-button" href="/methodology">How it is measured</a>
-            </div>
-        </div>
-        <form class="b-find" method="get" action="/results" role="search">
-            <input type="hidden" name="view" value="values"/>
-            <input type="search" name="q" placeholder="Try a product, a suite or a machine" aria-label="Search all results"/>
-            <button class="ui-button pri" type="submit">Search</button>
-        </form>
-        <div class="b-kpis" aria-label="What the site holds">
-            <a class="b-kpi b-kpi-link" href="/results"><strong>{Text.grouped(values)}</strong><span>Values</span></a>
-            <a class="b-kpi b-kpi-link" href="/products"><strong>{Text.grouped(products.length)}</strong><span>Products</span></a>
-            <a class="b-kpi b-kpi-link" href="/machines"><strong>{Text.grouped(machines.length)}</strong><span>Machines</span></a>
-            <a class="b-kpi b-kpi-link" href="/llm"><strong>{Text.grouped(site.runs)}</strong><span>LLM runs</span></a>
-        </div>
-    </section>
-
-    <div class="b-areas">
-        <section each={card of cards} class="ui-card b-area" data-k={"a-" + card.area.key}>
-            <h2 class="b-part"><a class="b-cell-link" href={"/areas/" + card.area.key}>{card.area.title}</a></h2>
-            <p class="small muted">{card.area.about}</p>
-            <template if={card.board !== undefined}>
-                <p class="small b-area-suite">{card.board!.head.suiteTitle + (card.board!.head.groupTitle !== card.board!.head.suiteTitle ? ": " + card.board!.head.groupTitle : "") + ", " + View.unitText(card.board!.head)}</p>
-                <ol class="b-top">
-                    <li each={rank of card.board!.ranks.slice(0, 3)}><span class={rank.place === 1 ? "b-rank b-rank-1" : "b-rank"}>{rank.place > 0 ? string(rank.place) : "–"}</span><a class="b-cell-link" href={View.productHref(rank.product)}>{rank.name}</a><strong>{rank.factor > 0.0 ? Results.times(rank.factor) : ""}</strong></li>
-                </ol>
-            </template>
-            <p if={card.board === undefined && card.rows > 0} class="small b-area-suite">No leaderboard yet: no two products were measured together in one run.</p>
-            <p if={card.rows === 0} class="small b-area-suite">No results yet. <a href="/submit">Send the first ones</a>.</p>
-            <p if={card.rows > 0} class="small b-area-foot"><a href={"/areas/" + card.area.key}>{plural(card.suites, "suite") + ", " + plural(card.products, "product")}</a><template if={card.runs > 0}>{" · "}<a href="/llm">{plural(card.runs, "LLM run")}</a></template></p>
-        </section>
-    </div>
-    <p class="small muted">The factor is a product's distance to the best value, as a geometric mean over the rows of that leaderboard. 1.00× is the best in every row.</p>
-
-    <template if={newest.length > 0}>
-        <h2 class="b-part b-top-gap">Newest comparisons</h2>
-        <div class="b-lines-grid"><template each={line of newest}>{View.lineCard(line)}</template></div>
-        <p class="b-more"><a class="ui-button" href="/results?view=values&sort=newest">All results, newest first</a></p>
-    </template>
-</div>
+<title>VokBench: how fast LLM engines run on your GPU</title>
+<template if={!moved}>{LlmHome.home(h)}</template>

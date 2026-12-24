@@ -1,7 +1,15 @@
 <!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script>
+import * as Http from "vok/http";
+import {CHECKING} from "../web/records.vok";
 import * as EntityView from "../components/EntityView.vhtml";
+
+/** The addresses of comparisons that are off the site while each number and each word in them is checked. */
+const WITHHELD = ["areas", "suites", "products", "machines", "results"];
+const checking = WITHHELD.includes(Http.pathOf(request).split("/")[1]);
 </script>
-<title>Page not found · VokBench</title>
-{EntityView.notFoundSection("404 · Not Found", "Page not found", "The page you requested does not exist on VokBench.")}
+<meta if={checking} name="robots" content="noindex"/>
+<title>{checking ? "We are checking these comparisons · VokBench" : "Page not found · VokBench"}</title>
+<template if={checking}>{EntityView.notFoundSection("Not published now", "We are checking these comparisons again", CHECKING)}</template>
+<template if={!checking}>{EntityView.notFoundSection("404 · Not Found", "Page not found", "The page you requested does not exist on VokBench.")}</template>

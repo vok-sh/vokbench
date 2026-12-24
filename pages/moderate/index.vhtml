@@ -201,7 +201,7 @@ const records = filterRecords(Submissions.sent(runsTbl.context, true)!, tab);
     <section each={record of records} data-k={"rec-" + record.id} class="ui-card b-section">
         <div class="in">
             <div class="b-badges"><span class={statusBadgeClass(record.status)}>{statusLabel(record.status)}</span><span class="b-chip">Record</span><span if={record.flagCount > 0} class="b-pill b-flagged">{string(record.flagCount) + " flag(s)"}</span></div>
-            <h3 class="b-mod-title"><a href={"/suites/" + record.suite + "?origin=submitted&by=" + record.submitter}>{record.suite + " by @" + record.submitter}</a></h3>
+            <h3 class="b-mod-title">{record.suite + " by @" + record.submitter}</h3>
             <p class="muted small mono">{isoDay(record.created) + " · " + string(record.document.byteLength) + " bytes · " + record.id}</p>
             <p if={record.moderationNote !== ""} class="small muted"><strong>Note:</strong> {record.moderationNote}</p>
             <details class="b-flag-fold small"><summary>The document</summary><pre class="scrollx"><code>{record.document}</code></pre></details>

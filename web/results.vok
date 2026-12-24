@@ -17,7 +17,7 @@ import {Json, parse} from "vok/json";
 import * as Text from "vok/text";
 import * as Task from "vok/task";
 import {isoDay, slugify} from "../common/format.vok";
-import {workloadLabel, workloads, conditionLabel, parseConditions, trackLabel} from "./schema.vok";
+import {workloadLabel, workloads, conditionLabel, parseConditions, trackLabel, isRanked, measuredByUs} from "./schema.vok";
 import {RunView, gpuShortLabel, fmtVram, userHandle, fmtCtxShort} from "./catalog_query.vok";
 import {Subjects, Product, areaOf, known, placeOf, productFrom, safeLink} from "./subjects.vok";
 
@@ -183,13 +183,14 @@ function hardwareLabel(v: RunView): string {
     return [gpuShortLabel(v.hw), fmtVram(v.hw.vramPerGpuMib, v.hw.gpuCount), v.hw.os, v.hw.backend].filter(each => each !== "" && each !== "—").join(", ");
 }
 
-/** The lines of the LLM runs RUNS: one for each model, workload, metric, hardware, track and origin. */
+/** The lines of the LLM runs RUNS that somebody can repeat: one for each model, workload, metric, hardware, track and origin. */
 export function fromRuns(all: Subjects, runs: Vec<RunView>): Vec<Line> {
     let order: Vec<string> = []; let made = new Map<string, Line>(); let seen: i64 = 0;
     for (const v of runs) {
         const r = v.run;
         seen += 1; if ((seen & 31) === 0) { Task.pause(); }
-        const origin = r.sourceKind === "internal" ? "measured" : (r.sourceKind === "curated" ? "cited" : "submitted");
+        if (!isRanked(r)) { continue; }
+        const origin = measuredByUs(r) ? "measured" : (r.sourceKind === "curated" ? "cited" : "submitted");
         const suite = `llm/${v.model.slug}`; const track = r.track !== "" ? r.track : "serving"; const machine = hardwareLabel(v);
         for (const metric of METRICS) {
             const value = metricOf(v, metric.id);

@@ -4,7 +4,7 @@
 import * as Http from "vok/http";
 import * as Text from "vok/text";
 import {
-    workloads, workloadLabel, trackLabel, engineLineageShort
+    workloads, workloadLabel, trackLabel, engineLineageShort, isRanked, rankGap, measuredByUs
 } from "../web/schema.vok";
 import {
     RunView, CatalogMeta,
@@ -21,6 +21,13 @@ import {
     cellPrimaryValue, formatPowerDetail, displaySourceText
 } from "../web/format.vok";
 import * as Conditions from "./Conditions.vhtml";
+
+/** How many pairs of a model and a machine ROWS holds: engines are comparable only inside one. */
+function setups(rows: Vec<RunView>): i64 {
+    let seen = new Set<string>();
+    for (const v of rows) { seen.add(`${v.model.slug}|${v.hw.slug}`); }
+    return seen.size();
+}
 </script>
 
 <template fn="explorer(meta: CatalogMeta, x: Ex, rows: Vec<RunView>, matrix: HardwareMatrix, pareto: ParetoChart)" export>
@@ -51,14 +58,14 @@ import * as Conditions from "./Conditions.vhtml";
             </div>
         </div>
         <div class="muted small">
-            {string(rows.length) + (f.allVersions ? " matching runs (all versions)" : " matching runs (latest per config)")}
+            {"Showing " + string(rows.length) + " of " + Text.grouped(meta.totalRuns) + " runs" + (f.allVersions ? "" : ". Older versions of the same set-up are left out")}
         </div>
     </div>
 
     <div if={x.lock === ""} class="b-presets" aria-label="Quick views">
         <span class="b-sort-label">Quick views:</span>
         <a class={f.model === "qwen3.8-flash-next" && isMatrix ? "active" : ""} href="/llm?view=matrix&model=qwen3.8-flash-next" data-keep-scroll="">RTX PRO 6000 (Qwen3.8-FN)</a>
-        <a class={f.model === "qwen4-35b-a3b" && f.gpu === "nvidia-geforce-rtx-5090" ? "active" : ""} href="/llm?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-5090&sort=solo" data-keep-scroll="">RTX 5090 H2H</a>
+        <a class={f.model === "qwen4-35b-a3b" && f.gpu === "nvidia-geforce-rtx-5090" ? "active" : ""} href="/llm?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-5090&sort=solo" data-keep-scroll="">RTX 5090 (Qwen4)</a>
         <a class={f.scope === "solo" && f.vramMaxGb === 24 ? "active" : ""} href="/llm?scope=solo&vram_max=24&sort=solo" data-keep-scroll="">Consumer ≤24 GB (1×)</a>
         <a class={f.os === "macOS" ? "active" : ""} href="/llm?os=macOS&sort=solo" data-keep-scroll="">Apple Silicon</a>
         <a class={f.backend === "ROCm/HIP" ? "active" : ""} href="/llm?backend=ROCm%2FHIP&sort=solo" data-keep-scroll="">AMD ROCm</a>
@@ -113,7 +120,7 @@ import * as Conditions from "./Conditions.vhtml";
             </select>
             <select name="source" aria-label="Source provenance" data-send="">
                 <option value="">All sources</option>
-                <option value="internal" selected={f.source === "internal"}>Vendor Run</option>
+                <option value="internal" selected={f.source === "internal"}>Lab runs of the makers of Vok</option>
                 <option value="cli" selected={f.source === "cli"}>CLI Attested</option>
                 <option value="monitor" selected={f.source === "monitor"}>/monitor</option>
                 <option value="curated" selected={f.source === "curated"}>Cited External</option>
@@ -144,7 +151,7 @@ import * as Conditions from "./Conditions.vhtml";
             <div class="b-sort-bar" aria-label="Sort benchmarks">
                 <span class="b-sort-label">Sort:</span>
                 <a class={f.sort === "" || f.sort === "agg" ? "active" : ""} href={filterHref(x, "agg", f.view)} data-keep-scroll="">Aggregate tok/s</a>
-                <a class={f.sort === "solo" ? "active" : ""} href={filterHref(x, "solo", f.view)} data-keep-scroll="">Solo tok/s</a>
+                <a class={f.sort === "solo" ? "active" : ""} href={filterHref(x, "solo", f.view)} data-keep-scroll="">Each user, tok/s</a>
                 <a class={f.sort === "prefill" ? "active" : ""} href={filterHref(x, "prefill", f.view)} data-keep-scroll="">Prefill</a>
                 <a class={f.sort === "ttft" ? "active" : ""} href={filterHref(x, "ttft", f.view)} data-keep-scroll="">TTFT</a>
                 <a class={f.sort === "newest" ? "active" : ""} href={filterHref(x, "newest", f.view)} data-keep-scroll="">Newest</a>
@@ -158,6 +165,7 @@ import * as Conditions from "./Conditions.vhtml";
     </form>
 
     <div class="b-results-wrap" data-k="results">
+        <p if={!isPareto && !isMatrix && setups(rows) > 1} class="b-callout">{"This list holds " + string(setups(rows)) + " different pairs of a model and a machine. Its order does not say which engine is faster: choose one model and one GPU for that."}</p>
         <section if={rows.length === 0} class="ui-card b-empty">
             <h3>No matching benchmark runs</h3>
             <p class="hint">Try loosening a filter, switching comparability track to All Tracks, or benchmarking your machine with the official CLI.</p>
@@ -342,7 +350,7 @@ import * as Conditions from "./Conditions.vhtml";
                     <thead>
                         <tr>
                             <th>Model &amp; Config</th><th>Engine</th><th>Hardware &amp; OS</th><th>Workload</th>
-                            <th class="num"><a class={f.sort === "solo" ? "b-th-sort active" : "b-th-sort"} href={filterHref(x, "solo", f.view)} data-keep-scroll="">Solo (1 req)</a></th>
+                            <th class="num"><a class={f.sort === "solo" ? "b-th-sort active" : "b-th-sort"} href={filterHref(x, "solo", f.view)} data-keep-scroll="">Each user</a></th>
                             <th class="num"><a class={f.sort === "" || f.sort === "agg" ? "b-th-sort active" : "b-th-sort"} href={filterHref(x, "agg", f.view)} data-keep-scroll="">Aggregate</a></th>
                             <th class="num"><a class={f.sort === "prefill" ? "b-th-sort active" : "b-th-sort"} href={filterHref(x, "prefill", f.view)} data-keep-scroll="">Prefill / TTFT</a></th>
                             <th>Source</th>
@@ -384,8 +392,9 @@ import * as Conditions from "./Conditions.vhtml";
                                 <a class="b-wl-label b-cell-link" href={patchFilter(x, "workload", r.run.workload)} data-keep-scroll="" title={"Filter by " + workloadLabel(r.run.workload)}>{workloadLabel(r.run.workload)}</a>
                                 <div class="b-subline mono">{"C=" + string(r.run.slots) + (r.run.contextLen > 0 ? " · " + Text.grouped(r.run.contextLen) + " ctx" : "")}</div>
                             </td>
-                            <td class="num b-metric c-metric" data-label="Solo tok/s">
+                            <td class="num b-metric c-metric" data-label={r.run.slots > 1 ? "Each of " + string(r.run.slots) + " users" : "One user alone"}>
                                 <a class="b-metric-link" href={runHref(r.run)} title="Open run details"><strong>{fmtTpsShort(r.run.decodeSoloX10)}</strong></a>
+                                <div class="b-subline">{r.run.slots > 1 ? "each of " + string(r.run.slots) + " users" : "one user alone"}</div>
                                 <div if={r.run.decodeSoloX10 > 0} class="b-bar"><span class="b-bar-fill b-bar-solo" style={"--fill:" + string(barPct(r.run.decodeSoloX10, maxSolo)) + "%"}></span></div>
                             </td>
                             <td class="num b-metric c-metric" data-label="Aggregate">
@@ -402,6 +411,7 @@ import * as Conditions from "./Conditions.vhtml";
                                 <div class="b-badges">
                                     <a if={r.run.status !== "flagged" && r.run.status !== "removed"} class={provenanceBadgeClass(r.run) + " b-pill-link"} href={patchFilter(x, "source", r.run.sourceKind)} data-keep-scroll="" title={"Filter by " + provenanceBadgeLabel(r.run)}>{provenanceBadgeLabel(r.run)}</a>
                                     <span if={r.run.status === "flagged" || r.run.status === "removed"} class={provenanceBadgeClass(r.run)}>{provenanceBadgeLabel(r.run)}</span>
+                                    <span if={!isRanked(r.run)} class="b-pill b-unverified" title={"Not said: " + rankGap(r.run)}>Not ranked</span>
                                     <span if={r.run.status === "unverified" && !r.run.attested && r.run.sourceKind !== "internal" && r.run.sourceKind !== "curated"} class="b-pill b-unverified">Unverified</span>
                                 </div>
                                 <div class="b-subline">
@@ -409,7 +419,7 @@ import * as Conditions from "./Conditions.vhtml";
                                         <img if={r.run.submitterAvatar !== ""} class="gb-avatar-xs" src={r.run.submitterAvatar} alt={login} width="15" height="15"/>
                                         <span>{r.run.submitter}</span>
                                     </a>
-                                    <a if={r.run.sourceUrl !== ""} class="b-src-link" href={r.run.sourceUrl} target="_blank" rel="noopener nofollow">{displaySourceText(r.run) + " ↗"}</a>
+                                    <a if={r.run.sourceUrl !== ""} class="b-src-link" href={r.run.sourceUrl} target="_blank" rel="noopener nofollow">{(measuredByUs(r.run) ? "Source" : displaySourceText(r.run)) + " ↗"}</a>
                                     <span if={login === "" && r.run.sourceUrl === ""}>{r.run.submitter !== "" ? r.run.submitter : displaySourceText(r.run)}</span>
                                 </div>
                                 <div class="b-subline mono">

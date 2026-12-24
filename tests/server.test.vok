@@ -19,7 +19,7 @@ import * as Store from "../web/store.vok";
 import * as Normalize from "../web/normalize.vok";
 import * as Catalog from "../web/catalog_query.vok";
 import * as Analytics from "../web/analytics.vok";
-import {BenchRecord, BenchRun} from "../web/schema.vok";
+import {BenchRecord, BenchRun, isRanked, rankGap} from "../web/schema.vok";
 import * as Bench from "vok/bench";
 import * as Records from "../web/records.vok";
 import * as Results from "../web/results.vok";
@@ -541,7 +541,7 @@ test("VokApp SPA shell, hashed kernel script, brand SVGs, and admin curated sour
         const pages = [
             "/", "/llm", "/llm?view=matrix", "/llm?view=pareto", "/llm?view=matrix&model=qwen3.8-flash-next", "/llm?view=matrix&model=qwen3.8-flash-next&best=all", "/llm?view=pareto&model=qwen3.8-flash-next", "/llm?view=pareto&model=qwen3.8-flash-next&best=all",
             "/llm?track=comparable&model=qwen3.8-flash-next", "/advisor?model=qwen4-35b-a3b", "/advisor?model=qwen3.8-flash-next", "/advisor?model=qwen3.8-flash-next&track=all", "/submit", "/methodology",
-            "/models", "/engines", "/gpus", "/users", "/areas/database", "/areas/llm",
+            "/models", "/engines", "/gpus", "/users",
             "/models/qwen4-35b-a3b", "/models/qwen4-35b-a3b?view=matrix", "/models/qwen3.8-flash-next", "/models/qwen3.8-flash-next?view=matrix", "/models/qwen3.8-flash-next?view=pareto", "/models/qwen3.6-35b-a3b", "/models/qwen3.6-35b-a3b?view=matrix",
             "/engines/llama.cpp", "/engines/flashspec", "/engines/exllamav2", "/engines/exllamav3", "/engines/tensorfold", "/engines/rustingstrata",
             "/gpus/nvidia-geforce-rtx-5090", "/gpus/nvidia-geforce-rtx-5090?sort=solo&quant=NVFP4",
@@ -1083,16 +1083,13 @@ test("areas and products are data that a sync changes on a live site", () => {
     const { ctx, dbPath } = freshContext("subjects");
     try {
         const bearer = [Header("authorization", "Bearer lab-ingest-token-xyz")];
-        const page = (path: string): string => string(ctx.answer(Request("GET", path, [], b"")).body);
-        expect(page("/areas/storage").includes("No results yet")).toBe(true);
         const sent = ctx.answer(Request("POST", "/api/v1/admin/catalog", bearer, utf8("{\"areas\":[{\"key\":\"quantum\",\"title\":\"Quantum\",\"about\":\"Qubits.\",\"suites\":[],\"folders\":[\"q\"]}],\"products\":[{\"id\":\"duckdb\",\"name\":\"DuckDB\",\"license\":\"X-1\",\"link\":\"javascript:1\"}]}")));
         expect(sent.status).toBe(200);
-        expect(page("/areas/quantum").includes("Qubits.")).toBe(true);
         expect(ctx.answer(Request("POST", "/api/v1/admin/records", bearer, utf8(Bench.encode({ ...sampleRecord(1.0), suite: "q/sample" })))).status).toBe(201);
-        expect(page("/areas/quantum").includes("A sample suite")).toBe(true);
-        const product = page("/products/duckdb");
-        expect(product.includes("X-1")).toBe(true);
-        expect(product.includes("javascript:1")).toBe(false);
+        const site = Site.loadSite(tableCtx(ctx));
+        expect(site.lines.find(line => line.suite === "q/sample")!.area).toBe("quantum");
+        const product = Site.productAt(site, "duckdb")!;
+        expect(`${product.license} ${product.link.includes("javascript")}`).toBe("X-1 false");
     } finally { cleanupDb(dbPath); }
 });
 
@@ -1100,7 +1097,6 @@ test("a signed-in person sends a record: it stands apart, unverified, until a mo
     const { ctx, dbPath } = freshContext("submissions");
     try {
         const token = issueTestUserToken(ctx);
-        const page = (path: string): string => string(ctx.answer(Request("GET", path, [], b"")).body);
         const post = (document: Bench.Published, challenge: string, auth: bool = true): Http.Response => ctx.answer(Request("POST", "/api/v1/records",
             auth ? [Header("authorization", `Bearer ${token}`), Header("vokbench-challenge", challenge)] : [], utf8(Bench.encode(document))));
         const fresh = (): string => getFreshChallenge(ctx).field("token").text();
@@ -1124,17 +1120,15 @@ test("a signed-in person sends a record: it stands apart, unverified, until a mo
         expect(kept.status).toBe(201);
         expect(post(mine, challenge).status).toBe(409);
         expect(post(mine, fresh()).status).toBe(200);
-        const suite = page("/suites/db/sample");
-        for (const text of ["My laptop", "@alice", "Not verified", "One CPU"]) { expect(`${text} ${suite.includes(text)}`).toBe(`${text} true`); }
+        const sent = Site.loadSite(tableCtx(ctx)).lines.find(line => line.machine === "My laptop")!;
+        expect(`${sent.by} ${sent.origin} ${sent.status}`).toBe("alice submitted unverified");
         // The record of the site is still the suite's own.
-        expect(string(ctx.answer(Request("GET", "/api/v1/records/db/sample", [], b"")).body)).toBe(Bench.encode(official));
-        expect(page("/users/alice").includes("A sample suite")).toBe(true);
+        expect(Records.documents(tableCtx(ctx)).find(row => row.suite === "db/sample")!.document).toBe(Bench.encode(official));
         // A value far above the site's own on the same machine waits; so does a suite that the site does not have.
         const wild = post({ ...official, rows: [{ ...official.rows[0], values: official.rows[0].values.map((each): Bench.Value => ({ ...each, value: each.value / 100.0 })) }] }, fresh());
         expect(string(wild.body)).toContain("\"status\":\"flagged\"");
         const unknown = post({ ...mine, suite: "db/invented" }, fresh());
         expect(unknown.status).toBe(201);
-        expect(ctx.answer(Request("GET", "/suites/db/invented", [], b"")).status).toBe(404);
         const id = JsonMod.parseBytes(unknown.body)!.field("id").text(); const db = ctx.db.trusted();
         expect(Submissions.moderate(db, id, "verify", "", "@maintainer", sys.time())!).toBe("verified");
         const own = JsonMod.parseBytes(kept.body)!.field("id").text();
@@ -1159,32 +1153,38 @@ test("a cited row needs its source, and is ranked under its own mark", () => {
     } finally { cleanupDb(dbPath); }
 });
 
-test("records are published by an admin, kept as sent, and shown by area and suite", () => {
+test("records are published by an admin, kept as sent, and not shown while they are checked", () => {
     const { ctx, dbPath } = freshContext("records");
     try {
         const bearer = [Header("authorization", "Bearer lab-ingest-token-xyz")];
         // A field that this build does not know stays in the record too.
         const first = utf8(Bench.encode(sampleRecord(10.0)).replace("\"rows\": [", "\"later\": 1,\n  \"rows\": ["));
         const post = (body: bytes, headers: Vec<Header>): Http.Response => ctx.answer(Request("POST", "/api/v1/admin/records", headers, body));
-        const page = (path: string): string => string(ctx.answer(Request("GET", path, [], b"")).body);
+        const held = (suite: string): Option<string> => Records.documents(tableCtx(ctx))!.find(row => row.suite === suite)?.document;
         expect(post(first, []).status).toBe(403);
-        expect(page("/areas/database").includes("A sample suite")).toBe(false);
         expect(post(first, bearer).status).toBe(201);
         // The same record again changes nothing.
         expect(post(first, bearer).status).toBe(200);
         expect(post(b"{}", bearer).status).toBe(400);
         expect(post(utf8(Bench.encode({ ...sampleRecord(1.0), suite: "../x" })), bearer).status).toBe(400);
         expect(post(utf8(Bench.encode({ ...sampleRecord(1.0), rows: [] })), bearer).status).toBe(400);
-        expect(ctx.answer(Request("GET", "/api/v1/records/db/sample", [], b"")).body).toEqual(first);
-        const home = page("/");
-        expect(home.includes("Compare software by measurement")).toBe(true);
-        expect(home.includes("DuckDB")).toBe(true);
-        expect(page("/areas/database").includes("/suites/db/sample")).toBe(true);
-        const suite = page("/suites/db/sample");
-        for (const text of ["The sample table", "source tree a4228602e", "1.5.6", "One CPU (2 threads)"]) {
-            expect(`${text} ${suite.includes(text)}`).toBe(`${text} true`);
+        expect(held("db/sample")!).toBe(string(first));
+        const home = string(ctx.answer(Request("GET", "/", [], b"")).body);
+        expect(home.includes("The makers of <a href=\"https://vok.sh\">Vok</a> run this site, and Vok is one of the engines on it.")).toBe(true);
+        const advisor = (path: string): string => string(ctx.answer(Request("GET", path, [], b"")).body);
+        expect(advisor("/advisor").includes("#1") && !advisor("/advisor").includes("have no order here")).toBe(true);
+        expect(advisor("/advisor?gpu=").includes("have no order here") && !advisor("/advisor?gpu=").includes("#1")).toBe(true);
+        expect(home.includes("different pairs of a model and a machine")).toBe(false);
+        expect(string(ctx.answer(Request("GET", "/llm?model=&sort=agg", [], b"")).body)).toContain("different pairs of a model and a machine");
+        for (const path of ["/areas/database", "/suites/db/sample", "/products", "/products/duckdb", "/machines", "/machines/one-cpu", "/results", "/results?view=versus", "/results/none/x"]) {
+            const answer = ctx.answer(Request("GET", path, [], b"")); const text = string(answer.body);
+            expect(`${path} ${answer.status} ${text.includes("We are checking these comparisons again before we publish them")} ${text.includes("noindex")} ${text.includes("A sample")}`).toBe(`${path} 404 true true false`);
+            expect(home.includes(`href="${path}`)).toBe(false);
         }
-        expect(suite.includes("<b>No markup.</b>")).toBe(false);
+        for (const path of ["/api/v1/records", "/api/v1/records/db/sample"]) {
+            const answer = ctx.answer(Request("GET", path, [], b""));
+            expect(`${answer.status} ${string(answer.body).includes("We are checking")}`).toBe("404 true");
+        }
         // A comparison that no run measured is refused, and a value of Vok alone from an older page is not one.
         const hand = (id: string, values: Vec<Bench.Value>): Bench.Row => ({ ...sampleRow(id, "ms", "lower", values), source: "migrated" });
         const mixed = post(utf8(Bench.encode({ ...sampleRecord(10.0), rows: [hand("fast", [Bench.of("vokdb", 1.0), Bench.of("duckdb", 9.0)])] })), bearer);
@@ -1200,21 +1200,48 @@ test("records are published by an admin, kept as sent, and shown by area and sui
         // A withdrawn record leaves the pages, and its suite can be published again.
         const withdraw = (headers: Vec<Header>): Http.Response => ctx.answer(Request("DELETE", "/api/v1/admin/records/db/older", headers, b""));
         expect(withdraw([]).status).toBe(403);
-        expect(page("/areas/database").includes("/suites/db/older")).toBe(true);
+        expect(held("db/older") !== undefined).toBe(true);
         expect(string(withdraw(bearer).body)).toContain("\"changed\":true");
         expect(string(withdraw(bearer).body)).toContain("\"changed\":false");
-        expect(page("/areas/database").includes("/suites/db/older")).toBe(false);
-        expect(ctx.answer(Request("GET", "/api/v1/records/db/older", [], b"")).status).toBe(404);
+        expect(held("db/older") === undefined).toBe(true);
         // A newer record of the suite is shown, and the one before it stays in the database.
         expect(post(utf8(Bench.encode(sampleRecord(5.0))), bearer).status).toBe(201);
-        expect(string(ctx.answer(Request("GET", "/api/v1/records", [], b"")).body)).toContain("\"ahead\":1,\"even\":1,\"behind\":2");
+        expect(held("db/sample")!).toBe(Bench.encode(sampleRecord(5.0)));
         expect(ctx.db.trusted().from<BenchRecord>().rows()!.filter(row => row.suite === "db/sample").length).toBe(2);
-        expect(ctx.answer(Request("GET", "/suites/db/none", [], b"")).status).toBe(404);
-        expect(ctx.answer(Request("GET", "/areas/none", [], b"")).status).toBe(404);
-        for (const path of ["/products/none", "/machines/none", "/results/none/x"]) { expect(ctx.answer(Request("GET", path, [], b"")).status).toBe(404); }
         // The first page was the LLM leaderboard: its links still open it.
         const moved = ctx.answer(Request("GET", "/?view=pareto&model=qwen4-35b-a3b", [], b""));
         expect(moved.status).toBe(308);
         expect(Http.header(moved.headers, "location") ?? "").toBe("/llm?view=pareto&model=qwen4-35b-a3b");
+    } finally { cleanupDb(dbPath); }
+});
+
+test("a run says who measured it, and one that nobody can repeat has no place", () => {
+    const { ctx, dbPath } = freshContext("whose");
+    try {
+        const send = (engineName: string, who: string, sourceKind: string, agg: f64, version: string, quant: string, command: string): BenchRun => Store.submit(ctx.db, {
+            modelName: "Qwen4-35B-A3B", modelHfRepo: "", engineName, engineVersion: version, quant, kvFormat: "Q8", draftMethod: "none", os: "Linux", osVersion: "",
+            backend: "CUDA", gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 4080", gpuArch: "", gpuCount: 1, vramPerGpuMib: 16376, cpuModel: "", hostRamMib: 0, topology: "",
+            workload: "parallel-4x", suiteVersion: "suite-v1", promptTokens: 64, cachedTokens: 0, outputTokens: 256, contextLen: 32768, slots: 4, decodeSolo: agg / 4.0, decodeAgg: agg,
+            prefillTps: 0.0, ttftMs: 60, watts: 0, tokPerW: 0.0, exactPass: 1, vramUsedMib: 0, ramUsedMib: 0, command, notes: "", submitter: who, submitterId: who === "" ? "" : `github:${who}`,
+            submitterAvatar: "", sourceKind, sourceLabel: sourceKind === "internal" ? "Vendor Run" : "CLI", sourceUrl: "", attested: sourceKind === "cli", measuredDay: "2026-12-20", verified: true
+        }, sys.time(), true)!.run;
+        const lab = send("Basalt", "", "internal", 400.0, "v1", "NVFP4", "basalt serve");
+        const maker = send("SGLang", "@Twenim", "cli", 300.0, "v1", "NVFP4", "sglang serve");
+        const other = send("vLLM", "@someone", "cli", 200.0, "v1", "NVFP4", "vllm serve");
+        const bare = [send("llama.cpp", "@a", "cli", 900.0, "", "NVFP4", "x"), send("ExLlamaV3", "@b", "cli", 901.0, "v1", "", "x"), send("TensorRT-LLM", "@c", "cli", 902.0, "v1", "NVFP4", "")];
+        const label = (id: string): string => JsonMod.parseBytes(ctx.answer(Request("GET", `/api/v1/runs/${id}`, [], b"")).body)!.field("source_label").text();
+        expect([lab, maker, other].map(run => label(run.id))).toEqual(["Measured by the makers of Vok", "Measured by the makers of Vok", "CLI"]);
+        expect(bare.map(run => rankGap(run))).toEqual(["engine version", "quantization", "command"]);
+        const page = string(ctx.answer(Request("GET", "/llm?gpu=nvidia-geforce-rtx-4080", [], b"")).body);
+        expect(page.includes("Vendor Run")).toBe(false);
+        expect(page.includes("Measured by the makers of Vok")).toBe(true);
+        expect(page.includes("each of 4 users")).toBe(true);
+        const list = Catalog.filterRuns(Catalog.loadCatalog(tableCtx(ctx))!, Catalog.entityFilter("gpu", "nvidia-geforce-rtx-4080"));
+        expect(list.filter(v => isRanked(v.run)).map(v => v.run.id)).toEqual([lab.id, maker.id, other.id]);
+        expect(list.slice(0, 3).every(v => isRanked(v.run))).toBe(true);
+        const advised = Analytics.advise(Catalog.loadCatalog(tableCtx(ctx))!, "qwen4-35b-a3b", "nvidia-geforce-rtx-4080", 0, "", "", "batched");
+        expect(advised.map(card => card.bestRunId)).toEqual([lab.id, maker.id, other.id]);
+        expect(advised[0].bestSoloSlots).toBe(4);
+        expect(string(ctx.answer(Request("GET", `/runs/${bare[2].id}`, [], b"")).body)).toContain("it does not say its command");
     } finally { cleanupDb(dbPath); }
 });

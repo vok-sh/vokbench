@@ -8,7 +8,7 @@ import * as Pages from "@vok/app/pages";
 import {
     BenchRun, BenchFlag,
     parseConditions, conditionLabel, conditionSummary,
-    sourceLabel, statusLabel
+    sourceLabel, statusLabel, measuredByUs, MEASURED_BY_US
 } from "./schema.vok";
 import {
     RunView, Filter, CatalogMeta, EntityStats,
@@ -176,8 +176,8 @@ export function useCaseOptions(): Vec<{ id: string; label: string; }> {
 export function provenanceBadgeClass(r: BenchRun): string {
     if (r.status === "flagged") { return "b-pill b-flagged"; }
     if (r.status === "removed") { return "b-pill b-removed"; }
+    if (measuredByUs(r)) { return "b-pill b-src-internal b-pill-long"; }
     if (r.attested) { return "b-pill b-attested"; }
-    if (r.sourceKind === "internal") { return "b-pill b-src-internal"; }
     if (r.sourceKind === "curated") { return "b-pill b-src-curated"; }
     return statusBadgeClass(r.status);
 }
@@ -185,8 +185,8 @@ export function provenanceBadgeClass(r: BenchRun): string {
 export function provenanceBadgeLabel(r: BenchRun): string {
     if (r.status === "flagged") { return "Flagged"; }
     if (r.status === "removed") { return "Removed"; }
+    if (measuredByUs(r)) { return MEASURED_BY_US; }
     if (r.attested) { return "Attested"; }
-    if (r.sourceKind === "internal") { return "Vendor Run"; }
     if (r.sourceKind === "curated") { return "Cited"; }
     return statusLabel(r.status);
 }
@@ -248,8 +248,8 @@ export function formatTokensTriple(p: i64, c: i64, o: i64): string {
 }
 
 export function displaySourceText(r: BenchRun): string {
-    if (r.sourceLabel !== "") { return r.sourceLabel; }
-    return sourceLabel(r.sourceKind);
+    if (measuredByUs(r)) { return MEASURED_BY_US; }
+    return r.sourceLabel !== "" ? r.sourceLabel : sourceLabel(r.sourceKind);
 }
 
 export function plural(n: i64, one: string): string {

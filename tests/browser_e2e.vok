@@ -24,7 +24,7 @@ const HOST = "vokbench.localhost";
 
 function verifyDesktop(b: mut Browser): void throws string {
     // 1. Verify every core route loads cleanly with zero horizontal overflow + VokBench brand logo loaded.
-    for (const path of ["/", "/areas/database", "/areas/storage", "/suites/db/sample", "/results?view=values", "/results?view=versus", "/results?view=history", "/products", "/products/duckdb", "/machines", "/machines/one-cpu", "/llm", "/llm?view=matrix", "/llm?view=pareto", "/llm?view=matrix&model=qwen3.8-flash-next", "/llm?view=matrix&model=qwen3.8-flash-next&best=all", "/llm?view=pareto&model=qwen3.8-flash-next&best=all", "/advisor?model=qwen4-35b-a3b", "/submit", "/methodology", "/models", "/engines/llama.cpp", "/engines/flashspec", "/runs/cur-fs-q38fn-pro6000-c64", "/runs/cur-ba-q38fn-5090-json", "/gpus/nvidia-geforce-rtx-5090"]) {
+    for (const path of ["/", "/areas/database", "/llm", "/llm?view=matrix", "/llm?view=pareto", "/llm?view=matrix&model=qwen3.8-flash-next", "/llm?view=matrix&model=qwen3.8-flash-next&best=all", "/llm?view=pareto&model=qwen3.8-flash-next&best=all", "/advisor?model=qwen4-35b-a3b", "/submit", "/methodology", "/models", "/engines/llama.cpp", "/engines/flashspec", "/runs/cur-fs-q38fn-pro6000-c64", "/runs/cur-ba-q38fn-5090-json", "/gpus/nvidia-geforce-rtx-5090"]) {
         b.goto(`http://${HOST}${path}`);
         b.until("document.readyState === 'complete' && !!document.querySelector('h1')", 20000);
         b.require("document.documentElement.scrollWidth <= window.innerWidth + 2");
@@ -57,7 +57,7 @@ function verifyDesktop(b: mut Browser): void throws string {
 
     // Click Solo tok/s sort pill directly (without scrollIntoView) -> MUST update URL via pushState WITHOUT reloading window and WITHOUT jumping scroll!
     void(b.eval("document.querySelector(\".b-sort-bar a[href*='sort=solo']\").click()"));
-    b.until("location.search.includes('sort=solo') && document.querySelector('.b-sort-bar a.active').textContent.includes('Solo')", 10000);
+    b.until("location.search.includes('sort=solo') && document.querySelector('.b-sort-bar a.active').textContent.includes('Each user')", 10000);
     b.require("window.__spaAlive === 42");
     const scrollAfterSort = b.eval("Math.round(window.scrollY)").valueOr(Json.number(0.0)).numberOr(0.0);
     if (scrollAfterSort < scrollStart - 4.0 || scrollAfterSort > scrollStart + 4.0) {
@@ -85,7 +85,7 @@ function verifyDesktop(b: mut Browser): void throws string {
     b.require("window.__spaAlive === 42");
 
     // Change Model filter dropdown (<select data-send>) -> SPA GET form submit without reload!
-    void(b.eval("const s = document.querySelector('select[name=\"model\"]'); s.value = 'qwen4-35b-a3b'; s.dispatchEvent(new Event('change', { bubbles: true }));"));
+    void(b.eval("document.querySelector('select[name=\"gpu\"]').value = 'nvidia-geforce-rtx-5090'; const s = document.querySelector('select[name=\"model\"]'); s.value = 'qwen4-35b-a3b'; s.dispatchEvent(new Event('change', { bubbles: true }));"));
     b.until("location.search.includes('model=qwen4-35b-a3b')", 10000);
     b.require("window.__spaAlive === 42");
     b.require("document.body.innerText.includes('3,662')");
@@ -104,7 +104,7 @@ function verifyDesktop(b: mut Browser): void throws string {
 
     // Verify Reset link restores <select name="model"> back to "" (VokApp morph <select> sync fix!).
     b.tap("a.ui-button.sm[href='/llm']");
-    b.until("location.search === '' && document.querySelector('select[name=\"model\"]').value === ''", 10000);
+    b.until("location.search === '' && document.querySelector('select[name=\"model\"]').value !== '' && document.querySelector('select[name=\"gpu\"]').value !== ''", 10000);
     b.require("window.__spaAlive === 42");
     console.log("SPA Reset <select> sync ok");
 
@@ -195,12 +195,6 @@ function verifyDesktop(b: mut Browser): void throws string {
 function auditMobileViewport(b: mut Browser, label: string, shotDir: string): Vec<string> throws string {
     const routes = [
         { path: "/", slug: "home" },
-        { path: "/suites/db/sample", slug: "suite" },
-        { path: "/areas/database", slug: "area" },
-        { path: "/results?view=versus", slug: "versus" },
-        { path: "/results?view=values", slug: "values" },
-        { path: "/products/duckdb", slug: "product" },
-        { path: "/machines", slug: "machines" },
         { path: "/llm", slug: "llm" },
         { path: "/llm?view=matrix&model=qwen3.8-flash-next", slug: "matrix" },
         { path: "/llm?view=matrix&model=qwen3.8-flash-next&best=all", slug: "matrix-all" },

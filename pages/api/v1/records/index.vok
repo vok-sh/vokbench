@@ -8,31 +8,11 @@ import * as Model from "@vok/model/model";
 import * as Auth from "../../../../web/auth.vok";
 import * as Attest from "../../../../web/attest.vok";
 import * as Records from "../../../../web/records.vok";
-import * as Site from "../../../../web/site.vok";
 import * as Submissions from "../../../../web/submissions.vok";
-import {runtimeFor, throttle, cacheableJson, noStoreJson, errJson, invalidateCatalog} from "../../../../web/api_util.vok";
-import {Line} from "../../../../web/results.vok";
+import {runtimeFor, throttle, noStoreJson, errJson, invalidateCatalog} from "../../../../web/api_util.vok";
 
-export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
-
-type SuiteWire = { suite: string; area: string; title: string; day: string; rows: i64; ahead: i64; even: i64; behind: i64; };
-
-/** The suites that have a record of the site, by area. `ahead`, `even` and `behind` count Vok's rows. */
-export function GET(props: Pages.Props): Http.Response {
-    try {
-        const own = Site.loadSite(props.context).lines.filter(line => line.key !== "" && line.origin !== "submitted");
-        let names: Vec<string> = [];
-        for (const line of own) { if (!names.includes(line.suite)) { names.push(line.suite); } }
-        const suites = names.map((suite): SuiteWire => {
-            const lines: Vec<Line> = own.filter(line => line.suite === suite); const tally = Records.tallyOf(lines);
-            return {
-                suite, area: lines[0].area, title: lines[0].suiteTitle, day: Records.lastDay(lines), rows: lines.length,
-                ahead: tally.ahead, even: tally.even, behind: tally.behind
-            };
-        });
-        return cacheableJson({ suites });
-    } catch (r) { return errJson(Http.STATUS_INTERNAL_ERROR, r.message); }
-}
+/** The records are kept, and are not published while each number in them is checked against its source. */
+export function GET(_props: Pages.Props): Http.Response { return errJson(Http.STATUS_NOT_FOUND, Records.CHECKING); }
 
 /** Keeps the record in the body, sent by a signed-in person, as an unverified one. The header `vokbench-challenge` has the
  * `token` of `POST /api/v1/challenge`, which counts once. */
@@ -57,7 +37,7 @@ export function POST(props: Pages.Props): Http.Response {
         if (kept.fresh) { invalidateCatalog(props.context); }
         return noStoreJson({
             ok: true, id: kept.id, suite: kept.suite, status: kept.status, rows: kept.rows, changed: kept.fresh,
-            url: `${rt.auth.origin}/suites/${kept.suite}?origin=submitted`
+            url: `${rt.auth.origin}/submit`
         }, kept.fresh ? Http.STATUS_CREATED : Http.STATUS_OK);
     } catch (r) { return errJson(r.status, r.message); }
 }

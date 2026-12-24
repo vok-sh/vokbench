@@ -7,7 +7,6 @@ import * as Pages from "@vok/app/pages";
 import {BenchRun, workloads, tracks, conditionSpecs} from "../web/schema.vok";
 import * as Catalog from "../web/catalog_query.vok";
 import {trackBadgeClass} from "../web/format.vok";
-import {ORIGINS} from "../web/results.vok";
 
 export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
 
@@ -22,31 +21,12 @@ const meta = Catalog.catalogMeta(runsTbl.context)!;
             <div>
                 <p class="b-eyebrow">How VokBench Measures and Verifies</p>
                 <h1>Methodology &amp; API</h1>
-                <p class="b-lede">How products get their places, where values come from, how LLM runs are checked, and how to read everything over the API.</p>
+                <p class="b-lede">How LLM runs are measured, checked and ranked, who measured them, and how to read them over the API.</p>
             </div>
             <div class="b-hero-actions">
                 <a class="ui-button pri" href="/submit">Submit via Tool</a>
                 <a class="ui-button" href="https://github.com/vok-sh/vokbench" target="_blank" rel="noopener">Source on GitHub ↗</a>
             </div>
-        </div>
-    </section>
-
-    <section class="ui-card b-section" id="records">
-        <div class="in">
-            <h3>How results are compared</h3>
-            <ul class="b-guide-list">
-                <li><strong>One row, one machine:</strong> products get places only inside a row: one item, on one machine, under the same conditions. Nothing on this site joins the values of two machines, and nobody scales or estimates a value.</li>
-                <li><strong>Places:</strong> the better value is first. Values within 2% of each other share a place, because a second run of one program differs by as much.</li>
-                <li><strong>Leaderboards:</strong> a leaderboard holds the rows of one table of a suite, on one machine. Its factor is the geometric mean of a product's distance to the best value of each row: 1.00× is the best everywhere, 2.00× is half as good on average. Only products that were measured in every row get a place. A row with a value of zero has no distance and is left out of the factor. A row that is itself a mean does not count again.</li>
-                <li><strong>Who is compared:</strong> the products <em>in that row</em>. That is not always every good product there is: one that a row does not name was not measured there.</li>
-                <li><strong>Who runs this site:</strong> the makers of <a href="https://vok.sh">Vok</a>, which is one of the products. The same code gives every product its place, and rows where Vok is last stay like all others.</li>
-                <li><strong>Evidence:</strong> open a row to see each run, the versions, the date, the machine, the build and the command. A value is marked old after two months.</li>
-            </ul>
-            <h3 class="b-top-gap">Where a value comes from</h3>
-            <dl class="b-dl">
-                <div each={each of ORIGINS}><dt><span class={"b-pill b-from-" + each.id}>{each.title}</span></dt><dd>{each.about}</dd></div>
-            </dl>
-            <p class="hint b-top-gap">Records use one open format, <code>vok.bench.v1</code>, which <code>vok bench</code> writes. LLM runs are sent one by one, so their rows on the general pages say when conditions differ. The rest of this page is about them.</p>
         </div>
     </section>
 
@@ -69,8 +49,9 @@ const meta = Catalog.catalogMeta(runsTbl.context)!;
                 <h3>Provenance Tiers</h3>
                 <ul class="b-guide-list">
                     <li><span class="b-pill b-attested">Attested</span> — live challenge-verified CLI or <code>/monitor</code> run tied to a GitHub account.</li>
-                    <li><span class="b-pill b-src-internal">Vendor Run</span> — first-party benchmark on controlled, same-box hardware. Its method is on the run page: <code>suite-v1</code> (this CLI over HTTP), <code>engine-bench</code> (inside the engine's process, no HTTP server), or its own.</li>
+                    <li><span class="b-pill b-src-internal">Measured by the makers of Vok</span> — the people who make Vok ran this engine themselves, a rival's engine too. It is not a result that the rival published. Its method is on the run page: <code>suite-v1</code> (this CLI over HTTP), <code>engine-bench</code> (inside the engine's process, no HTTP server), or its own.</li>
                     <li><span class="b-pill b-src-curated">Cited</span> — official engine docs or a structured public benchmark report with a permalink.</li>
+                    <li><span class="b-pill b-unverified">Not ranked</span> — the run does not say its engine version, its quantization or its command, so nobody can repeat it. It stays in the list below all ranked runs, and enters no comparison.</li>
                     <li><span class="b-pill b-flagged">Flagged</span> — statistical outlier (&gt;3× baseline) or reported by 2+ users.</li>
                 </ul>
             </div>
@@ -155,17 +136,12 @@ const meta = Catalog.catalogMeta(runsTbl.context)!;
 
     <section class="ui-card b-section" id="api">
         <div class="in">
-            <h3>Public REST API ({Text.grouped(meta.totalRuns)} active runs)</h3>
+            <h3>Public REST API ({Text.grouped(meta.totalRuns)} runs)</h3>
             <div class="b-scroll-hint">Swipe horizontally to view the full API table →</div>
             <div class="scrollx">
                 <table class="b-table b-table-plain">
                     <thead><tr><th>Method</th><th>Endpoint</th><th>Description</th></tr></thead>
                     <tbody>
-                        <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/results?area=database" data-hard="">/api/v1/results</a></td><td>Rows of every area with their values and places. It takes the filters of <a href="/results">/results</a> (<code>area</code>, <code>suite</code>, <code>item</code>, <code>product</code>, <code>machine</code>, <code>version</code>, <code>origin</code>, <code>since</code>, <code>until</code>, <code>q</code>, <code>sort</code>) and <code>skip</code>.</td></tr>
-                        <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/products" data-hard="">/api/v1/products</a></td><td>Every product with its vendor, license, link and counts.</td></tr>
-                        <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/records" data-hard="">/api/v1/records</a></td><td>The suites that have a record, by area. <code>ahead</code>, <code>even</code> and <code>behind</code> count the rows of Vok.</td></tr>
-                        <tr><td class="mono">POST</td><td class="mono">/api/v1/records</td><td>Send a record of any suite: a Bearer token and the header <code>vokbench-challenge</code>. See <a href="/submit">Submit</a>.</td></tr>
-                        <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/records/db/tpch" data-hard="">/api/v1/records/SUITE</a></td><td>The newest record of a suite, as <code>vok bench</code> wrote it.</td></tr>
                         <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/runs" data-hard="">/api/v1/runs</a></td><td>Filtered, sorted runs (<code>model</code>, <code>engine</code>, <code>engine_kind</code>, <code>gpu</code>, <code>track=standard|comparable|suite|serving|kernel|custom</code>, <code>best=all</code>, <code>user</code>, <code>versions=all</code>, <code>sort</code>, …).</td></tr>
                         <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/meta" data-hard="">/api/v1/meta</a></td><td>Catalog metadata: models, engines (with <code>engine_kind</code> &amp; <code>base_engine</code>), tracks, condition definitions, and workloads.</td></tr>
                         <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/advisor?model=qwen4-35b-a3b" data-hard="">/api/v1/advisor</a></td><td>Ranked Engine Advisor recommendations (<code>track=standard|comparable|suite|all</code>) with pros/cons and launch commands.</td></tr>

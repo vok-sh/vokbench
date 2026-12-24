@@ -18,8 +18,12 @@ export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
 const runsTbl = table<BenchRun>();
 const cat = Catalog.loadCatalog(runsTbl.context)!;
 const meta = Catalog.catalogMeta(runsTbl.context, cat)!;
-const a = Input.advisorQueryFrom(Http.queryOf(request), "qwen4-35b-a3b");
+const q = Http.queryOf(request);
+const asked = Input.advisorQueryFrom(q, "qwen4-35b-a3b");
+/** Engines have an order only on one machine: without a GPU or a memory size asked for, the page opens on the GPU with the most engines. */
+const a: Input.AdvisorQuery = Input.hasQueryKey(q, "gpu") || asked.vram > 0 || asked.model === "" || asked.os !== "" || asked.backend !== "" ? asked : { ...asked, gpu: Analytics.widestPair(cat, asked.model).gpu };
 const cards = Analytics.advise(cat, a.model, a.gpu, a.vram, a.os, a.backend, a.useCase, a.track);
+const alike = a.model !== "" && cards.every(card => card.bestHwLabel === cards[0].bestHwLabel);
 </script>
 
 <title>Engine Advisor · VokBench</title>
@@ -72,8 +76,8 @@ const cards = Analytics.advise(cat, a.model, a.gpu, a.vram, a.os, a.backend, a.u
         </div>
     </form>
 
-    <div if={a.model === "" && cards.length > 0} class="b-callout" role="note">
-        <p><strong>Overview across all models:</strong> Choose a specific model and GPU/VRAM above for an apples-to-apples recommendation. Cards below show each engine's strongest single-hardware anchor.</p>
+    <div if={cards.length > 0 && !alike} class="b-callout" role="note">
+        <p>These engines were measured on different GPUs or with different models, so they have no order here. Choose one model and one GPU to compare them.</p>
     </div>
 
     <section if={cards.length === 0} class="ui-card b-empty">
@@ -83,18 +87,18 @@ const cards = Analytics.advise(cat, a.model, a.gpu, a.vram, a.os, a.backend, a.u
     </section>
 
     <section if={cards.length > 0} class="b-advisor-grid">
-        <article each={c of cards} data-k={"adv-" + c.engine.slug} class={c.recommended ? "ui-card b-adv-card b-adv-top" : "ui-card b-adv-card"}>
+        <article each={c of cards} data-k={"adv-" + c.engine.slug} class={alike && c.recommended ? "ui-card b-adv-card b-adv-top" : "ui-card b-adv-card"}>
             <div class="in">
                 <div class="b-adv-header">
                     <div>
                         <div class="b-adv-title-row">
-                            <span class={c.recommended ? "b-rank b-rank-1" : "b-rank"}>{"#" + string(c.rank)}</span>
+                            <span if={alike} class={c.recommended ? "b-rank b-rank-1" : "b-rank"}>{"#" + string(c.rank)}</span>
                             <h3><a class="b-cell-link" href={Catalog.entityHref("engine", c.engine.slug)}>{c.engine.name}</a></h3>
                         </div>
                         <div class="b-adv-title-row b-adv-badges">
-                            <span class="b-pill b-src-internal">{plural(c.totalCount, "run")}</span>
+                            <span class="b-pill b-src-internal">{plural(c.totalCount, "set-up") + " compared"}</span>
                             <span if={c.lineage !== ""} class="b-lineage-tag">{c.lineage}</span>
-                            <span if={c.recommended} class="b-pill b-verified">Recommended</span>
+                            <span if={alike && c.recommended} class="b-pill b-verified">Recommended</span>
                             <span if={c.bestTrack === "custom"} class="b-pill b-track-custom">Restricted</span>
                         </div>
                         <p class="muted small">{c.engine.runtimeStack !== "" ? c.engine.runtimeStack : c.engine.license}</p>
@@ -109,11 +113,11 @@ const cards = Analytics.advise(cat, a.model, a.gpu, a.vram, a.os, a.backend, a.u
 
                 <div class="b-adv-bars">
                     <div>
-                        <div class="b-adv-metric-head"><span>Solo Decode (C=1)</span><strong>{Catalog.fmtTpsX10(c.bestSoloX10)}</strong></div>
+                        <div class="b-adv-metric-head"><span>{c.bestSoloSlots > 1 ? "Each of " + string(c.bestSoloSlots) + " users at once" : "One user alone"}</span><strong>{Catalog.fmtTpsX10(c.bestSoloX10)}</strong></div>
                         <div class="b-bar b-bar-lg"><span class="b-bar-fill b-bar-solo" style={"--fill:" + string(c.soloPct) + "%"}></span></div>
                     </div>
-                    <div>
-                        <div class="b-adv-metric-head"><span>{"Parallel Aggregate (C=" + string(c.bestAggSlots) + ")"}</span><strong>{Catalog.fmtTpsX10(c.bestAggX10)}</strong></div>
+                    <div if={c.bestAggSlots > 1}>
+                        <div class="b-adv-metric-head"><span>{"All " + string(c.bestAggSlots) + " users together"}</span><strong>{Catalog.fmtTpsX10(c.bestAggX10)}</strong></div>
                         <div class="b-bar b-bar-lg"><span class="b-bar-fill b-bar-agg" style={"--fill:" + string(c.aggPct) + "%"}></span></div>
                     </div>
                     <div>
@@ -137,7 +141,7 @@ const cards = Analytics.advise(cat, a.model, a.gpu, a.vram, a.os, a.backend, a.u
 
                 <div class="b-adv-foot">
                     <a href={"/runs/" + c.bestRunId}>Inspect benchmark run →</a>
-                    <a href={advisorRunsHref(c.engine.slug, a.model, a.gpu, a.vram, a.os, a.backend)}>{"View all " + plural(c.totalCount, "run")}</a>
+                    <a href={advisorRunsHref(c.engine.slug, a.model, a.gpu, a.vram, a.os, a.backend)}>View all its runs</a>
                 </div>
             </div>
         </article>

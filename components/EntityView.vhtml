@@ -20,8 +20,8 @@ import * as Explorer from "./Explorer.vhtml";
             <h1 class="b-auth-h1">{heading}</h1>
             <p class="hint">{detail}</p>
             <div class="b-submit-actions b-center-actions">
-                <a class="ui-button pri" href="/">All areas</a>
-                <a class="ui-button" href="/results">All results</a>
+                <a class="ui-button pri" href="/llm">Open the LLM runs</a>
+                <a class="ui-button" href="/advisor">Engine Advisor</a>
             </div>
         </div>
     </section>
@@ -63,7 +63,7 @@ import * as Explorer from "./Explorer.vhtml";
                 <div if={s.runs > 0} class="b-detail-kpis">
                     <div class="b-dkpi"><span>Runs (latest per config)</span><strong>{Text.grouped(s.runs)}</strong></div>
                     <div class="b-dkpi"><span>Verified</span><strong>{Text.grouped(s.verified)}</strong></div>
-                    <div class="b-dkpi"><span>Best Solo</span><strong>{fmtTpsX10(s.bestSoloX10)}</strong></div>
+                    <div class="b-dkpi"><span>Best for one user</span><strong>{fmtTpsX10(s.bestSoloX10)}</strong></div>
                     <div class="b-dkpi"><span>Best Aggregate</span><strong>{fmtTpsX10(s.bestAggX10)}</strong></div>
                     <div class="b-dkpi"><span>Best Prefill</span><strong>{fmtTpsX10(s.bestPrefillX10)}</strong></div>
                 </div>
@@ -118,7 +118,7 @@ import * as Explorer from "./Explorer.vhtml";
                         <tr>
                             <th>{kindLabel(kind, false)}</th>
                             <th class="num">Runs</th><th class="num">Verified</th>
-                            <th class="num">Best Solo</th><th class="num">Best Aggregate</th>
+                            <th class="num">Best for one user</th><th class="num">Best Aggregate</th>
                             <th>Coverage</th><th>Latest</th>
                         </tr>
                     </thead>

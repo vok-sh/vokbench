@@ -68,8 +68,9 @@ const shownNotice = notice !== "" ? notice : initialNotice;
     <section class="b-hero">
         <div class="b-hero-top">
             <div>
-                <h1>Send your results</h1>
-                <p class="b-lede">Anyone can send results for any suite. A tool measures and writes the record, so no number is typed by hand. Your GitHub name stands beside your values, and they are marked as not verified until a moderator has checked them.</p>
+                <p class="b-eyebrow">Measured by a tool, never typed</p>
+                <h1>Send a run</h1>
+                <p class="b-lede">To keep the leaderboard trustworthy there is no manual number entry. Sign in with GitHub and submit live, server-attested runs with the <code>vokbench</code> CLI (any engine) or Vok <code>/monitor</code>.</p>
             </div>
             <div class="b-hero-actions">
                 <a class="ui-button" href="/methodology">How Runs Are Verified</a>
@@ -92,7 +93,8 @@ const shownNotice = notice !== "" ? notice : initialNotice;
                 <div class="in">
                     <h3>Step 1 — Sign in with GitHub</h3>
                     <div if={user === undefined}>
-                        <p class="hint">Every run is attributed to your verified GitHub account (<code>@username</code>, public profile only — no repository access) and listed on your contributor page.</p>
+                        <p class="hint">Every run is attributed to your verified GitHub account (<code>@username</code>, public profile only, no repository access) and listed on your contributor page. After you sign in, this box has the button that makes your personal token.</p>
+                        <p class="hint">A run gets a place only when it says its engine version, quantization and command: give <code>--engine-version</code>, <code>--quant</code> and <code>--command</code> when the tool cannot find them.</p>
                         <p>
                             <a class="ui-button pri gb-gh-btn" href="/auth/login?next=/submit" data-hard="">
                                 <svg class="gb-gh-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
@@ -126,21 +128,6 @@ const shownNotice = notice !== "" ? notice : initialNotice;
                 </div>
             </section>
 
-            <section class="ui-card b-section" id="records">
-                <div class="in">
-                    <h3>Any suite: a record of <code>vok bench</code></h3>
-                    <p class="hint">Databases, web servers, languages, tools and the rest. Pick a suite, measure it with the products you have, and send the file. It works for a product that is not here yet: name it in <code>subjects</code>, with <code>vendor</code>, <code>license</code> and <code>link</code>.</p>
-                    <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"curl -fsSL https://vok.sh/install | sh\nvok bench list                          # the suites\nvok bench run db/kv --out run.json      # measure one\n\nexport VOKBENCH_TOKEN=...               # a token from step 1\nSITE=" + origin + "\nCHALLENGE=$(curl -s -X POST $SITE/api/v1/challenge | sed 's/.*\"token\":\"\\([^\"]*\\)\".*/\\1/')\ncurl -H \"Authorization: Bearer $VOKBENCH_TOKEN\" -H \"VokBench-Challenge: $CHALLENGE\" \\\n  --data-binary @run.json $SITE/api/v1/records"}</code></pre></div>
-                    <ul class="b-guide-list b-top-gap">
-                        <li>The site checks the form, the units of the suite, the dates, and that a row names each product once. A value far above the site's own on the same machine waits for a moderator.</li>
-                        <li>Your rows form their own leaderboard. They are never mixed with rows of another person or machine.</li>
-                        <li>To quote a published result, set <code>"source": "cited"</code> on the row and give its address as the fact <code>link</code>.</li>
-                        <li>A suite that the site does not have yet appears after a moderator has accepted it.</li>
-                    </ul>
-                </div>
-            </section>
-
-            <h2 class="b-part">LLM servers</h2>
             <section class="ui-card b-section">
                 <div class="in">
                     <h3>Step 2 — Install &amp; Sign in from Your Terminal</h3>

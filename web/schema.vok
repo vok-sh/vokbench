@@ -358,8 +358,29 @@ export function validStatus(s: string): bool {
     return s === "verified" || s === "unverified" || s === "flagged" || s === "removed";
 }
 
+/** What the site says of a run that the people who make Vok measured, whichever engine it is of. */
+export const MEASURED_BY_US: string = "Measured by the makers of Vok";
+/** The GitHub logins of the makers of Vok, in lower case: their runs of a rival engine are not that engine's own. */
+const MAKERS = ["twenim"];
+
+/** Whether the makers of Vok measured R: in their lab ("internal"), or with the public tool under their own account. */
+export function measuredByUs(r: BenchRun): bool {
+    return r.sourceKind === "internal" || (r.sourceKind === "cli" && MAKERS.includes(r.submitter.withoutPrefix("@").toLowerCase()));
+}
+
+/** What R lacks to be repeated, so that it gets no place: "engine version, quantization, command", or "". */
+export function rankGap(r: BenchRun): string {
+    const given = (text: string): bool => text.trim() !== "" && text.trim().toLowerCase() !== "unknown";
+    let gaps: Vec<string> = [];
+    if (!given(r.engineVersion)) { gaps.push("engine version"); }
+    if (!given(r.quant)) { gaps.push("quantization"); }
+    if (r.command.trim() === "") { gaps.push("command"); }
+    return gaps.join(", ");
+}
+export function isRanked(r: BenchRun): bool { return rankGap(r) === ""; }
+
 export function sourceLabel(kind: string): string {
-    if (kind === "internal") { return "Vendor Run"; }
+    if (kind === "internal") { return MEASURED_BY_US; }
     if (kind === "cli") { return "CLI"; }
     if (kind === "monitor") { return "/monitor"; }
     if (kind === "curated") { return "Cited"; }

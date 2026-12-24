@@ -6,13 +6,13 @@
 import * as Task from "vok/task";
 import {
     BenchEngine, BenchHardware, BenchRun,
-    workloadLabel, isComparableTrack, isStandardRankTrack, trackShortLabel,
+    workloadLabel, isComparableTrack, isStandardRankTrack, isRanked, trackShortLabel,
     parseConditions, conditionLabel, engineLineageShort, canonicalEngineKind
 } from "./schema.vok";
 import {
     RunView, Filter, Catalog, CatalogMeta, EntityPage,
     fmtCtxShort, engineBaseName, gpuShortLabel, gpuSlug, filterRuns,
-    loadCatalog, catalogMeta, entityPage
+    loadCatalog, catalogMeta, entityPage, hydrate
 } from "./catalog_query.vok";
 import * as Model from "@vok/model/model";
 import * as Pages from "@vok/app/pages";
@@ -141,6 +141,8 @@ export type AdvisorCard = {
     lineage: string;
     recommended: bool;
     bestSoloX10: i64;
+    /** 1, or how many users ran at once when the engine has no run of one user alone. */
+    bestSoloSlots: i64;
     bestAggX10: i64;
     bestAggSlots: i64;
     bestPrefillX10: i64;
@@ -265,7 +267,7 @@ export function buildMatrix(rows: Vec<RunView>, sort: string, activeTrack: strin
     for (const v of rows) {
         nMat += 1;
         if ((nMat & 31) === 0) { Task.pause(); }
-        if (v.run.status === "flagged") { continue; }
+        if (v.run.status === "flagged" || !isRanked(v.run)) { continue; }
         const val = metricValue(v.run, metricKind);
         if (val <= 0) { continue; }
         const isStdRank = isStandardRankTrack(v.run.track);
@@ -457,7 +459,7 @@ export function buildPareto(rows: Vec<RunView>, activeTrack: string = "", cat: O
     for (const v of rows) {
         nPar += 1;
         if ((nPar & 31) === 0) { Task.pause(); }
-        if (v.run.status === "flagged") { continue; }
+        if (v.run.status === "flagged" || !isRanked(v.run)) { continue; }
         if (v.run.decodeSoloX10 <= 0 || v.run.decodeAggX10 <= 0) { continue; }
         const isStd = isStandardRankTrack(v.run.track);
         if (!isStd) {
@@ -623,7 +625,7 @@ export function peerRuns(cat: Catalog, target: RunView): Vec<RunView> {
     const sortKind = f.sort;
     for (const v of all) {
         if (v.hw.slug !== target.hw.slug) { continue; }
-        if (v.run.status === "flagged") { continue; }
+        if (v.run.status === "flagged" || !isRanked(v.run)) { continue; }
         if (metricValue(v.run, sortKind) <= 0) { continue; }
         const k = `${v.engine.slug}|${isComparableTrack(v.run.track) ? "std" : v.run.track}`;
         const prev = byKey.get(k);
@@ -661,6 +663,26 @@ function anchorScore(runs: Vec<RunView>, useCase: string): i64 {
     return bestAgg + bestSolo * 4 + bestPre / 10;
 }
 
+export type Pair = { model: string; gpu: string; };
+
+/** The model and the single GPU on which the most engines have a ranked run; of equals, the one with the most runs. MODEL asks for the GPU of that model. */
+export function widestPair(cat: Catalog, model: string = ""): Pair {
+    let engines = new Map<string, Vec<string>>(); let runs = new Map<string, i64>(); let pairs = new Map<string, Pair>();
+    for (const r of cat.runs) {
+        const v = hydrate(cat, r);
+        if ((model !== "" && r.modelSlug !== model) || !isRanked(r) || r.status === "flagged" || r.status === "removed" || v.hw.gpuCount !== 1) { continue; }
+        const key = `${r.modelSlug}|${r.hardwareSlug}`; let own = engines.get(key) ?? [];
+        if (!own.includes(r.engineSlug)) { own.push(r.engineSlug); }
+        engines.set(key, own); runs.set(key, (runs.get(key) ?? 0) + 1); pairs.set(key, { model: r.modelSlug, gpu: gpuSlug(v.hw.gpuModel) });
+    }
+    let best: Pair = { model: "", gpu: "" }; let most: i64 = 0;
+    for (const key of pairs.keys()) {
+        const score = engines.get(key)!.length * 10000 + runs.get(key)!;
+        if (score > most) { most = score; best = pairs.get(key)!; }
+    }
+    return best;
+}
+
 /** Hardware & Model Advisor: compares engines anchored to a single consistent hardware profile per card (zero cross-GPU mixing).
  * Defaults to `trackFilter = "standard"` (unmodified engines: suite-v1 + HTTP serving + native engine benches) so restricted overlays/patches
  * never distort general recommendations unless the user selects `trackFilter = "all"` (no exclusions). */
@@ -681,7 +703,7 @@ export function advise(
     const matched = filterRuns(cat, f);
     let byEngine = new Map<string, Vec<RunView>>();
     for (const v of matched) {
-        if (v.run.status === "flagged") { continue; }
+        if (v.run.status === "flagged" || !isRanked(v.run)) { continue; }
         let list = byEngine.get(v.engine.slug) ?? [];
         list.push(v);
         byEngine.set(v.engine.slug, list);
@@ -718,6 +740,7 @@ export function advise(
         }
 
         let bestSolo: i64 = 0;
+        let bestSoloSlots: i64 = 1;
         let bestAgg: i64 = 0;
         let bestAggSlots: i64 = 1;
         let bestPre: i64 = 0;
@@ -735,8 +758,10 @@ export function advise(
         let bestScore: i64 = -1;
         for (const v of anchorRuns) {
             const r = v.run;
-            if (r.slots === 1 && r.decodeSoloX10 > bestSolo) { bestSolo = r.decodeSoloX10; }
-            else if (bestSolo === 0 && r.decodeSoloX10 > bestSolo) { bestSolo = r.decodeSoloX10; }
+            // One user alone when there is such a run, else one stream among the fewest users.
+            if (r.decodeSoloX10 > 0 && (bestSolo === 0 || r.slots < bestSoloSlots || (r.slots === bestSoloSlots && r.decodeSoloX10 > bestSolo))) {
+                bestSolo = r.decodeSoloX10; bestSoloSlots = r.slots;
+            }
             if (r.decodeAggX10 > bestAgg) { bestAgg = r.decodeAggX10; bestAggSlots = r.slots; }
             if (r.prefillX10 > bestPre) { bestPre = r.prefillX10; }
             if (r.tokPerWX10 > bestTokPerW) { bestTokPerW = r.tokPerWX10; }
@@ -766,7 +791,7 @@ export function advise(
         const lineage = engineLineageShort(eng.engineKind, engineBaseName(cat, eng));
         cards.push({
             rank: 0, engine: eng, lineage, recommended: false,
-            bestSoloX10: bestSolo, bestAggX10: bestAgg, bestAggSlots, bestPrefillX10: bestPre,
+            bestSoloX10: bestSolo, bestSoloSlots, bestAggX10: bestAgg, bestAggSlots, bestPrefillX10: bestPre,
             bestTtftMs: bestTtft, bestTokPerWX10: bestTokPerW, minVramMib: minVram,
             soloPct: 0, aggPct: 0, prefillPct: 0,
             verifiedCount, totalCount: list.length,

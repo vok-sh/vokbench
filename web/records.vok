@@ -30,6 +30,9 @@ export type Tally = { ahead: i64; even: i64; behind: i64; };
 /** The part of a subject's id that says where it keeps its data ("-memory", "-disk"): those are compared alike. */
 function store(subject: string): string { return subject.endsWith("-memory") ? "-memory" : subject.endsWith("-disk") ? "-disk" : ""; }
 
+/** What an address of a comparison answers while it is off the site. */
+export const CHECKING = "We are checking these comparisons again before we publish them. The LLM runs are open.";
+
 /** How often Vok's value in the LINES of one record is better than the best of the others. The pages do not use it. */
 export function tallyOf(lines: Vec<Line>): Tally {
     let sum: Tally = { ahead: 0, even: 0, behind: 0 };

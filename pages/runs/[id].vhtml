@@ -9,7 +9,7 @@ import {
     BenchFlag,
     workloadLabel, trackLabel,
     parseConditions, conditionLabel, conditionSummary, conditionRestrictsStandard,
-    engineLineageShort, flagReasons, statusLabel, exactLabel, methodLabel
+    engineLineageShort, isRanked, rankGap, measuredByUs, MEASURED_BY_US, flagReasons, statusLabel, exactLabel, methodLabel
 } from "../../web/schema.vok";
 import * as Catalog from "../../web/catalog_query.vok";
 import * as Analytics from "../../web/analytics.vok";
@@ -108,12 +108,17 @@ const flags: Vec<BenchFlag> = (v !== undefined && isAdmin) ? Catalog.flagsOf(con
 
     <div if={banner !== ""} class={bannerKind === "warning" ? "b-callout warn" : "b-callout"} role="status"><p>{banner}</p></div>
 
+    <div if={!isRanked(r!)} class="b-callout warn" role="note"><p>{"This run is not ranked: it does not say its " + rankGap(r!) + ", so nobody can repeat it."}</p></div>
+
     <section class="ui-card b-detail-hero">
         <div class="in">
             <div class="b-detail-top">
                 <div>
                     <div class="b-badges">
                         <span class={provenanceBadgeClass(r!)}>{provenanceBadgeLabel(r!)}</span>
+                        <span if={measuredByUs(r!) && r!.status === "flagged"} class="b-pill b-src-internal">{MEASURED_BY_US}</span>
+                        <span if={measuredByUs(r!) && r!.attested} class="b-pill b-attested">Attested</span>
+                        <span if={!isRanked(r!)} class="b-pill b-unverified">Not ranked</span>
                         <a class={trackBadgeClass(r!.track) + " b-pill-link"} href={"/llm?track=" + Http.encode(r!.track)}>{trackLabel(r!.track)}</a>
                         <a if={lineage !== "" && v!.engine.baseEngine !== ""} class="b-lineage-tag b-chip-link" href={Catalog.entityHref("engine", v!.engine.baseEngine)}>{lineage}</a>
                         <span if={r!.sourceKind === "curated" && r!.sourceLabel !== "" && r!.sourceLabel !== "Cited"} class="b-chip">{r!.sourceLabel}</span>
@@ -147,8 +152,8 @@ const flags: Vec<BenchFlag> = (v !== undefined && isAdmin) ? Catalog.flagsOf(con
             </div>
 
             <div class="b-detail-kpis">
-                <div class="b-dkpi"><span>Solo / Per-Stream</span><strong>{Catalog.fmtTpsX10(r!.decodeSoloX10)}</strong></div>
-                <div class="b-dkpi"><span>{"Aggregate (C=" + string(r!.slots) + ")"}</span><strong>{Catalog.fmtTpsX10(r!.decodeAggX10)}</strong></div>
+                <div class="b-dkpi"><span>{r!.slots > 1 ? "Each of " + string(r!.slots) + " streams" : "One user alone"}</span><strong>{Catalog.fmtTpsX10(r!.decodeSoloX10)}</strong></div>
+                <div class="b-dkpi"><span>{r!.slots > 1 ? "All " + string(r!.slots) + " streams together" : "In total"}</span><strong>{Catalog.fmtTpsX10(r!.decodeAggX10)}</strong></div>
                 <div class="b-dkpi"><span>Prompt Prefill</span><strong>{Catalog.fmtTpsX10(r!.prefillX10)}</strong></div>
                 <div class="b-dkpi"><span>TTFT</span><strong>{r!.ttftMs > 0 ? string(r!.ttftMs) + " ms" : "—"}</strong></div>
                 <div class="b-dkpi"><span>Power / Efficiency</span><strong>{formatPowerDetail(r!.watts, r!.tokPerWX10)}</strong></div>
@@ -197,7 +202,7 @@ const flags: Vec<BenchFlag> = (v !== undefined && isAdmin) ? Catalog.flagsOf(con
                         </dd>
                     </div>
                     <div if={r!.sourceUrl !== ""}>
-                        <dt>Source / Citation</dt>
+                        <dt>Source</dt>
                         <dd><a href={r!.sourceUrl} rel="noopener nofollow" target="_blank">{displaySourceText(r!) + " ↗"}</a></dd>
                     </div>
                 </dl>
@@ -225,7 +230,7 @@ const flags: Vec<BenchFlag> = (v !== undefined && isAdmin) ? Catalog.flagsOf(con
             </div>
             <div class="scrollx">
                 <table class="b-table b-table-plain">
-                    <thead><tr><th>Engine</th><th>Conditions</th><th>Config</th><th class="num">Solo tok/s</th><th class="num">Aggregate</th><th class="num">Prefill</th></tr></thead>
+                    <thead><tr><th>Engine</th><th>Conditions</th><th>Config</th><th class="num">Each user, tok/s</th><th class="num">Aggregate</th><th class="num">Prefill</th></tr></thead>
                     <tbody>
                         <tr each={pr of peers} class={pr.run.id === r!.id ? "b-row-current" : ""}>
                             <td><a class="b-cell-link b-eng-name" href={engineHref(pr)}>{pr.engine.name}</a><span if={pr.run.id === r!.id} class="b-chip">This run</span></td>
