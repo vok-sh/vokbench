@@ -1,0 +1,96 @@
+{
+  "comparisons": [
+    {
+      "key": "llm", "menu": "LLM", "href": "/llm", "suite": "ai/serving/questions",
+      "question": "Which engine should I run on my GPU?",
+      "about": "Qwen4-35B-A3B on one RTX 5090",
+      "compared": "Two servers answer the same 40 questions with the same model on the same card, one after the other.",
+      "fair": "Both hold 32 chats of 32,768 tokens, keep 8-bit keys and values, and guess ahead with the same small model. The model files differ: each engine has its own 4-bit form of the weights.",
+      "columns": [
+        { "item": "code", "title": "One user", "unit": "tokens/s", "digits": 0, "lead": "For one user who asks for code, ", "best": "is fastest", "verb": "writes", "worse": "slower" },
+        { "item": "c16", "title": "16 users together", "unit": "tokens/s", "digits": 0, "lead": "For 16 users at once, ", "best": "is fastest", "verb": "writes", "worse": "slower" }
+      ],
+      "limits": ["One model on one card. Another model, card or context can change the order."],
+      "repeat": ["vok bench run ai/serving/questions"]
+    },
+    {
+      "key": "languages", "menu": "Languages", "href": "/compare/languages", "suite": "compiler/langarena",
+      "question": "Which language gives me the fastest program, and what memory does it need?",
+      "about": "50 programs of LangArena",
+      "compared": "The same 50 small programs in each language: JSON, compression, sorting, graphs, matrices and more. We ran them one after another on one PC.",
+      "fair": "Every version of a program uses the same algorithm and must give the same answer. The languages take turns, and a different one goes first in each round. Only the run counts, not the build.",
+      "columns": [
+        { "item": "seconds", "title": "Time for all 50", "unit": "s", "digits": 1, "best": "is fastest", "verb": "needs", "worse": "slower" },
+        { "item": "memory", "title": "Memory, average peak", "unit": "MiB", "digits": 1, "best": "needs the least memory", "verb": "needs", "worse": "more" }
+      ],
+      "kindsTitle": "Where each language is strong and weak",
+      "kindsAbout": "Seconds for each kind of program, less is better. Open a line to see its programs.",
+      "kinds": [
+        { "title": "Number crunching", "items": {
+          "matmul-single": "Multiply matrices, 1 thread", "matmul-t4": "Multiply matrices, 4 threads", "matmul-t8": "Multiply matrices, 8 threads", "matmul-t16": "Multiply matrices, 16 threads",
+          "etc-neuralnet": "Train a small neural network", "etc-textraytracer": "Ray tracer that draws with text", "clbg-mandelbrot": "Mandelbrot picture", "clbg-nbody": "Orbits of planets", "clbg-spectralnorm": "Spectral norm of a matrix" } },
+        { "title": "Interpreters", "items": {
+          "brainfuck-array": "Brainfuck interpreter, flat code", "brainfuck-recursion": "Brainfuck interpreter, nested code", "calculator-ast": "Parse formulas into a tree", "calculator-interpreter": "Run the formulas" } },
+        { "title": "Many small objects", "items": {
+          "binarytrees-obj": "Build and free trees, one object for each node", "binarytrees-arena": "Build trees inside one array" } },
+        { "title": "JSON, CSV, Base64", "items": {
+          "json-generate": "Write JSON", "json-parsedom": "Read JSON into a tree", "json-parsemapping": "Read JSON into typed values", "csv-parse": "Read CSV", "base64-encode": "Write Base64", "base64-decode": "Read Base64" } },
+        { "title": "Text and patterns", "items": {
+          "etc-words": "Count words", "etc-logparser": "Search a server log with patterns", "template-regex": "Fill a page template with a pattern", "template-parse": "Fill a page template with a parser", "distance-jaro": "Compare strings, Jaro distance", "distance-ngram": "Compare strings, by letter groups" } },
+        { "title": "Compression", "items": {
+          "compress-bwtencode": "Burrows-Wheeler, pack", "compress-bwtdecode": "Burrows-Wheeler, unpack", "compress-huffencode": "Huffman, pack", "compress-huffdecode": "Huffman, unpack",
+          "compress-arithencode": "Arithmetic coding, pack", "compress-arithdecode": "Arithmetic coding, unpack", "compress-lzwencode": "LZW, pack", "compress-lzwdecode": "LZW, unpack" } },
+        { "title": "Hashes", "items": { "hash-sha256": "SHA-256", "hash-crc32": "CRC-32" } },
+        { "title": "Sorting", "items": { "sort-quick": "Quicksort, written out", "sort-merge": "Merge sort, written out", "sort-self": "The language's own sort" } },
+        { "title": "Graphs and mazes", "items": {
+          "graph-bfs": "Search a graph, breadth first", "graph-dfs": "Search a graph, depth first", "graph-astar": "Shortest path in a graph, A*", "maze-generator": "Make a maze", "maze-bfs": "Leave a maze, breadth first", "maze-astar": "Leave a maze, A*" } },
+        { "title": "Arrays and simulations", "items": {
+          "etc-sieve": "Find primes with a sieve", "etc-cachesimulation": "A cache that drops the oldest entry", "etc-gameoflife": "Game of Life", "clbg-fannkuchredux": "Flip number sequences" } }
+      ],
+      "limits": [
+        "The makers of Vok wrote the Vok programs. The Rust, C and Goose programs are the ones of the LangArena project.",
+        "Rust is one version of many: the public board used a newer one than we did.",
+        "The programs are short. They say nothing about a large application, the time of a build, or how hard the code is to write.",
+        "The total favours the long programs: multiplying matrices alone is a sixth of it."
+      ],
+      "repeat": ["git clone https://github.com/vok-sh/vok", "vok bench run compiler/langarena"],
+      "repeatNote": "The programs of the other languages come from the LangArena project; bench/compiler/langarena/README.md says how to build them.",
+      "board": {
+        "suite": "compiler/langarena/board", "by": "the author of LangArena",
+        "compared": "The same 50 programs in many more languages, measured by the author of LangArena on another PC. Vok is not on this board.",
+        "columns": [
+          { "item": "seconds", "title": "Time for all 50", "unit": "s", "digits": 1, "best": "is fastest", "verb": "needs", "worse": "slower" },
+          { "item": "compile-incremental", "title": "Build after a change", "unit": "s", "digits": 2, "best": "builds fastest after a change", "verb": "needs", "worse": "slower" }
+        ],
+        "limits": ["We did not measure these values. The machine differs from ours, so do not mix the two tables."]
+      }
+    },
+    {
+      "key": "databases", "menu": "Databases", "href": "/compare/databases", "suite": "db/clickbench",
+      "question": "Which database answers analytic queries fastest on one machine?",
+      "about": "ClickBench and TPC-H",
+      "compared": "VokDB and DuckDB answer the same queries on the same PC: 43 over ten million page views, and 22 over a shop with 60 million order lines.",
+      "fair": "Both use the same 12 processors. The data is in memory, and the first run of each query does not count.",
+      "columns": [
+        { "sum": "10m-Q", "title": "43 page-view queries", "unit": "s", "per": 1000, "digits": 2, "lead": "On page views, ", "best": "is fastest", "verb": "needs", "worse": "slower" },
+        { "suite": "db/tpch", "sum": "sf10-Q", "title": "22 shop queries", "unit": "s", "per": 1000, "digits": 2, "lead": "On the shop, ", "best": "is fastest", "verb": "needs", "worse": "slower" }
+      ],
+      "limits": ["One machine, with all data in memory. It says nothing about a cluster or about data that is larger than the memory."],
+      "repeat": ["vok bench run db/clickbench", "vok bench run db/tpch"]
+    },
+    {
+      "key": "agents", "menu": "Agents", "href": "/compare/agents", "suite": "agent/terminal",
+      "question": "Does the agent program matter when the model is the same?",
+      "about": "89 tasks of Terminal-Bench 2.1",
+      "compared": "Two agent programs get the same model and the same 89 jobs in a terminal. Tests decide whether a job is done.",
+      "fair": "Same model, same effort setting, same containers and time limits.",
+      "columns": [
+        { "item": "medium-pass", "title": "Jobs solved", "unit": "%", "digits": 0, "best": "solves the most jobs", "verb": "solves", "worse": "points fewer" },
+        { "item": "medium-cost", "title": "Cost of all jobs", "unit": "USD", "digits": 2, "best": "costs the least", "verb": "costs", "worse": "more" },
+        { "item": "medium-time", "title": "Time, all jobs", "unit": "min", "digits": 0, "best": "takes the least time", "verb": "takes", "worse": "longer" }
+      ],
+      "limits": ["Each job was tried once, so a few points can be luck."],
+      "repeat": ["vok bench run agent/terminal"]
+    }
+  ]
+}
