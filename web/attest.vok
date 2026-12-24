@@ -233,41 +233,12 @@ export function verifyAndConsume(
     const token = attest.challenge_token.trim();
     const clientTool = attest.tool.trim().toLowerCase();
     const clientVersion = (attest.version ?? "").trim();
-    if (token === "") {
-        throw "Missing server challenge_token. Obtain a fresh challenge from POST /api/v1/challenge before running the benchmark.";
-    }
     // rename: keep (tool ids that the Vok /monitor client sends)
     if (clientTool !== "vokbench-cli" && clientTool !== "gizstack-monitor" && clientTool !== "gizinfer-monitor") {
         throw "Unrecognized attestation client tool. Use the official vokbench CLI or Vok /monitor.";
     }
-    const verified = Security.verifyClaims<ChallengeClaims>(challengeKey(secret), token);
-    if (verified === undefined) {
-        throw "Invalid or tampered challenge_token signature.";
-    }
-    const claims = verified!;
-    const cid = claims.cid.trim();
+    const claims = openChallenge(db, secret, token, now);
     const issuedAt = claims.iat;
-    const expiresAt = claims.exp;
-    if (cid === "" || issuedAt <= 0 || expiresAt <= 0) {
-        throw "Malformed challenge_token claims.";
-    }
-    if (now > expiresAt) {
-        throw "Challenge expired (>2 hours). Re-run the benchmark with a fresh server challenge.";
-    }
-    if (now < issuedAt - 2000) {
-        throw "Invalid challenge timestamp.";
-    }
-
-    // Single-use replay protection.
-    let existing: Option<BenchChallenge> = undefined;
-    try {
-        existing = db.from<BenchChallenge>().filter((it) => it.id === cid).first();
-    } catch (e) {
-        throw `Could not verify challenge state: ${e.message}`;
-    }
-    if (existing !== undefined) {
-        throw "Challenge replay rejected: this challenge_token was already consumed.";
-    }
 
     // Per-workload mathematical & streaming coherence verification.
     if (runs.length === 0) {
@@ -302,26 +273,72 @@ export function verifyAndConsume(
     const exactPass: i64 = (gRes.arithOk && gRes.jsonOk && gRes.niahOk) ? 1 : 0;
 
     // Consume the challenge atomically so it can never be replayed, and purge expired challenge rows.
+    consumeChallenge(db, claims, submitterId, now);
+
+    return {
+        challengeId: claims.cid.trim(),
+        exactPass,
+        elapsedServerMs,
+        clientTool,
+        clientVersion
+    };
+}
+
+/** The claims of the challenge TOKEN, when this server made it, it has not run out and nobody has used it. */
+function openChallenge(db: Data.Db, secret: bytes, token: string, now: i64): ChallengeClaims throws string {
+    if (token === "") {
+        throw "Missing server challenge_token. Obtain a fresh challenge from POST /api/v1/challenge before running the benchmark.";
+    }
+    const verified = Security.verifyClaims<ChallengeClaims>(challengeKey(secret), token);
+    if (verified === undefined) {
+        throw "Invalid or tampered challenge_token signature.";
+    }
+    const claims = verified!;
+    const cid = claims.cid.trim();
+    const issuedAt = claims.iat;
+    const expiresAt = claims.exp;
+    if (cid === "" || issuedAt <= 0 || expiresAt <= 0) {
+        throw "Malformed challenge_token claims.";
+    }
+    if (now > expiresAt) {
+        throw "Challenge expired (>2 hours). Re-run the benchmark with a fresh server challenge.";
+    }
+    if (now < issuedAt - 2000) {
+        throw "Invalid challenge timestamp.";
+    }
+
+    // Single-use replay protection.
+    let existing: Option<BenchChallenge> = undefined;
+    try {
+        existing = db.from<BenchChallenge>().filter((it) => it.id === cid).first();
+    } catch (e) {
+        throw `Could not verify challenge state: ${e.message}`;
+    }
+    if (existing !== undefined) {
+        throw "Challenge replay rejected: this challenge_token was already consumed.";
+    }
+    return claims;
+}
+
+/** Marks the challenge of CLAIMS as used by SUBMITTERID, and forgets the ones that ran out. */
+function consumeChallenge(db: Data.Db, claims: ChallengeClaims, submitterId: string, now: i64): void throws string {
     const cutoff = now - CHALLENGE_TTL_MS - 60000;
     try {
         void(db.from<BenchChallenge>().filter((it) => it.issuedAt < cutoff).remove());
     } catch { /* non-fatal cleanup */ }
     try {
         db.insert<BenchChallenge>({
-            id: cid,
+            id: claims.cid.trim(),
             submitterId,
-            issuedAt,
+            issuedAt: claims.iat,
             consumedAt: now
         });
     } catch {
         throw "Challenge replay rejected: concurrent consumption detected.";
     }
+}
 
-    return {
-        challengeId: cid,
-        exactPass,
-        elapsedServerMs,
-        clientTool,
-        clientVersion
-    };
+/** Uses up the challenge TOKEN: a record that somebody sends proves with it that this server was asked first, once for each. */
+export function useChallenge(db: Data.Db, secret: bytes, token: string, submitterId: string, now: i64): void throws string {
+    consumeChallenge(db, openChallenge(db, secret, token, now), submitterId, now);
 }

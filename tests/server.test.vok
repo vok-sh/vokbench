@@ -22,6 +22,10 @@ import * as Analytics from "../web/analytics.vok";
 import {BenchRecord, BenchRun} from "../web/schema.vok";
 import * as Bench from "vok/bench";
 import * as Records from "../web/records.vok";
+import * as Results from "../web/results.vok";
+import * as Site from "../web/site.vok";
+import * as Subjects from "../web/subjects.vok";
+import * as Submissions from "../web/submissions.vok";
 import {engineSpecs} from "../common/engines.vok";
 import * as Auth from "../web/auth.vok";
 import * as WebServer from "../web/server.vok";
@@ -1023,26 +1027,136 @@ function sampleRecord(ours: f64): Bench.Published {
     };
 }
 
-test("a comparison sets Vok beside the best of the others in the same row, and says where it loses", () => {
-    const record = sampleRecord(10.0);
-    const states = record.rows.map(row => Records.comparisons(record, row).map(each => `${each.rival.subject} ${Records.verdict(each)}`).join(","));
-    // A rival whose timer shows 0 is faster than the timer's step: a loss with no factor.
-    expect(states).toEqual(["duckdb 2× better", "duckdb even", "duckdb 2× worse", "duckdb worse", "duckdb 2× better", ""]);
-    // The mean of the other rows does not count again.
-    expect(Records.tallyOf(record)).toEqual({ ahead: 1, even: 1, behind: 2 });
-    // A row that no single run measured is shown and never compared.
-    const byHand: Bench.Published = { ...record, rows: record.rows.map((row): Bench.Row => ({ ...row, source: "migrated" })) };
-    expect(byHand.rows.flatMap(row => Records.comparisons(byHand, row)).length).toBe(0);
-    expect(Records.total(Records.tallyOf(byHand))).toBe(0);
-    // Two stores of one suite are each compared with their own kind.
-    const stores: Bench.Published = {
+function linesOf(record: Bench.Published, origin: string = "measured"): Vec<Results.Line> {
+    const all: Subjects.Subjects = {
+        areas: [{ key: "database", title: "Databases", about: "", suites: [], folders: ["db"] }], products: new Map<string, Subjects.Product>()
+    };
+    return Results.fromRecord(all, Bench.encode(record), { id: "record", origin, status: "unverified", by: origin === "submitted" ? "alice" : "" })!;
+}
+
+test("a row gives places by its values alone, and a board joins only rows of one unit and machine", () => {
+    const record = sampleRecord(10.0); const lines = linesOf(record);
+    // Values within 2% share a place, and a timer that shows 0 is first by an unknown factor.
+    expect(lines.map(line => line.entries.map(each => `${each.subject} ${each.place} ${Results.times(each.factor)}`).join(", "))).toEqual([
+        "vokdb 1 1.00×, duckdb 2 2.00×, postgres 3 9.00×", "vokdb 1 1.00×, duckdb 1 1.01×", "duckdb 1 1.00×, vokdb 2 2.00×", "duckdb 1 1.00×, vokdb 2 —",
+        "vokdb 1 1.00×, duckdb 2 2.00×", "vokdb 0 —"
+    ]);
+    // The records API still counts for Vok, and a mean does not count again.
+    expect(Records.tallyOf(lines)).toEqual({ ahead: 1, even: 1, behind: 2 });
+    const boards = Results.boards(lines, lines);
+    expect(boards.map(board => `${board.head.unit} ${board.lines.length}`)).toEqual(["ms 4", "req/s 2"]);
+    expect(boards[0].compared).toBe(2); expect(boards[0].factored).toBe(1);
+    // A filter picks a board and never cuts it.
+    expect(Results.boards(lines, [lines[1]]).map(board => board.lines.length)).toEqual([2]);
+    // Another machine or another unit is another board.
+    const other = linesOf({ ...record, rows: record.rows.map((row, i): Bench.Row => i === 0 ? { ...row, machine: "Another CPU" } : row) });
+    expect(Results.boards(other, other).length).toBe(3);
+    // A row from an older page is shown and has no places.
+    const byHand = linesOf({ ...record, rows: record.rows.map((row): Bench.Row => ({ ...row, source: "migrated" })) });
+    expect(byHand.flatMap(line => line.entries).some(each => each.place > 0)).toBe(false);
+    expect(byHand[0].origin).toBe("moved");
+    // Two forms of one product stand apart in the places and share the product's page.
+    const stores = linesOf({
         ...record, subjects: ["vokdb-memory", "vokdb-disk", "duckdb-memory", "duckdb-disk"].map((id): Bench.Subject => ({ id, name: id })),
         rows: [sampleRow("both", "ms", "lower", [Bench.of("vokdb-memory", 4.0), Bench.of("vokdb-disk", 9.0), Bench.of("duckdb-memory", 2.0), Bench.of("duckdb-disk", 18.0)])]
-    };
-    expect(Records.comparisons(stores, stores.rows[0]).map(each => each.state)).toEqual(["behind", "ahead"]);
-    // Every suite that an area names belongs to that area, and one that no area names goes by its folder.
-    for (const area of Records.areas()) { for (const suite of area.suites) { expect(Records.areaOf(suite)).toBe(area.key); } }
-    expect(Records.areaOf("db/new")).toBe("database");
+    });
+    expect(stores[0].entries.map(each => each.product)).toEqual(["duckdb", "vokdb", "vokdb", "duckdb"]);
+    expect(Records.tallyOf(stores)).toEqual({ ahead: 1, even: 0, behind: 1 });
+});
+
+test("a product that misses a row gets no place on the board, and values of two days make a history", () => {
+    const row = (id: string, values: Vec<Bench.Value>): Bench.Row => sampleRow(id, "ms", "lower", values);
+    const record: Bench.Published = { ...sampleRecord(1.0), rows: [
+        row("one", [Bench.of("vokdb", 2.0), Bench.of("duckdb", 1.0), Bench.of("other", 0.5)]), row("two", [Bench.of("vokdb", 2.0), Bench.of("duckdb", 1.0)])
+    ] };
+    const lines = linesOf(record); const board = Results.boards(lines, lines)[0];
+    expect(board.ranks.map(each => `${each.subject} ${each.place} ${each.measured}`)).toEqual(["duckdb 1 2", "vokdb 2 2", "other 0 1"]);
+    expect(Results.tracks(lines).length).toBe(0);
+    const later = linesOf({ ...record, rows: record.rows.map((each): Bench.Row => ({ ...each, date: "2026-12-30" })) });
+    const tracks = Results.tracks([...later, ...lines]);
+    expect(tracks.length).toBe(2);
+    expect(tracks[0].series[0].points.length).toBe(2);
+    expect(tracks[0].series[0].points[0].date < "2026-12-30").toBe(true);
+});
+
+test("areas and products are data that a sync changes on a live site", () => {
+    const { ctx, dbPath } = freshContext("subjects");
+    try {
+        const bearer = [Header("authorization", "Bearer lab-ingest-token-xyz")];
+        const page = (path: string): string => string(ctx.answer(Request("GET", path, [], b"")).body);
+        expect(page("/areas/storage").includes("No results yet")).toBe(true);
+        const sent = ctx.answer(Request("POST", "/api/v1/admin/catalog", bearer, utf8("{\"areas\":[{\"key\":\"quantum\",\"title\":\"Quantum\",\"about\":\"Qubits.\",\"suites\":[],\"folders\":[\"q\"]}],\"products\":[{\"id\":\"duckdb\",\"name\":\"DuckDB\",\"license\":\"X-1\",\"link\":\"javascript:1\"}]}")));
+        expect(sent.status).toBe(200);
+        expect(page("/areas/quantum").includes("Qubits.")).toBe(true);
+        expect(ctx.answer(Request("POST", "/api/v1/admin/records", bearer, utf8(Bench.encode({ ...sampleRecord(1.0), suite: "q/sample" })))).status).toBe(201);
+        expect(page("/areas/quantum").includes("A sample suite")).toBe(true);
+        const product = page("/products/duckdb");
+        expect(product.includes("X-1")).toBe(true);
+        expect(product.includes("javascript:1")).toBe(false);
+    } finally { cleanupDb(dbPath); }
+});
+
+test("a signed-in person sends a record: it stands apart, unverified, until a moderator decides", () => {
+    const { ctx, dbPath } = freshContext("submissions");
+    try {
+        const token = issueTestUserToken(ctx);
+        const page = (path: string): string => string(ctx.answer(Request("GET", path, [], b"")).body);
+        const post = (document: Bench.Published, challenge: string, auth: bool = true): Http.Response => ctx.answer(Request("POST", "/api/v1/records",
+            auth ? [Header("authorization", `Bearer ${token}`), Header("vokbench-challenge", challenge)] : [], utf8(Bench.encode(document))));
+        const fresh = (): string => getFreshChallenge(ctx).field("token").text();
+        const official = sampleRecord(10.0);
+        expect(Records.publish(ctx.db.trusted(), Bench.encode(official), sys.time())!).toBe(true);
+        const mine: Bench.Published = { ...official, rows: official.rows.map((row): Bench.Row => ({ ...row, machine: "My laptop" })) };
+        expect(post(mine, "", false).status).toBe(401);
+        expect(post(mine, "").status).toBe(400);
+        // A refused record leaves its challenge; an accepted one uses it up.
+        const challenge = fresh();
+        const refused = (change: (row: Bench.Row) => Bench.Row, why: string): void => {
+            const answer = post({ ...mine, rows: [change(mine.rows[0])] }, challenge);
+            expect(`${answer.status} ${string(answer.body)}`).toContain("400"); expect(string(answer.body)).toContain(why);
+        };
+        refused((row): Bench.Row => ({ ...row, source: "migrated" }), "a row is a");
+        refused((row): Bench.Row => ({ ...row, source: "cited" }), "needs the fact");
+        refused((row): Bench.Row => ({ ...row, date: "2099-01-01" }), "is not a day up to today");
+        refused((row): Bench.Row => ({ ...row, item: { ...row.item, unit: "s" } }), "the suite measures it in ms");
+        refused((row): Bench.Row => ({ ...row, values: [Bench.of("nobody", 1.0)] }), "is not one of the record's products");
+        const kept = post(mine, challenge);
+        expect(kept.status).toBe(201);
+        expect(post(mine, challenge).status).toBe(409);
+        expect(post(mine, fresh()).status).toBe(200);
+        const suite = page("/suites/db/sample");
+        for (const text of ["My laptop", "@alice", "Not verified", "One CPU"]) { expect(`${text} ${suite.includes(text)}`).toBe(`${text} true`); }
+        // The record of the site is still the suite's own.
+        expect(string(ctx.answer(Request("GET", "/api/v1/records/db/sample", [], b"")).body)).toBe(Bench.encode(official));
+        expect(page("/users/alice").includes("A sample suite")).toBe(true);
+        // A value far above the site's own on the same machine waits; so does a suite that the site does not have.
+        const wild = post({ ...official, rows: [{ ...official.rows[0], values: official.rows[0].values.map((each): Bench.Value => ({ ...each, value: each.value / 100.0 })) }] }, fresh());
+        expect(string(wild.body)).toContain("\"status\":\"flagged\"");
+        const unknown = post({ ...mine, suite: "db/invented" }, fresh());
+        expect(unknown.status).toBe(201);
+        expect(ctx.answer(Request("GET", "/suites/db/invented", [], b"")).status).toBe(404);
+        const id = JsonMod.parseBytes(unknown.body)!.field("id").text(); const db = ctx.db.trusted();
+        expect(Submissions.moderate(db, id, "verify", "", "@maintainer", sys.time())!).toBe("verified");
+        const own = JsonMod.parseBytes(kept.body)!.field("id").text();
+        expect(Submissions.flag(db, own, "spam", "", "one", sys.time())!).toBe("unverified");
+        expect(Submissions.flag(db, own, "spam", "", "one", sys.time()).maybe() === undefined).toBe(true);
+        expect(Submissions.flag(db, own, "spam", "", "two", sys.time())!).toBe("flagged");
+        expect(Submissions.moderate(db, own, "remove", "", "@maintainer", sys.time())!).toBe("removed");
+        const site = Site.loadSite(tableCtx(ctx));
+        expect(site.lines.some(line => line.suite === "db/invented" && line.status === "verified")).toBe(true);
+        expect(site.lines.some(line => line.machine === "My laptop" && line.suite === "db/sample")).toBe(false);
+    } finally { cleanupDb(dbPath); }
+});
+
+test("a cited row needs its source, and is ranked under its own mark", () => {
+    const { ctx, dbPath } = freshContext("cited");
+    try {
+        const base = sampleRecord(10.0); const plain = Bench.encode({ ...base, rows: [{ ...base.rows[0], source: "cited" }] }); const db = ctx.db.trusted();
+        expect(Records.publish(db, plain, 1).maybe() === undefined).toBe(true);
+        expect(Records.publish(db, plain.replace("\"source\": \"cited\",", "\"source\": \"cited\",\n      \"facts\": {\"link\": \"https://example.org/table\", \"cache\": \"cold\"},"), 2)!).toBe(true);
+        const line = Site.loadSite(tableCtx(ctx)).lines.find(each => each.suite === base.suite)!;
+        expect(`${line.origin} ${line.link} ${line.facts.map(each => each.value).join("+")} ${line.entries[0].place}`).toBe("cited https://example.org/table cold 1");
+    } finally { cleanupDb(dbPath); }
 });
 
 test("records are published by an admin, kept as sent, and shown by area and suite", () => {
@@ -1063,11 +1177,11 @@ test("records are published by an admin, kept as sent, and shown by area and sui
         expect(post(utf8(Bench.encode({ ...sampleRecord(1.0), rows: [] })), bearer).status).toBe(400);
         expect(ctx.answer(Request("GET", "/api/v1/records/db/sample", [], b"")).body).toEqual(first);
         const home = page("/");
-        expect(home.includes("ahead in 1, even in 1, behind in 2")).toBe(true);
+        expect(home.includes("Compare software by measurement")).toBe(true);
         expect(home.includes("DuckDB")).toBe(true);
         expect(page("/areas/database").includes("/suites/db/sample")).toBe(true);
         const suite = page("/suites/db/sample");
-        for (const text of ["The sample table", "<code>Q</code>", "source tree a4228602e", "DuckDB 1.5.6", "One CPU (2 threads)"]) {
+        for (const text of ["The sample table", "source tree a4228602e", "1.5.6", "One CPU (2 threads)"]) {
             expect(`${text} ${suite.includes(text)}`).toBe(`${text} true`);
         }
         expect(suite.includes("<b>No markup.</b>")).toBe(false);
@@ -1093,10 +1207,11 @@ test("records are published by an admin, kept as sent, and shown by area and sui
         expect(ctx.answer(Request("GET", "/api/v1/records/db/older", [], b"")).status).toBe(404);
         // A newer record of the suite is shown, and the one before it stays in the database.
         expect(post(utf8(Bench.encode(sampleRecord(5.0))), bearer).status).toBe(201);
-        expect(page("/suites/db/sample").includes(">4× better<")).toBe(true);
+        expect(string(ctx.answer(Request("GET", "/api/v1/records", [], b"")).body)).toContain("\"ahead\":1,\"even\":1,\"behind\":2");
         expect(ctx.db.trusted().from<BenchRecord>().rows()!.filter(row => row.suite === "db/sample").length).toBe(2);
         expect(ctx.answer(Request("GET", "/suites/db/none", [], b"")).status).toBe(404);
         expect(ctx.answer(Request("GET", "/areas/none", [], b"")).status).toBe(404);
+        for (const path of ["/products/none", "/machines/none", "/results/none/x"]) { expect(ctx.answer(Request("GET", path, [], b"")).status).toBe(404); }
         // The first page was the LLM leaderboard: its links still open it.
         const moved = ctx.answer(Request("GET", "/?view=pareto&model=qwen4-35b-a3b", [], b""));
         expect(moved.status).toBe(308);

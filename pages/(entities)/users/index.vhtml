@@ -2,15 +2,26 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script>
 import * as Pages from "@vok/app/pages";
+import * as Table from "@vok/app/table";
 import {BenchRun} from "../../../web/schema.vok";
 import * as Catalog from "../../../web/catalog_query.vok";
+import * as Submissions from "../../../web/submissions.vok";
 import * as EntityView from "../../../components/EntityView.vhtml";
 
 export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
 
+/** Those who sent records, by name. */
+function sendersOf(c: Table.Context): Vec<string> {
+    let names: Vec<string> = [];
+    try { for (const row of Submissions.sent(c)) { if (!names.includes(row.submitter)) { names.push(row.submitter); } } } catch (fault) { c.meter.fault.store(fault); }
+    names.sort((a, b) => a.toLowerCase() < b.toLowerCase());
+    return names;
+}
 const runsTbl = table<BenchRun>();
 const cat = Catalog.loadCatalog(runsTbl.context)!;
 const rows = Catalog.entityIndex(cat, "user");
+const senders = sendersOf(runsTbl.context);
 </script>
 <title>Contributors · VokBench</title>
+<p if={senders.length > 0} class="b-callout">Records of other suites came from <template each={name of senders}><a href={"/users/" + name}>{"@" + name}</a>{" "}</template></p>
 {EntityView.indexBody("user", rows)}

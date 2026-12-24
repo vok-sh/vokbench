@@ -7,6 +7,7 @@ import * as Pages from "@vok/app/pages";
 import {BenchRun, workloads, tracks, conditionSpecs} from "../web/schema.vok";
 import * as Catalog from "../web/catalog_query.vok";
 import {trackBadgeClass} from "../web/format.vok";
+import {ORIGINS} from "../web/results.vok";
 
 export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
 
@@ -21,7 +22,7 @@ const meta = Catalog.catalogMeta(runsTbl.context)!;
             <div>
                 <p class="b-eyebrow">How VokBench Measures and Verifies</p>
                 <h1>Methodology &amp; API</h1>
-                <p class="b-lede">How runs are attested, what each provenance tier means, which workloads are measured, and how to query the public REST API.</p>
+                <p class="b-lede">How products get their places, where values come from, how LLM runs are checked, and how to read everything over the API.</p>
             </div>
             <div class="b-hero-actions">
                 <a class="ui-button pri" href="/submit">Submit via Tool</a>
@@ -32,15 +33,20 @@ const meta = Catalog.catalogMeta(runsTbl.context)!;
 
     <section class="ui-card b-section" id="records">
         <div class="in">
-            <h3>Records of the areas</h3>
+            <h3>How results are compared</h3>
             <ul class="b-guide-list">
-                <li><strong>One format:</strong> <a href="https://vok.sh">Vok</a>'s own command <code>vok bench</code> measures each suite and writes a record (<code>vok.bench.v1</code>): each value with its machine, date, build, versions and method. The site shows that record, and nobody copies a number by hand.</li>
-                <li><strong>One row, one machine:</strong> values are compared only inside a row, where one run of <code>vok bench</code> measured every side on the same machine. Values of different days, scaled or estimated values are never set side by side, and the site refuses a new record that does so.</li>
-                <li><strong>Who is compared:</strong> Vok stands beside the best of the other products <em>in that row</em>, by name. That is not always the best product there is: one that a row does not name was not measured there.</li>
-                <li><strong>Losses stay:</strong> the counts hold every row that has another product. Values within 2% of each other are even. A mean of other rows does not count again.</li>
-                <li><strong>The build is named:</strong> a release by its version, a source tree by its commit. A row that came from an older page, not from <code>vok bench</code>, says so and is not compared or counted.</li>
-                <li><strong>Try it:</strong> <code>vok bench list</code> shows the suites, and <code>vok bench compare SUITE</code> measures one on your machine beside the published values.</li>
+                <li><strong>One row, one machine:</strong> products get places only inside a row: one item, on one machine, under the same conditions. Nothing on this site joins the values of two machines, and nobody scales or estimates a value.</li>
+                <li><strong>Places:</strong> the better value is first. Values within 2% of each other share a place, because a second run of one program differs by as much.</li>
+                <li><strong>Leaderboards:</strong> a leaderboard holds the rows of one table of a suite, on one machine. Its factor is the geometric mean of a product's distance to the best value of each row: 1.00× is the best everywhere, 2.00× is half as good on average. Only products that were measured in every row get a place. A row with a value of zero has no distance and is left out of the factor. A row that is itself a mean does not count again.</li>
+                <li><strong>Who is compared:</strong> the products <em>in that row</em>. That is not always every good product there is: one that a row does not name was not measured there.</li>
+                <li><strong>Who runs this site:</strong> the makers of <a href="https://vok.sh">Vok</a>, which is one of the products. The same code gives every product its place, and rows where Vok is last stay like all others.</li>
+                <li><strong>Evidence:</strong> open a row to see each run, the versions, the date, the machine, the build and the command. A value is marked old after two months.</li>
             </ul>
+            <h3 class="b-top-gap">Where a value comes from</h3>
+            <dl class="b-dl">
+                <div each={each of ORIGINS}><dt><span class={"b-pill b-from-" + each.id}>{each.title}</span></dt><dd>{each.about}</dd></div>
+            </dl>
+            <p class="hint b-top-gap">Records use one open format, <code>vok.bench.v1</code>, which <code>vok bench</code> writes. LLM runs are sent one by one, so their rows on the general pages say when conditions differ. The rest of this page is about them.</p>
         </div>
     </section>
 
@@ -155,7 +161,10 @@ const meta = Catalog.catalogMeta(runsTbl.context)!;
                 <table class="b-table b-table-plain">
                     <thead><tr><th>Method</th><th>Endpoint</th><th>Description</th></tr></thead>
                     <tbody>
-                        <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/records" data-hard="">/api/v1/records</a></td><td>The suites that have a record, by area, with how often Vok is ahead, even and behind.</td></tr>
+                        <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/results?area=database" data-hard="">/api/v1/results</a></td><td>Rows of every area with their values and places. It takes the filters of <a href="/results">/results</a> (<code>area</code>, <code>suite</code>, <code>item</code>, <code>product</code>, <code>machine</code>, <code>version</code>, <code>origin</code>, <code>since</code>, <code>until</code>, <code>q</code>, <code>sort</code>) and <code>skip</code>.</td></tr>
+                        <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/products" data-hard="">/api/v1/products</a></td><td>Every product with its vendor, license, link and counts.</td></tr>
+                        <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/records" data-hard="">/api/v1/records</a></td><td>The suites that have a record, by area. <code>ahead</code>, <code>even</code> and <code>behind</code> count the rows of Vok.</td></tr>
+                        <tr><td class="mono">POST</td><td class="mono">/api/v1/records</td><td>Send a record of any suite: a Bearer token and the header <code>vokbench-challenge</code>. See <a href="/submit">Submit</a>.</td></tr>
                         <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/records/db/tpch" data-hard="">/api/v1/records/SUITE</a></td><td>The newest record of a suite, as <code>vok bench</code> wrote it.</td></tr>
                         <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/runs" data-hard="">/api/v1/runs</a></td><td>Filtered, sorted runs (<code>model</code>, <code>engine</code>, <code>engine_kind</code>, <code>gpu</code>, <code>track=standard|comparable|suite|serving|kernel|custom</code>, <code>best=all</code>, <code>user</code>, <code>versions=all</code>, <code>sort</code>, …).</td></tr>
                         <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/meta" data-hard="">/api/v1/meta</a></td><td>Catalog metadata: models, engines (with <code>engine_kind</code> &amp; <code>base_engine</code>), tracks, condition definitions, and workloads.</td></tr>

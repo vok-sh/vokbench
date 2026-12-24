@@ -1,0 +1,14 @@
+{
+  "areas": [
+    { "key": "language", "title": "Languages and compilers", "about": "How fast compiled programs run, and how fast an edit shows.", "suites": ["compiler/langarena", "compiler/clbg", "compiler/live"], "folders": ["compiler"] },
+    { "key": "runtime", "title": "Runtimes and standard libraries", "about": "Tasks, JavaScript runtimes and the hot paths of standard libraries.", "suites": ["runtime/tasks", "compiler/js", "sdk/hot"], "folders": ["runtime", "sdk", "vm"] },
+    { "key": "web", "title": "Web servers and frameworks", "about": "HTTP servers, server frameworks and whole web apps.", "suites": ["app/httparena", "app/http", "app/frameworks", "app/app", "app/hosts", "app/todos"], "folders": ["app"] },
+    { "key": "database", "title": "Databases", "about": "Analytics, transactions, key-value, search and records.", "suites": ["db/clickbench", "db/tpch", "db/ssb", "db/olap", "db/pgbench", "db/kv", "db/records", "db/search", "db/reliability", "db/studio"], "folders": ["db"] },
+    { "key": "llm", "title": "LLM serving", "about": "Language models for one chat and for many at once.", "suites": ["ai/serving/questions", "ai/serving", "ai/llm", "ai/llm/student"], "folders": ["ai"] },
+    { "key": "multimodal", "title": "Image, video and speech", "about": "Models that make and read pictures, video and sound.", "suites": ["ai/diffusion", "ai/speech", "ai/asr", "ai/tts"], "folders": ["media"] },
+    { "key": "agents", "title": "Agents", "about": "Work done by a language model with tools.", "suites": ["agent/terminal"], "folders": ["agent"] },
+    { "key": "storage", "title": "File systems and storage", "about": "Shared file systems, disks and object stores.", "suites": ["fs/posix"], "folders": ["fs", "storage"] },
+    { "key": "tools", "title": "Developer tools", "about": "The first run, the test runner and the loop of a developer.", "suites": ["tools/testrun", "tools/firstrun"], "folders": ["tools"] },
+    { "key": "graphics", "title": "Graphics and games", "about": "Scenes in the browser and players on one server.", "suites": ["app/sprites", "game/net"], "folders": ["game", "graphics"] }
+  ]
+}

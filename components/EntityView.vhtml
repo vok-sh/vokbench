@@ -20,8 +20,8 @@ import * as Explorer from "./Explorer.vhtml";
             <h1 class="b-auth-h1">{heading}</h1>
             <p class="hint">{detail}</p>
             <div class="b-submit-actions b-center-actions">
-                <a class="ui-button pri" href="/llm">Back to the LLM runs</a>
-                <a class="ui-button" href="/advisor">Engine Advisor</a>
+                <a class="ui-button pri" href="/">All areas</a>
+                <a class="ui-button" href="/results">All results</a>
             </div>
         </div>
     </section>

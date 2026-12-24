@@ -3,18 +3,37 @@
 <script>
 import * as Http from "vok/http";
 import * as Pages from "@vok/app/pages";
+import * as Table from "@vok/app/table";
 import * as Input from "../../../web/input.vok";
 import * as Analytics from "../../../web/analytics.vok";
+import * as Site from "../../../web/site.vok";
+import {plural} from "../../../web/format.vok";
 import * as EntityView from "../../../components/EntityView.vhtml";
+import * as View from "../../../components/Results.vhtml";
 
 export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
 
+/** The LLM runs of LOGIN; none, and no fault, for one who sent records only. */
+function runsOf(c: Table.Context, login: string, query: Http.Params, hasRecords: bool, hasRuns: bool): Option<Analytics.EntityViewData> {
+    if (hasRecords && !hasRuns) { return undefined; }
+    return Analytics.loadEntityData(c, "user", login, Input.filterFromQuery(query, c.scoped!));
+}
 const key = params.get("key");
-const data = Analytics.loadEntityData(
-    context, "user", key,
-    Input.filterFromQuery(Http.queryOf(request), context.scoped!)
-);
+const lock: Site.Lock = { ...Site.NO_LOCK, by: key.toLowerCase() };
+const ask = Site.askOf(request, lock);
+const site = Site.loadSite(context)!;
+const own = site.lines.filter(line => line.by.toLowerCase() === lock.by);
+const records = own.filter(line => line.key !== "").length;
+const data = runsOf(context, key, Http.queryOf(request), records > 0, own.some(line => line.key === ""));
+const v = View.viewOf(site, ask.view === "history" ? Site.loadSite(context, true)! : undefined, `/users/${key}`, lock, ask);
 </script>
-<title>{data !== undefined ? data!.entity.title + " · VokBench" : "Contributor not found · VokBench"}</title>
+<title>{data !== undefined ? data!.entity.title + " · VokBench" : (records > 0 ? "@" + key + " · VokBench" : "Contributor not found · VokBench")}</title>
+<p if={data !== undefined && records > 0} class="b-callout">{"@" + key + " also sent " + plural(records, "row") + " of other suites. "}<a href={"/results?origin=submitted&by=" + Http.encode(lock.by)}>See them</a></p>
 <template if={data !== undefined}>{EntityView.entityBody(data!.meta, data!.entity, data!.f, data!.rows, data!.matrix, data!.pareto)}</template>
-<template if={data === undefined}>{EntityView.notFoundSection("404 · Not Found", "Contributor not found", `No contributor named "${key}" has benchmark runs on VokBench.`)}</template>
+<div if={data === undefined && records > 0} class="bench-hub">
+    <nav class="b-crumbs"><a href="/users">Contributors</a>{" / "}<span>{"@" + key}</span></nav>
+    <section class="b-hero"><div class="b-hero-top"><div><h1>{"@" + key}</h1><p class="b-lede">{plural(records, "row") + " sent."}</p></div>
+        <div class="b-hero-actions"><a class="ui-button" href={"https://github.com/" + Http.encode(key)} target="_blank" rel="noopener">GitHub ↗</a></div></div></section>
+    {View.explorer(v)}
+</div>
+<template if={data === undefined && records === 0}>{EntityView.notFoundSection("404 · Not Found", "Contributor not found", `No contributor named "${key}" has results on VokBench.`)}</template>

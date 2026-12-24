@@ -1,0 +1,60 @@
+<!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<script>
+import * as Pages from "@vok/app/pages";
+import * as Table from "@vok/app/table";
+import * as Results from "../../web/results.vok";
+import * as Site from "../../web/site.vok";
+import {Product} from "../../web/subjects.vok";
+import {plural} from "../../web/format.vok";
+import * as Catalog from "../../web/catalog_query.vok";
+import * as View from "../../components/Results.vhtml";
+import * as EntityView from "../../components/EntityView.vhtml";
+
+export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
+
+type Shown = { product: Product; versions: Vec<string>; tally: Results.Tally; engine: bool; };
+
+function shownAt(c: Table.Context, site: Site.Site, id: string): Option<Shown> {
+    const tally = Results.tallies(site.lines.filter(line => line.entries.some(each => each.product === id)), "product").find(each => each.key === id);
+    const product = Site.productAt(site, id);
+    if (tally === undefined || product === undefined) { Pages.notFound(c); return undefined; }
+    let versions: Vec<string> = []; let engine = false;
+    for (const line of site.lines) {
+        for (const each of line.entries) {
+            if (each.product !== id) { continue; }
+            if (line.key === "") { engine = true; }
+            if (each.version !== "" && !versions.includes(each.version)) { versions.push(each.version); }
+        }
+    }
+    return { product: product!, versions, tally: tally!, engine };
+}
+const id = params.get("key");
+const site = Site.loadSite(context)!;
+const s = shownAt(context, site, id);
+const lock: Site.Lock = { ...Site.NO_LOCK, product: id };
+const ask = Site.askOf(request, lock);
+const v = View.viewOf(site, ask.view === "history" ? Site.loadSite(context, true)! : undefined, View.productHref(id), lock, ask);
+</script>
+
+<title>{s !== undefined ? s!.product.name + " · VokBench" : "Product not found · VokBench"}</title>
+<template if={s === undefined}>{EntityView.notFoundSection("404 · Not Found", "Product not found", `No value on VokBench names a product "${id}".`)}</template>
+<div if={s !== undefined} class="bench-hub">
+    <nav class="b-crumbs"><a href="/products">Products</a>{" / "}<span>{s!.product.name}</span></nav>
+    <section class="ui-card b-detail-hero"><div class="in">
+        <div class="b-detail-top">
+            <div><h1>{s!.product.name}</h1><p class="b-lede">{plural(s!.tally.lines, "row") + (s!.tally.compared > 0 ? ", first in " + string(s!.tally.firsts) + " of the " + string(s!.tally.compared) + " with another product" : ", none with another product")}</p></div>
+            <div class="b-hero-actions">
+                <a if={s!.engine} class="ui-button" href={Catalog.entityHref("engine", id)}>Its LLM runs in detail</a>
+                <a if={s!.product.link !== ""} class="ui-button" href={s!.product.link} target="_blank" rel="noopener nofollow">Website ↗</a>
+            </div>
+        </div>
+        <dl class="b-facts">
+            <div if={s!.product.vendor !== ""}><dt>Vendor</dt><dd>{s!.product.vendor}</dd></div>
+            <div><dt>License</dt><dd>{s!.product.license !== "" ? s!.product.license : "Not recorded"}</dd></div>
+            <div><dt>Latest value</dt><dd>{s!.tally.day}</dd></div>
+            <div><dt>Versions measured</dt><dd>{s!.versions.length === 0 ? "Not recorded" : s!.versions.slice(0, 4).join(", ") + (s!.versions.length > 4 ? " and " + string(s!.versions.length - 4) + " more" : "")}</dd></div>
+        </dl>
+    </div></section>
+    {View.explorer(v)}
+</div>

@@ -252,6 +252,33 @@ export type BenchRecord = {
     published: i64;
 };
 
+/** A record that a signed-in person sent. It never takes the place of a record of the site: its lines stand beside, under the
+ * name of the sender. */
+@Table("bench_submissions")
+@PublicRead
+export type BenchSubmission = {
+    /** `sub-` and a part of the SHA-256 of the sender and the document. */
+    @Key
+    id: string;
+    @Index("suite")
+    suite: string;
+    document: string;
+    @Column("submitter_id")
+    submitterId: string;
+    submitter: string;
+    /** "unverified", "verified", "flagged" or "removed", as for a run. */
+    @Index("status")
+    status: string;
+    @Column("flag_count")
+    flagCount: i64;
+    @Column("moderation_note")
+    moderationNote: string;
+    @Column("moderated_by")
+    moderatedBy: string;
+    created: i64;
+    updated: i64;
+};
+
 /** Key-value metadata persisted in SQLite (e.g. applied seed_version for non-clobbering DB-first restarts). */
 @Table("bench_meta")
 export type BenchMeta = {

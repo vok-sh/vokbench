@@ -1,0 +1,62 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// The line chart of a track: values over days, one line for each product, from zero up.
+import * as Bench from "vok/bench";
+import * as Time from "vok/time";
+import {Track} from "./results.vok";
+
+export type Dot = { x: i64; y: i64; label: string; href: string; };
+export type Mark = { name: string; color: i64; path: string; dots: Vec<Dot>; last: string; };
+export type Tick = { at: i64; label: string; };
+export type Day = { at: i64; label: string; anchor: string; };
+export type Chart = { width: i64; height: i64; left: i64; right: i64; ticks: Vec<Tick>; days: Vec<Day>; marks: Vec<Mark>; };
+
+const WIDTH: i64 = 520;
+const HEIGHT: i64 = 220;
+const LEFT: i64 = 64;
+const RIGHT: i64 = 506;
+const TOP: i64 = 14;
+const BOTTOM: i64 = 190;
+/** The theme has this many colors for series. */
+const COLORS: i64 = 8;
+
+/** The days from 1970 to DATE (`2026-12-25`). */
+function dayNumber(date: string): f64 {
+    const at = Time.parseIso(`${date}T00:00:00.000Z`).valueOr(0);
+    return f64(at / 86400000);
+}
+
+/** The smallest of 1, 2, 2.5 and 5 times a power of ten that is VALUE or more. */
+function round(value: f64): f64 {
+    const power = Math.pow(10.0, Math.floor(Math.log10(value)));
+    for (const step of [1.0, 2.0, 2.5, 5.0]) { if (step * power >= value) { return step * power; } }
+    return 10.0 * power;
+}
+
+export function chartOf(track: Track): Chart {
+    const points = track.series.flatMap(one => one.points);
+    const first = points.reduce((day, point) => point.date < day ? point.date : day, points[0].date);
+    const last = points.reduce((day, point) => point.date > day ? point.date : day, points[0].date);
+    const step = round(Math.max(points.reduce((most, point) => Math.max(most, point.value), 0.0), 1.0e-9) / 4.0); const top = step * 4.0;
+    const start = dayNumber(first); const days = Math.max(dayNumber(last) - start, 1.0);
+    const x = (date: string): i64 => LEFT + i64((dayNumber(date) - start) / days * f64(RIGHT - LEFT) + 0.5);
+    const y = (value: f64): i64 => BOTTOM - i64(value / top * f64(BOTTOM - TOP) + 0.5);
+    let marks: Vec<Mark> = [];
+    for (const i of range(0, track.series.length)) {
+        const one = track.series[i];
+        const dots = one.points.map((point): Dot => ({
+            x: x(point.date), y: y(point.value), href: point.href,
+            label: `${one.name}${point.version !== "" ? ` ${point.version}` : ""}, ${point.date}: ${Bench.format(point.value, track.line.unit)}`
+        }));
+        marks.push({
+            name: one.name, color: i % COLORS + 1, dots, path: dots.map((dot, n) => `${n === 0 ? "M" : "L"}${dot.x} ${dot.y}`).join(" "),
+            last: Bench.format(one.points[one.points.length - 1].value, track.line.unit)
+        });
+    }
+    return {
+        width: WIDTH, height: HEIGHT, left: LEFT, right: RIGHT, marks,
+        ticks: [0, 1, 2, 3, 4].map((n): Tick => ({ at: y(step * f64(n)), label: Bench.figures(step * f64(n)) })),
+        days: [{ at: LEFT, label: first, anchor: "start" }, { at: RIGHT, label: last, anchor: "end" }]
+    };
+}

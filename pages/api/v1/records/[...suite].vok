@@ -11,10 +11,11 @@ export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
 /** The newest record of a suite, as `vok bench` wrote it. */
 export function GET(props: Pages.Props): Http.Response {
     try {
-        const document = Records.texts(props.context).get(props.params.get("suite"));
-        if (document === undefined) { return errJson(Http.STATUS_NOT_FOUND, "No record of this suite."); }
+        const suite = props.params.get("suite");
+        const row = Records.documents(props.context).find(each => each.suite === suite);
+        if (row === undefined) { return errJson(Http.STATUS_NOT_FOUND, "No record of this suite."); }
         return Http.Response(Http.STATUS_OK, [
             Http.Header("content-type", "application/json; charset=utf-8"), Http.Header("cache-control", "public, max-age=30")
-        ], utf8(document));
+        ], utf8(row!.document));
     } catch (r) { return errJson(Http.STATUS_INTERNAL_ERROR, r.message); }
 }

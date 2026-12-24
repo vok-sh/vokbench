@@ -24,7 +24,7 @@ const HOST = "vokbench.localhost";
 
 function verifyDesktop(b: mut Browser): void throws string {
     // 1. Verify every core route loads cleanly with zero horizontal overflow + VokBench brand logo loaded.
-    for (const path of ["/", "/areas/database", "/suites/db/sample", "/llm", "/llm?view=matrix", "/llm?view=pareto", "/llm?view=matrix&model=qwen3.8-flash-next", "/llm?view=matrix&model=qwen3.8-flash-next&best=all", "/llm?view=pareto&model=qwen3.8-flash-next&best=all", "/advisor?model=qwen4-35b-a3b", "/submit", "/methodology", "/models", "/engines/llama.cpp", "/engines/flashspec", "/runs/cur-fs-q38fn-pro6000-c64", "/runs/cur-ba-q38fn-5090-json", "/gpus/nvidia-geforce-rtx-5090"]) {
+    for (const path of ["/", "/areas/database", "/areas/storage", "/suites/db/sample", "/results?view=values", "/results?view=versus", "/results?view=history", "/products", "/products/duckdb", "/machines", "/machines/one-cpu", "/llm", "/llm?view=matrix", "/llm?view=pareto", "/llm?view=matrix&model=qwen3.8-flash-next", "/llm?view=matrix&model=qwen3.8-flash-next&best=all", "/llm?view=pareto&model=qwen3.8-flash-next&best=all", "/advisor?model=qwen4-35b-a3b", "/submit", "/methodology", "/models", "/engines/llama.cpp", "/engines/flashspec", "/runs/cur-fs-q38fn-pro6000-c64", "/runs/cur-ba-q38fn-5090-json", "/gpus/nvidia-geforce-rtx-5090"]) {
         b.goto(`http://${HOST}${path}`);
         b.until("document.readyState === 'complete' && !!document.querySelector('h1')", 20000);
         b.require("document.documentElement.scrollWidth <= window.innerWidth + 2");
@@ -196,6 +196,11 @@ function auditMobileViewport(b: mut Browser, label: string, shotDir: string): Ve
     const routes = [
         { path: "/", slug: "home" },
         { path: "/suites/db/sample", slug: "suite" },
+        { path: "/areas/database", slug: "area" },
+        { path: "/results?view=versus", slug: "versus" },
+        { path: "/results?view=values", slug: "values" },
+        { path: "/products/duckdb", slug: "product" },
+        { path: "/machines", slug: "machines" },
         { path: "/llm", slug: "llm" },
         { path: "/llm?view=matrix&model=qwen3.8-flash-next", slug: "matrix" },
         { path: "/llm?view=matrix&model=qwen3.8-flash-next&best=all", slug: "matrix-all" },

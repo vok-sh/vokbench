@@ -1,0 +1,42 @@
+<!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<script>
+import * as Pages from "@vok/app/pages";
+import * as Table from "@vok/app/table";
+import * as Site from "../../web/site.vok";
+import {plural} from "../../web/format.vok";
+import * as View from "../../components/Results.vhtml";
+import * as EntityView from "../../components/EntityView.vhtml";
+
+export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
+
+function nameAt(c: Table.Context, site: Site.Site, place: string): string {
+    const name = Site.machineName(site.lines, place);
+    if (name === "") { Pages.notFound(c); }
+    return name;
+}
+/** The different set-ups of the machine, as their lines state them. */
+function setups(v: View.View): Vec<string> {
+    let some: Vec<string> = [];
+    for (const line of v.scope) { if (!some.includes(line.machine)) { some.push(line.machine); } }
+    return some;
+}
+const place = params.get("key");
+const site = Site.loadSite(context)!;
+const name = nameAt(context, site, place);
+const lock: Site.Lock = { ...Site.NO_LOCK, machine: place };
+const ask = Site.askOf(request, lock);
+const v = View.viewOf(site, ask.view === "history" ? Site.loadSite(context, true)! : undefined, View.machineHref(place), lock, ask);
+</script>
+
+<title>{name !== "" ? name + " · VokBench" : "Machine not found · VokBench"}</title>
+<template if={name === ""}>{EntityView.notFoundSection("404 · Not Found", "Machine not found", `No value on VokBench was measured on "${place}".`)}</template>
+<div if={name !== ""} class="bench-hub">
+    <nav class="b-crumbs"><a href="/machines">Machines</a>{" / "}<span>{name}</span></nav>
+    <section class="b-hero"><div class="b-hero-top"><div>
+        <h1>{name}</h1>
+        <p class="b-lede">{plural(v.scope.length, "row") + " in " + plural(setups(v).length, "set-up") + ". Places never cross set-ups."}</p>
+        <details if={setups(v).length > 1} class="b-flag-fold small"><summary>The set-ups</summary><ul class="b-guide-list"><li each={each of setups(v)}>{each}</li></ul></details>
+    </div></div></section>
+    {View.explorer(v)}
+</div>

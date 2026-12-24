@@ -8,9 +8,30 @@ prop activeNav: string;
 prop user: Option<User>;
 prop isAdmin: bool;
 
-function navClass(active: string, name: string): string {
-    return active === name ? "gb-link active" : "gb-link";
+type NavLink = { key: string; href: string; title: string; };
+
+/** The links of the header and of the menu on a phone. */
+function navLinks(admin: bool): Vec<NavLink> {
+    let links: Vec<NavLink> = [
+        { key: "areas", href: "/", title: "Areas" }, { key: "results", href: "/results", title: "Results" },
+        { key: "products", href: "/products", title: "Products" }, { key: "machines", href: "/machines", title: "Machines" },
+        { key: "llm", href: "/llm", title: "LLM runs" }, { key: "users", href: "/users", title: "Contributors" },
+        { key: "methodology", href: "/methodology", title: "Method" }, { key: "submit", href: "/submit", title: "Submit" }
+    ];
+    if (admin) { links.push({ key: "moderate", href: "/moderate", title: "Moderate" }); }
+    return links;
 }
+
+/** The pages of the LLM runs, in a row of their own below the header. */
+function llmLinks(): Vec<NavLink> {
+    return [
+        { key: "llm", href: "/llm", title: "Runs" }, { key: "models", href: "/models", title: "Models" }, { key: "engines", href: "/engines", title: "Engines" },
+        { key: "gpus", href: "/gpus", title: "GPUs" }, { key: "advisor", href: "/advisor", title: "Engine advisor" }
+    ];
+}
+function inLlm(active: string): bool { return llmLinks().some(link => link.key === active); }
+
+function navClass(active: string, name: string): string { return active === name || (name === "llm" && inLlm(active)) ? "gb-link active" : "gb-link"; }
 
 function formatStars(n: i64): string {
     if (n >= 10000) { return `${n / 1000}k`; }
@@ -31,6 +52,7 @@ export function activeNavForPath(path: string): string {
     if (path.startsWith("/submit") || path.startsWith("/auth/")) { return "submit"; }
     if (path.startsWith("/moderate")) { return "moderate"; }
     if (path.startsWith("/llm") || path.startsWith("/runs")) { return "llm"; }
+    for (const part of ["results", "products", "machines"]) { if (path.startsWith(`/${part}`)) { return part; } }
     if (path === "/" || path.startsWith("/areas") || path.startsWith("/suites")) { return "areas"; }
     return "";
 }
@@ -74,16 +96,7 @@ export function activeNavForPath(path: string): string {
                 </div>
             </div>
             <nav class="gb-links" aria-label="Primary navigation">
-                <a class={navClass(activeNav, "areas")} href="/">All areas</a>
-                <a class={navClass(activeNav, "llm")} href="/llm">LLM runs</a>
-                <a class={navClass(activeNav, "models")} href="/models">Models</a>
-                <a class={navClass(activeNav, "engines")} href="/engines">Engines</a>
-                <a class={navClass(activeNav, "gpus")} href="/gpus">GPUs</a>
-                <a class={navClass(activeNav, "users")} href="/users">Contributors</a>
-                <a class={navClass(activeNav, "advisor")} href="/advisor">Advisor</a>
-                <a class={navClass(activeNav, "methodology")} href="/methodology">Methodology</a>
-                <a class={navClass(activeNav, "submit")} href="/submit">Submit</a>
-                <a if={isAdmin} class={navClass(activeNav, "moderate")} href="/moderate">Moderate</a>
+                <a each={link of navLinks(isAdmin)} class={navClass(activeNav, link.key)} href={link.href}>{link.title}</a>
             </nav>
             <div id="gb-mobile-menu" class="gb-mobile-drawer" popover="auto" aria-label="Navigation menu">
                 <div class="gb-drawer-head">
@@ -91,16 +104,8 @@ export function activeNavForPath(path: string): string {
                     <button type="button" class="gb-menu-close" popovertarget="gb-mobile-menu" popovertargetaction="hide" aria-label="Close menu">✕</button>
                 </div>
                 <nav class="gb-drawer-links" aria-label="Mobile navigation">
-                    <a class={navClass(activeNav, "areas")} href="/">All areas</a>
-                    <a class={navClass(activeNav, "llm")} href="/llm">LLM runs</a>
-                    <a class={navClass(activeNav, "models")} href="/models">Models</a>
-                    <a class={navClass(activeNav, "engines")} href="/engines">Engines</a>
-                    <a class={navClass(activeNav, "gpus")} href="/gpus">GPUs</a>
-                    <a class={navClass(activeNav, "users")} href="/users">Contributors</a>
-                    <a class={navClass(activeNav, "advisor")} href="/advisor">Advisor</a>
-                    <a class={navClass(activeNav, "methodology")} href="/methodology">Methodology</a>
-                    <a class={navClass(activeNav, "submit")} href="/submit">Submit</a>
-                    <a if={isAdmin} class={navClass(activeNav, "moderate")} href="/moderate">Moderate</a>
+                    <a each={link of navLinks(isAdmin)} class={navClass(activeNav, link.key)} href={link.href}>{link.title}</a>
+                    <a each={link of llmLinks().slice(1)} class={navClass(activeNav, link.key)} href={link.href}>{link.title}</a>
                 </nav>
                 <div class="gb-drawer-ext">
                     <a href="https://vok.sh" target="_blank" rel="noopener">vok.sh — Vok Platform ↗</a>
@@ -111,12 +116,13 @@ export function activeNavForPath(path: string): string {
         </div>
     </header>
     <main class="gb-main" data-nav="">
+        <nav if={inLlm(activeNav)} class="gb-sub" aria-label="LLM runs"><a each={link of llmLinks()} class={activeNav === link.key ? "gb-link active" : "gb-link"} href={link.href}>{link.title}</a></nav>
         <slot/>
     </main>
     <bench-analytics></bench-analytics>
     <footer class="gb-footer">
         <div class="gb-footer-in">
-            <div><strong>VokBench</strong> · Open benchmarks of all that Vok does (Apache-2.0)</div>
+            <div><strong>VokBench</strong> · An open benchmark platform (Apache-2.0), run by the makers of <a href="https://vok.sh">Vok</a>, which is one of the products measured here</div>
             <div class="gb-footer-links">
                 <a href="https://vok.sh" target="_blank" rel="noopener">vok.sh ↗</a>
                 <a href="https://github.com/vok-sh/vok" target="_blank" rel="noopener">github.com/vok-sh/vok ↗</a>

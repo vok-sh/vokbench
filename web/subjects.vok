@@ -1,0 +1,136 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// What the results are about: areas, products and machines. All three are data. `data/areas.json` and `data/products.json`
+// are the start, and `vokbench sync FILE` with "areas" or "products" adds to them or changes them on a live site, by key.
+// A product that nobody listed still has a page: its record names it.
+import {Json, parse, stringify} from "vok/json";
+import * as Data from "@vok/model/data";
+import * as Query from "@vok/model/query";
+import {BenchEngine, BenchMeta} from "./schema.vok";
+import {slugify} from "../common/format.vok";
+import {text as AREAS_JSON} from "../data/areas.json";
+import {text as PRODUCTS_JSON} from "../data/products.json";
+
+/** A part of the site. `suites` are in the order that they are shown; `folders` claim the suites that no area names. */
+export type Area = { key: string; title: string; about: string; suites: Vec<string>; folders: Vec<string>; };
+
+/** A thing that is measured. A product that `runsSuites` is the toolchain of `vok bench`: its version is the build of the record. */
+export type Product = {
+    id: string; name: string; vendor: string; license: string; link: string; runsSuites: bool;
+    /** Subject ids that are this product in another form, with the name of the form. */
+    variants: Map<string, string>;
+};
+
+export type Subjects = { areas: Vec<Area>; products: Map<string, Product>; };
+
+/** Which product a subject of a record is, and in which form ("" for the plain one). */
+export type Known = { product: string; variant: string; };
+
+/** The kinds of data that `vokbench sync` changes here, with the field that names an entry. */
+const KINDS: Vec<{ list: string; key: string; }> = [{ list: "areas", key: "key" }, { list: "products", key: "id" }];
+
+function words(j: Json): Vec<string> { return j.list().map(each => each.text()).filter(each => each !== ""); }
+
+/** LINK when it is safe to follow from a page, else "". */
+export function safeLink(link: string): string { return link.startsWith("https://") && !link.includes(" ") ? link : ""; }
+
+function areaFrom(j: Json): Area {
+    return {
+        key: j.field("key").text(), title: j.field("title").text(), about: j.field("about").text(),
+        suites: words(j.field("suites")), folders: words(j.field("folders"))
+    };
+}
+
+export function productFrom(j: Json): Product {
+    let variants = new Map<string, string>();
+    const given = j.field("variants");
+    for (const id of given.keys()) { variants.set(id, given.field(id).text()); }
+    return {
+        id: j.field("id").text(), name: j.field("name").text(), vendor: j.field("vendor").text(), license: j.field("license").text(),
+        link: safeLink(j.field("link").text()), runsSuites: j.field("runsSuites").booleanOr(false), variants
+    };
+}
+
+/** The entries of BASE with those of OVER put in: one with the same key takes the place, a new one goes to the end. */
+function over(base: Vec<Json>, next: Vec<Json>, key: string): Vec<Json> {
+    let made = base.map(old => next.find(each => each.field(key).text() === old.field(key).text()) ?? old);
+    for (const each of next) {
+        const id = each.field(key).text();
+        if (id !== "" && !base.some(old => old.field(key).text() === id)) { made.push(each); }
+    }
+    return made;
+}
+
+function kept(db: Data.Db, list: string): Vec<Json> {
+    try {
+        const row = db.trusted().from<BenchMeta>().filter((it) => it.key === list).first();
+        return row === undefined ? [] : parse(row!.value).valueOr(Json.null()).list();
+    } catch { return []; }
+}
+
+function shipped(list: string): Vec<Json> { return parse(list === "areas" ? AREAS_JSON : PRODUCTS_JSON).valueOr(Json.null()).field(list).list(); }
+
+/** Keeps the areas and products of the catalog DOC over those that the site has. Answers how many it named. */
+export function sync(db: Data.Db, doc: Json, now: i64): i64 throws string {
+    let named: i64 = 0;
+    for (const kind of KINDS) {
+        const given = doc.field(kind.list).list();
+        if (given.length === 0) { continue; }
+        for (const each of given) {
+            if (each.field(kind.key).text() === "") { throw `an entry of ${kind.list} has no ${kind.key}`; }
+        }
+        const value = stringify({ kind: "array", items: over(kept(db, kind.list), given, kind.key) });
+        try { db.insertAll<BenchMeta>([{ key: kind.list, value, updated: now }], Query.Existing.replace()); }
+        catch (e: Error) { throw `could not keep the ${kind.list}: ${e.message}`; }
+        named += given.length;
+    }
+    return named;
+}
+
+/** The areas and products of the site; each LLM engine is a product too. */
+export function load(db: Data.Db, engines: Vec<BenchEngine>): Subjects {
+    let products = new Map<string, Product>();
+    for (const e of engines) {
+        products.set(e.slug, { id: e.slug, name: e.name, vendor: "", license: e.license === "Unknown" ? "" : e.license, link: safeLink(e.website), runsSuites: false, variants: new Map<string, string>() });
+    }
+    for (const j of over(shipped("products"), kept(db, "products"), "id")) { const p = productFrom(j); products.set(p.id, p); }
+    return { areas: over(shipped("areas"), kept(db, "areas"), "key").map(j => areaFrom(j)), products };
+}
+
+export function areaNamed(all: Subjects, key: string): Option<Area> { return all.areas.find(area => area.key === key); }
+
+/** The area of SUITE: the one that names it, else the one that claims its folder, else the last one. */
+export function areaOf(all: Subjects, suite: string): string {
+    const folder = suite.split("/")[0];
+    const named = all.areas.find(each => each.suites.includes(suite));
+    if (named !== undefined) { return named!.key; }
+    const area = all.areas.find(each => each.folders.includes(folder));
+    return area !== undefined ? area!.key : all.areas[all.areas.length - 1].key;
+}
+
+export function known(all: Subjects, subject: string): Known {
+    for (const [id, product] of all.products.entries()) {
+        const form = product.variants.get(subject);
+        if (form !== undefined) { return { product: id, variant: form! }; }
+    }
+    for (const end of ["-memory", "-disk"]) {
+        if (subject.endsWith(end)) { return { product: subject.withoutSuffix(end), variant: end === "-memory" ? "in memory" : "on disk" }; }
+    }
+    return { product: subject, variant: "" };
+}
+
+// ---- Machines
+
+/** The part of a machine's text that names the hardware: `AMD Ryzen 9 5900X` of `AMD Ryzen 9 5900X 12-Core Processor (24 threads), 31 GB, Linux 7.0`. */
+export function hardwareOf(machine: string): string {
+    let name = machine;
+    for (const end of [" (", ",", " w/ ", " with "]) {
+        const at = name.byteIndexOf(end);
+        if (at > 0) { name = name.byteSlice(0, at); }
+    }
+    return name.split(" ").filter(word => word !== "" && word !== "Processor" && !word.endsWith("-Core")).join(" ");
+}
+
+/** The address of the hardware of MACHINE. Two texts of one chip have one address; values stay apart by the whole text. */
+export function placeOf(machine: string): string { return slugify(hardwareOf(machine).replace("GeForce ", "")); }

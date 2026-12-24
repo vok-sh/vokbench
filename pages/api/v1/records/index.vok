@@ -3,27 +3,61 @@
 
 import * as Http from "vok/http";
 import * as Pages from "@vok/app/pages";
+import * as Data from "@vok/model/data";
+import * as Model from "@vok/model/model";
+import * as Auth from "../../../../web/auth.vok";
+import * as Attest from "../../../../web/attest.vok";
 import * as Records from "../../../../web/records.vok";
-import {cacheableJson, errJson} from "../../../../web/api_util.vok";
+import * as Site from "../../../../web/site.vok";
+import * as Submissions from "../../../../web/submissions.vok";
+import {runtimeFor, throttle, cacheableJson, noStoreJson, errJson, invalidateCatalog} from "../../../../web/api_util.vok";
+import {Line} from "../../../../web/results.vok";
 
 export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
 
 type SuiteWire = { suite: string; area: string; title: string; day: string; rows: i64; ahead: i64; even: i64; behind: i64; };
 
-/** The suites that have a record, by area. */
+/** The suites that have a record of the site, by area. `ahead`, `even` and `behind` count Vok's rows. */
 export function GET(props: Pages.Props): Http.Response {
     try {
-        const found = Records.loaded(props.context);
-        let suites: Vec<SuiteWire> = [];
-        for (const area of Records.areas()) {
-            for (const document of Records.inArea(found, area)) {
-                const tally = Records.tallyOf(document);
-                suites.push({
-                    suite: document.suite, area: area.key, title: document.title, day: Records.lastDay(document),
-                    rows: document.rows.length, ahead: tally.ahead, even: tally.even, behind: tally.behind
-                });
-            }
-        }
+        const own = Site.loadSite(props.context).lines.filter(line => line.key !== "" && line.origin !== "submitted");
+        let names: Vec<string> = [];
+        for (const line of own) { if (!names.includes(line.suite)) { names.push(line.suite); } }
+        const suites = names.map((suite): SuiteWire => {
+            const lines: Vec<Line> = own.filter(line => line.suite === suite); const tally = Records.tallyOf(lines);
+            return {
+                suite, area: lines[0].area, title: lines[0].suiteTitle, day: Records.lastDay(lines), rows: lines.length,
+                ahead: tally.ahead, even: tally.even, behind: tally.behind
+            };
+        });
         return cacheableJson({ suites });
     } catch (r) { return errJson(Http.STATUS_INTERNAL_ERROR, r.message); }
+}
+
+/** Keeps the record in the body, sent by a signed-in person, as an unverified one. The header `vokbench-challenge` has the
+ * `token` of `POST /api/v1/challenge`, which counts once. */
+export function POST(props: Pages.Props): Http.Response {
+    try {
+        const rt = runtimeFor(props.context);
+        const user = Auth.resolveContextUser(props.context, rt.auth);
+        if (user === undefined) { return errJson(Http.STATUS_UNAUTHORIZED, `Sign in first: ${rt.auth.origin}/submit gives you a token.`); }
+        if (!throttle(rt, props.request, "rec", 60, 1200, user!.sub)) { return errJson(Http.STATUS_TOO_MANY_REQUESTS, "Too many submissions. Try again later."); }
+        const body = props.request.body;
+        if (body.length > Records.MOST_DOCUMENT) { return errJson(Http.STATUS_CONTENT_TOO_LARGE, "The record is larger than 1 MiB."); }
+        if (!body.isUtf8(0, body.length)) { return errJson(Http.STATUS_BAD_REQUEST, "The record is not UTF-8."); }
+        const db = props.context.scoped!.trusted(); const now = sys.time();
+        const token = (Http.header(props.request.headers, "vokbench-challenge") ?? "").trim();
+        // A refused record leaves its challenge unused.
+        const kept = db.transaction<Submissions.Receipt>((tx: Data.Db): Submissions.Receipt throws Model.Rejection => {
+            try {
+                Attest.useChallenge(tx, rt.auth.secret, token, user!.sub, now);
+                return Submissions.submit(tx, string(body), user!.sub, user!.login, now);
+            } catch (why) { throw Model.rejection(why.includes("replay") ? Http.STATUS_CONFLICT : Http.STATUS_BAD_REQUEST, why); }
+        });
+        if (kept.fresh) { invalidateCatalog(props.context); }
+        return noStoreJson({
+            ok: true, id: kept.id, suite: kept.suite, status: kept.status, rows: kept.rows, changed: kept.fresh,
+            url: `${rt.auth.origin}/suites/${kept.suite}?origin=submitted`
+        }, kept.fresh ? Http.STATUS_CREATED : Http.STATUS_OK);
+    } catch (r) { return errJson(r.status, r.message); }
 }

@@ -2,10 +2,11 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script>
 import * as Http from "vok/http";
-import {BenchRun, BenchFlag, workloads, workloadLabel, statusLabel} from "../../web/schema.vok";
+import {BenchRun, BenchFlag, BenchSubmission, workloads, workloadLabel, statusLabel} from "../../web/schema.vok";
 import * as Catalog from "../../web/catalog_query.vok";
 import * as Store from "../../web/store.vok";
 import * as Input from "../../web/input.vok";
+import * as Submissions from "../../web/submissions.vok";
 import {resolveContextUser} from "../../web/auth.vok";
 import {runtimeFor, invalidateCatalog} from "../../web/api_util.vok";
 import {
@@ -92,6 +93,19 @@ function moderateItem(runId: string, action: string): void {
     }
 }
 
+/** The sent records of the queue ACTIVETAB. */
+function filterRecords(all: Vec<BenchSubmission>, activeTab: string): Vec<BenchSubmission> {
+    return all.filter(each => activeTab === "all" || each.status === activeTab || (activeTab === "flagged" && each.flagCount > 0 && each.status !== "removed"));
+}
+function decideRecord(id: string, action: string): void {
+    if (!isAdmin) { banner = "Admin access required."; return; }
+    try {
+        const status = Submissions.moderate(runsTbl.context.scoped!.trusted(), id, action, modNote, `@${user!.login}`, sys.time());
+        invalidateCatalog(runsTbl.context);
+        banner = `The record is now ${status}.`;
+    } catch (why) { banner = why; }
+}
+
 function filterModItems(cat: Catalog.Catalog, flagsByRun: Map<string, Vec<BenchFlag>>, activeTab: string): Vec<ModItem> {
     let list: Vec<ModItem> = [];
     for (const r of cat.runs) {
@@ -106,6 +120,7 @@ const cat = Catalog.loadCatalog(runsTbl.context, true)!;
 const meta = Catalog.catalogMeta(runsTbl.context, cat)!;
 const flagsByRun = Catalog.allFlagsByRun(runsTbl.context.scoped!);
 const items = filterModItems(cat, flagsByRun, tab);
+const records = filterRecords(Submissions.sent(runsTbl.context, true)!, tab);
 </script>
 
 <title>Moderation · VokBench</title>
@@ -178,9 +193,28 @@ const items = filterModItems(cat, flagsByRun, tab);
         <a class={tab === "all" ? "b-tab active" : "b-tab"} href="/moderate?state=all" data-keep-scroll="">All Runs</a>
     </nav>
 
-    <section if={items.length === 0} class="ui-card b-empty">
+    <section if={items.length === 0 && records.length === 0} class="ui-card b-empty">
         <h3>Queue is clear</h3>
         <p class="hint">No benchmark runs are waiting in the "{tab}" queue.</p>
+    </section>
+
+    <section each={record of records} data-k={"rec-" + record.id} class="ui-card b-section">
+        <div class="in">
+            <div class="b-badges"><span class={statusBadgeClass(record.status)}>{statusLabel(record.status)}</span><span class="b-chip">Record</span><span if={record.flagCount > 0} class="b-pill b-flagged">{string(record.flagCount) + " flag(s)"}</span></div>
+            <h3 class="b-mod-title"><a href={"/suites/" + record.suite + "?origin=submitted&by=" + record.submitter}>{record.suite + " by @" + record.submitter}</a></h3>
+            <p class="muted small mono">{isoDay(record.created) + " · " + string(record.document.byteLength) + " bytes · " + record.id}</p>
+            <p if={record.moderationNote !== ""} class="small muted"><strong>Note:</strong> {record.moderationNote}</p>
+            <details class="b-flag-fold small"><summary>The document</summary><pre class="scrollx"><code>{record.document}</code></pre></details>
+            <div class="b-form b-top-gap">
+                <input value={modNote} placeholder="Audit note…" aria-label="Audit note" maxlength="280"/>
+                <div class="b-mod-buttons">
+                    <button class="ui-button pri sm" type="button" onclick={decideRecord(record.id, "verify")}>Verify</button>
+                    <button class="ui-button sm" type="button" onclick={decideRecord(record.id, "unverify")}>Unverify</button>
+                    <button class="ui-button sm" type="button" onclick={decideRecord(record.id, "flag")}>Flag</button>
+                    <button class="ui-button danger sm" type="button" onclick={decideRecord(record.id, "remove")}>Remove</button>
+                </div>
+            </div>
+        </div>
     </section>
 
     <section each={item of items} data-k={"mod-" + item.view.run.id} class="ui-card b-section">

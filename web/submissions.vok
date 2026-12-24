@@ -1,0 +1,163 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Records that people send in, for any suite. The document is the one that `vok bench run SUITE --out FILE` writes. Its sender is
+// signed in, asked this server for a challenge first, and is named beside every value. A sent record is unverified until a
+// moderator has checked it. It has its own lines and boards, so it never moves a place that the site measured.
+import * as Bench from "vok/bench";
+import * as Security from "vok/security";
+import * as Data from "@vok/model/data";
+import * as Model from "@vok/model/model";
+import * as Table from "@vok/app/table";
+import {BenchFlag, BenchRecord, BenchSubmission, validFlagReason} from "./schema.vok";
+import {checked, linkOf} from "./records.vok";
+import {cleanText, isoDay} from "../common/format.vok";
+
+const MOST_ROWS: i64 = 500;
+const MOST_WAITING: i64 = 200;
+/** A value this many times better than the newest one of the site for the same machine waits for a moderator. */
+const OUTLIER: f64 = 3.0;
+const DAY_MS: i64 = 86400000;
+
+function isDay(text: string): bool {
+    if (text.byteLength !== 10) { return false; }
+    for (const i of range(0, 10)) {
+        const c = text.byteSlice(i, i + 1);
+        if (i === 4 || i === 7 ? c !== "-" : !"0123456789".includes(c)) { return false; }
+    }
+    return true;
+}
+
+function short(text: string, most: i64, what: string): void throws string {
+    if (text.byteLength > most) { throw `${what} is longer than ${most} bytes`; }
+}
+
+/** DOCUMENT read, with every check that a record of a person must pass. OFFICIAL is the site's own record of the suite. */
+function admitted(document: string, official: Option<Bench.Published>, now: i64): Bench.Published throws string {
+    const read = checked(document);
+    if (read.rows.length > MOST_ROWS) { throw `a record has at most ${MOST_ROWS} rows`; }
+    short(read.title, 120, "the title");
+    for (const each of read.subjects) { short(each.id, 60, "a product's id"); short(each.name, 80, "a product's name"); }
+    for (const each of read.groups) { short(each.title, 200, "a table's title"); short(each.method, 4000, "a method"); }
+    const known = read.subjects.map(each => each.id);
+    for (const i of range(0, read.rows.length)) {
+        const row = read.rows[i]; const where = `${read.suite}/${row.item.id}`;
+        short(row.item.id, 120, "an item's id"); short(row.item.title, 200, "an item's title"); short(row.item.unit, 24, "a unit");
+        short(row.machine, 200, "a machine"); short(row.note, 600, "a note"); short(row.build, 80, "a build");
+        if (row.source !== "run" && row.source !== "cited") { throw `${where}: a row is a "run" of vok bench or is "cited"`; }
+        if (row.source === "cited" && linkOf(document, i) === "") { throw `${where}: a cited row needs the fact "link", an https address of its source`; }
+        if (row.item.better !== "higher" && row.item.better !== "lower") { throw `${where}: better is "higher" or "lower"`; }
+        if (!isDay(row.date) || row.date > isoDay(now + DAY_MS)) { throw `${where}: ${row.date} is not a day up to today`; }
+        let seen: Vec<string> = [];
+        for (const value of row.values) {
+            if (!known.includes(value.subject)) { throw `${where}: ${value.subject} is not one of the record's products`; }
+            if (seen.includes(value.subject)) { throw `${where}: ${value.subject} has two values`; }
+            seen.push(value.subject);
+            short(value.text, 80, "a value's text"); short(value.version, 120, "a version");
+            if (!(value.value >= 0.0 && value.value < 1.0e18)) { throw `${where}: ${value.subject} has no number from 0 up`; }
+        }
+        const same = official?.row(row.item.id);
+        if (same !== undefined && (same!.item.unit !== row.item.unit || same!.item.better !== row.item.better)) {
+            throw `${where}: the suite measures it in ${same!.item.unit}, ${same!.item.better} is better`;
+        }
+    }
+    return read;
+}
+
+/** Whether a value of SENT is far better than the site's own value of the same product, item and machine. */
+function isOutlier(sent: Bench.Published, official: Option<Bench.Published>): bool {
+    if (official === undefined) { return false; }
+    for (const row of sent.rows) {
+        const own = official!.row(row.item.id);
+        if (own === undefined || own!.machine !== row.machine) { continue; }
+        for (const value of row.values) {
+            const was = own!.value(value.subject)?.value ?? 0.0;
+            if (was <= 0.0 || value.value <= 0.0) { continue; }
+            if ((row.item.better === "higher" ? value.value / was : was / value.value) > OUTLIER) { return true; }
+        }
+    }
+    return false;
+}
+
+function officialOf(db: Data.Db, suite: string): Option<Bench.Published> throws string {
+    let newest: Option<BenchRecord> = undefined;
+    try {
+        const some = db.from<BenchRecord>().filter((it) => it.suite === suite);
+        newest = some.orderBy(some.column("published"), true).first();
+    } catch (e: Error) { throw `could not read ${suite}: ${e.message}`; }
+    return newest === undefined || newest!.document === "" ? undefined : Bench.decode(newest!.document);
+}
+
+function found(db: Data.Db, id: string): Option<BenchSubmission> throws string {
+    try { return db.from<BenchSubmission>().filter((it) => it.id === id).first(); }
+    catch (e: Error) { throw `could not read the record: ${e.message}`; }
+}
+
+export type Receipt = { id: string; suite: string; status: string; rows: i64; fresh: bool; };
+
+/** Keeps the record DOCUMENT of SUBMITTER (`login`). The same document again changes nothing. */
+export function submit(db: Data.Db, document: string, submitterId: string, submitter: string, now: i64): Receipt throws string {
+    // The checks read the document alone first: a bad one costs no query.
+    const suite = checked(document).suite; const official = officialOf(db, suite); const read = admitted(document, official, now);
+    const id = `sub-${Security.digest(utf8(`${submitterId}\n${document}`)).byteSlice(0, 20)}`;
+    const old = found(db, id);
+    if (old !== undefined) { return { id, suite, status: old!.status, rows: read.rows.length, fresh: false }; }
+    const status = isOutlier(read, official) ? "flagged" : "unverified";
+    let waiting: i64 = 0;
+    try { waiting = db.from<BenchSubmission>().filter((it) => it.submitterId === submitterId && it.status !== "verified" && it.status !== "removed").count(); } catch (e: Error) { throw `could not count your records: ${e.message}`; }
+    if (waiting >= MOST_WAITING) { throw `${MOST_WAITING} of your records wait for a check already`; }
+    try {
+        db.insert<BenchSubmission>({
+            id, suite, document, submitterId, submitter, status, flagCount: 0,
+            moderationNote: status === "flagged" ? `A value is more than ${i64(OUTLIER)} times better than the site's own.` : "",
+            moderatedBy: "", created: now, updated: now
+        });
+    } catch (e: Error) { throw `could not keep the record: ${e.message}`; }
+    return { id, suite, status, rows: read.rows.length, fresh: true };
+}
+
+/** The records that people sent, without the removed ones unless REMOVED says so, the newest first. */
+export function sent(context: Table.Context, removed: bool = false): Vec<BenchSubmission> throws Model.Rejection {
+    const all = Table.table<BenchSubmission>(context, "created desc").rows();
+    const fault = context.meter.fault.load();
+    if (fault.status >= 400) { throw fault; }
+    return removed ? all : all.filter(each => each.status !== "removed");
+}
+
+/** Reports the record ID. An unverified one with two reports is flagged. */
+export function flag(db: Data.Db, id: string, reason: string, detail: string, reporterHash: string, now: i64): string throws string {
+    const row = found(db, id);
+    if (row === undefined || row!.status === "removed") { throw "Record not found."; }
+    const count = row!.flagCount + 1; const status = row!.status === "unverified" && count >= 2 ? "flagged" : row!.status;
+    let before: Option<BenchFlag> = undefined;
+    try { before = db.from<BenchFlag>().filter((it) => it.runId === id && it.reporterHash === reporterHash && it.resolved === false).first(); } catch (e: Error) { throw `could not read the reports: ${e.message}`; }
+    if (before !== undefined) { throw "You have already reported this record."; }
+    try {
+        db.insert<BenchFlag>({
+            id: `flg-${Data.newKey()}`, runId: id, reason: validFlagReason(reason) ? reason : "missing-evidence", detail: cleanText(detail, 400),
+            reporterHash, resolved: false, created: now
+        });
+        db.from<BenchSubmission>().filter((it) => it.id === id).update(() => ({ flagCount: count, status, updated: now }));
+    } catch (e: Error) { throw `Could not record the report: ${e.message}`; }
+    return status;
+}
+
+const ACTIONS: Vec<{ action: string; status: string; }> = [
+    { action: "verify", status: "verified" }, { action: "unverify", status: "unverified" }, { action: "restore", status: "unverified" },
+    { action: "flag", status: "flagged" }, { action: "remove", status: "removed" }
+];
+
+/** Sets the status of the record ID as the moderator BY decided. */
+export function moderate(db: Data.Db, id: string, action: string, note: string, by: string, now: i64): string throws string {
+    const status = ACTIONS.find(each => each.action === action)?.status ?? "";
+    if (status === "") { throw `no such action: ${action}`; }
+    if (found(db, id) === undefined) { throw "Record not found."; }
+    const kept = cleanText(note, 300);
+    try {
+        db.from<BenchSubmission>().filter((it) => it.id === id).update(() => ({ status, moderationNote: kept, moderatedBy: by, updated: now }));
+        if (status === "verified" || status === "removed") {
+            db.from<BenchFlag>().filter((it) => it.runId === id && it.resolved === false).update(() => ({ resolved: true }));
+        }
+    } catch (e: Error) { throw `Moderation failed: ${e.message}`; }
+    return status;
+}

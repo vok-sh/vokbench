@@ -3,11 +3,10 @@
 
 // The benchmark records of every area: the documents that `vok bench` writes (`vok.bench.v1`, SDK module vok/bench),
 // kept as they were sent. The SDK reads and writes the format, so a file of the repository, the body of a publish and a
-// row of this database are the same bytes; nothing here copies a number by hand.
+// row of this database are the same bytes; nothing here copies a number by hand. `results.vok` makes the lines of the pages.
 //
-// A comparison is one row of a document: values that one run of `vok bench` measured on one machine, side by side.
-// Values of different rows are never set against each other, and a row that somebody put together by hand (`migrated`:
-// from an older page) is shown and not compared. `publish` refuses a new row of that kind: on 2026-12-24 values of
+// A row with several products comes from one run of `vok bench` on one machine, or is `cited`: one source measured them
+// together, and the row links to it. `publish` refuses a new row that somebody put together by hand: on 2026-12-24 values of
 // different days, scaled to one another, had almost become a comparison.
 import * as Bench from "vok/bench";
 import * as Security from "vok/security";
@@ -15,154 +14,44 @@ import * as Data from "@vok/model/data";
 import * as Query from "@vok/model/query";
 import * as Model from "@vok/model/model";
 import * as Table from "@vok/app/table";
+import {Json, parse} from "vok/json";
 import {BenchRecord} from "./schema.vok";
+import {Line, EVEN} from "./results.vok";
+import {safeLink} from "./subjects.vok";
 
-/** A part of the site: its suites in the order that they are shown; the first one speaks for the area. */
-export type Area = { key: string; title: string; about: string; suites: Vec<string>; };
-
-export function areas(): Vec<Area> {
-    return [
-        { key: "language", title: "Language and compiler", about: "How fast compiled programs run, and how fast an edit shows.", suites: ["compiler/langarena", "compiler/clbg", "compiler/live"] },
-        { key: "runtime", title: "Runtime and SDK", about: "Tasks, JavaScript packages and the hot paths of the standard library.", suites: ["runtime/tasks", "compiler/js", "sdk/hot"] },
-        { key: "web", title: "Web servers and apps", about: "HTTP servers, server frameworks and whole web apps.", suites: ["app/http", "app/httparena", "app/frameworks", "app/hosts", "app/app", "app/todos"] },
-        { key: "database", title: "Database", about: "Analytics, transactions, key-value, search and records.", suites: ["db/clickbench", "db/tpch", "db/ssb", "db/olap", "db/pgbench", "db/kv", "db/records", "db/search", "db/reliability", "db/studio"] },
-        { key: "llm", title: "LLM serving", about: "Language models for one chat and for many at once.", suites: ["ai/serving/questions", "ai/serving", "ai/llm", "ai/llm/student"] },
-        { key: "multimodal", title: "Image, video and speech", about: "Models that make and read pictures, video and sound.", suites: ["ai/diffusion"] },
-        { key: "agents", title: "Agents", about: "Work done by a language model with tools.", suites: ["agent/terminal"] },
-        { key: "tools", title: "Developer tools", about: "The first run, the test runner and the loop of a developer.", suites: ["tools/testrun", "tools/firstrun"] },
-        { key: "graphics", title: "Graphics and games", about: "Scenes in the browser and players on one server.", suites: ["app/sprites", "game/net"] }
-    ];
-}
-
-/** The area of a suite that `areas` does not name yet, by the first part of its id. */
-const FOLDERS: Vec<string> = [
-    "compiler:language", "runtime:runtime", "sdk:runtime", "app:web", "db:database", "ai:llm", "agent:agents", "tools:tools",
-    "game:graphics"
-];
-
-export function areaOf(suite: string): string {
-    for (const area of areas()) { if (area.suites.includes(suite)) { return area.key; } }
-    const folder = `${suite.split("/")[0]}:`;
-    for (const each of FOLDERS) { if (each.startsWith(folder)) { return each.withoutPrefix(folder); } }
-    return "tools";
-}
-
-export function areaNamed(key: string): Option<Area> {
-    for (const area of areas()) { if (area.key === key) { return area; } }
-    return undefined;
-}
-
-// ---- Comparisons
+// ---- What the records API has always said about Vok
 
 /** Vok's own products among the subjects of the suites. */
 const OWN = ["vok", "vokdb", "vokdb-memory", "vokdb-disk", "native"];
 
-export function isOwn(subject: string): bool { return OWN.includes(subject); }
-
-/** Values within 2% of each other are even: a second run of the same program differs by as much. */
-const EVEN: f64 = 0.02;
-
-/** Vok's value in a row beside the best value of a rival in the same row. `ratio` is how many times better Vok is
- * (below 1: worse), 0 when a value of zero gives none. `state` is "ahead", "even" or "behind". */
-export type Comparison = { ours: Bench.Value; rival: Bench.Value; ratio: f64; state: string; };
-
-/** The part of a subject's id that says where it keeps its data ("-memory", "-disk"): those are compared alike. */
-function kept(subject: string): string {
-    return subject.endsWith("-memory") ? "-memory" : subject.endsWith("-disk") ? "-disk" : "";
-}
-
-/** A value that is a number: a cell with only a text has 0. */
-function counted(value: Bench.Value): bool { return value.text === "" || value.value !== 0.0; }
-
-/** Whether one run of `vok bench` measured ROW. */
-export function isRun(row: Bench.Row): bool { return row.source === "run"; }
-
-/** The comparisons of ROW: one of Vok's first subject in the document, and one for each store when they differ; none
- * when no single run measured it. */
-export function comparisons(document: Bench.Published, row: Bench.Row): Vec<Comparison> {
-    if (!isRun(row)) { return []; }
-    if (row.item.better !== "higher" && row.item.better !== "lower") { return []; }
-    let made: Vec<Comparison> = []; let seen: Vec<string> = [];
-    const lower = row.item.better === "lower";
-    for (const subject of document.subjects) {
-        const store = kept(subject.id);
-        if (!isOwn(subject.id) || seen.includes(store) || (seen.length > 0 && store === "")) { continue; }
-        const own = row.value(subject.id);
-        if (own === undefined || !counted(own)) { continue; }
-        let best: Option<Bench.Value> = undefined;
-        for (const value of row.values) {
-            if (isOwn(value.subject) || kept(value.subject) !== store || !counted(value)) { continue; }
-            if (best === undefined || (lower ? value.value < best.value : value.value > best.value)) { best = value; }
-        }
-        if (best === undefined) { continue; }
-        seen.push(store);
-        made.push(compared(own, best, lower));
-    }
-    return made;
-}
-
-function compared(ours: Bench.Value, rival: Bench.Value, lower: bool): Comparison {
-    const over = lower ? rival.value : ours.value; const under = lower ? ours.value : rival.value;
-    if (over <= 0.0 || under <= 0.0) {
-        // A timer that shows 0 is faster than one step of itself: a side with 0 is the better one, by an unknown factor.
-        const state = over === under ? "even" : (over > under ? "ahead" : "behind");
-        return { ours, rival, ratio: 0.0, state };
-    }
-    const ratio = over / under;
-    return { ours, rival, ratio, state: ratio > 1.0 + EVEN ? "ahead" : (ratio < 1.0 / (1.0 + EVEN) ? "behind" : "even") };
-}
-
 /** How often Vok is ahead, even and behind. */
 export type Tally = { ahead: i64; even: i64; behind: i64; };
 
-export function tallied(rows: Vec<Tally>): Tally {
-    let sum: Tally = { ahead: 0, even: 0, behind: 0 };
-    for (const each of rows) { sum.ahead += each.ahead; sum.even += each.even; sum.behind += each.behind; }
-    return sum;
-}
+/** The part of a subject's id that says where it keeps its data ("-memory", "-disk"): those are compared alike. */
+function store(subject: string): string { return subject.endsWith("-memory") ? "-memory" : subject.endsWith("-disk") ? "-disk" : ""; }
 
-export function total(tally: Tally): i64 { return tally.ahead + tally.even + tally.behind; }
-
-/** The tally of DOCUMENT. A row in "x" is a mean of the other rows (TPC-H's geometric mean), and does not count again. */
-export function tallyOf(document: Bench.Published): Tally {
+/** How often Vok's value in the LINES of one record is better than the best of the others. The pages do not use it. */
+export function tallyOf(lines: Vec<Line>): Tally {
     let sum: Tally = { ahead: 0, even: 0, behind: 0 };
-    for (const row of document.rows) {
-        if (row.item.unit === "x") { continue; }
-        for (const each of comparisons(document, row)) {
-            if (each.state === "ahead") { sum.ahead += 1; } else if (each.state === "even") { sum.even += 1; } else { sum.behind += 1; }
+    for (const line of lines) {
+        if (line.mean || line.origin !== "measured") { continue; }
+        for (const kept of ["", "-memory", "-disk"]) {
+            const some = line.entries.filter(each => store(each.subject) === kept && each.place > 0);
+            const mine = OWN.flatMap(id => some.filter(each => each.subject === id));
+            const rival = some.find(each => !OWN.includes(each.subject));
+            if (mine.length === 0 || rival === undefined) { continue; }
+            const own = mine[0].value; const best = rival!.value;
+            const better = line.better === "lower" ? best / own : own / best;
+            if (own === best || (better <= 1.0 + EVEN && better >= 1.0 / (1.0 + EVEN))) { sum.even += 1; }
+            else if (line.better === "lower" ? own < best : own > best) { sum.ahead += 1; }
+            else { sum.behind += 1; }
         }
     }
     return sum;
 }
 
-/** The row that speaks for DOCUMENT: its first one with a rival, else its first one. */
-export function headline(document: Bench.Published): Option<Bench.Row> {
-    for (const row of document.rows) { if (comparisons(document, row).length > 0) { return row; } }
-    return document.rows.length > 0 ? document.rows[0] : undefined;
-}
-
-/** The newest day of DOCUMENT's rows. */
-export function lastDay(document: Bench.Published): string {
-    let day = "";
-    for (const row of document.rows) { if (row.date > day) { day = row.date; } }
-    return day;
-}
-
-/** How COMPARED reads: `1.96× better`, `1.07× worse`, `even`; no factor beside a value of 0. */
-export function verdict(compared: Comparison): string {
-    if (compared.state === "even") { return "even"; }
-    const word = compared.state === "ahead" ? "better" : "worse";
-    if (compared.ratio <= 0.0) { return word; }
-    return `${Bench.figures(compared.state === "ahead" ? compared.ratio : 1.0 / compared.ratio)}× ${word}`;
-}
-
-/** What a row's build is: a release, a commit of the source tree (with a change that is not in it), or not recorded. */
-export function buildText(build: string): string {
-    if (build === "") { return "build not recorded"; }
-    if (build.includes(".")) { return `release ${build}`; }
-    const parts = build.split("+");
-    return parts.length > 1 ? `source tree ${parts[0]}, changed` : `source tree ${build}`;
-}
+/** The newest day of LINES. */
+export function lastDay(lines: Vec<Line>): string { return lines.reduce((day, line) => line.date > day ? line.date : day, ""); }
 
 // ---- The store
 
@@ -193,14 +82,27 @@ export function checked(document: string): Bench.Published throws string {
     return read;
 }
 
-/** Why the rows of NEXT may not be published after those of BEFORE, or "": a row with several subjects comes from one
- * run, unless the site has shown the same row before. */
-function refusal(next: Bench.Published, before: Option<Bench.Published>): string {
-    const text = (row: Bench.Row): string => Bench.encode({ suite: "", title: "", subjects: [], groups: [], goals: [], rows: [row] });
-    for (const row of next.rows) {
-        if (isRun(row) || row.values.length < 2) { continue; }
+/** The link of the row at INDEX of the document TEXT, "" when it has none that a page may follow. */
+export function linkOf(text: string, index: i64): string {
+    const root = parse(text).valueOr(Json.null()); const rows = root.field("rows").list();
+    const own = index < rows.length ? rows[index].field("facts").field("link").text() : "";
+    return safeLink(own !== "" ? own : root.field("facts").field("link").text());
+}
+
+/** Why the rows of NEXT (the document TEXT) may not be published after those of BEFORE, or "": a row with several subjects
+ * comes from one run or from one source that it links to, unless the site has shown the same row before. */
+function refusal(next: Bench.Published, text: string, before: Option<Bench.Published>): string {
+    const same = (row: Bench.Row): string => Bench.encode({ suite: "", title: "", subjects: [], groups: [], goals: [], rows: [row] });
+    for (const i of range(0, next.rows.length)) {
+        const row = next.rows[i];
+        if (row.source === "run") { continue; }
+        if (row.source === "cited") {
+            if (linkOf(text, i) !== "") { continue; }
+            return `${next.suite}/${row.item.id}: a cited row needs the fact "link", an https address of its source`;
+        }
+        if (row.values.length < 2) { continue; }
         const old = before === undefined ? undefined : before.row(row.item.id);
-        if (old !== undefined && text(old) === text(row)) { continue; }
+        if (old !== undefined && same(old) === same(row)) { continue; }
         return `${next.suite}/${row.item.id}: a comparison needs values that one run of \`vok bench record\` measured; this row was put together by hand`;
     }
     return "";
@@ -227,7 +129,7 @@ export function publish(db: Data.Db, document: string, now: i64): bool throws st
     if (newest !== undefined && newest.id === id) { return false; }
     let before: Option<Bench.Published> = undefined;
     if (newest !== undefined && newest.document !== "") { before = checked(newest.document); }
-    const why = refusal(read, before);
+    const why = refusal(read, document, before);
     if (why !== "") { throw why; }
     keep(db, { id, suite: read.suite, document, published: now });
     return true;
@@ -241,39 +143,17 @@ export function withdraw(db: Data.Db, suite: string, now: i64): bool throws stri
     return true;
 }
 
-/** The text of the newest document of each suite that is not withdrawn, as it was sent. */
-export function texts(context: Table.Context): Map<string, string> throws Model.Rejection {
-    let newest = new Map<string, string>();
-    for (const row of Table.table<BenchRecord>(context, "published desc").rows()) {
-        if (!newest.has(row.suite)) { newest.set(row.suite, row.document); }
-    }
+/** The records of the suites that are not withdrawn, the newest first: the first one of a suite is what the pages show. */
+export function documents(context: Table.Context): Vec<BenchRecord> throws Model.Rejection {
+    const all = Table.table<BenchRecord>(context, "published desc").rows();
     const fault = context.meter.fault.load();
     if (fault.status >= 400) { throw fault; }
-    let shown = new Map<string, string>();
-    for (const [suite, document] of newest) { if (document !== "") { shown.set(suite, document); } }
-    return shown;
+    const newest = newestOnes(all);
+    return all.filter(row => row.document !== "" && newest.some(one => one.suite === row.suite && one.document !== ""));
 }
 
-/** The newest document of each suite that is not withdrawn. */
-export function loaded(context: Table.Context): Map<string, Bench.Published> throws Model.Rejection {
-    let found = new Map<string, Bench.Published>();
-    for (const [suite, document] of texts(context)) {
-        try { found.set(suite, Bench.decode(document)); } catch (why) {
-            throw Model.rejection(500, `the record of ${suite} does not decode: ${why}`);
-        }
-    }
-    return found;
-}
-
-/** The documents of AREA in FOUND: the suites it names in their order, then the others that belong to it. */
-export function inArea(found: Map<string, Bench.Published>, area: Area): Vec<Bench.Published> {
-    let some: Vec<Bench.Published> = [];
-    for (const suite of area.suites) { const one = found.get(suite); if (one !== undefined) { some.push(one); } }
-    let others: Vec<string> = [];
-    for (const [suite, _one] of found.entries()) {
-        if (!area.suites.includes(suite) && areaOf(suite) === area.key) { others.push(suite); }
-    }
-    others.sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
-    for (const suite of others) { some.push(found.get(suite)!); }
-    return some;
+/** The first record of each suite in ALL. */
+export function newestOnes(all: Vec<BenchRecord>): Vec<BenchRecord> {
+    let seen: Vec<string> = [];
+    return all.filter(row => { if (seen.includes(row.suite)) { return false; } seen.push(row.suite); return true; });
 }

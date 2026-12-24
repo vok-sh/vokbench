@@ -5,7 +5,13 @@
 
 # VokBench
 
-**VokBench is the benchmark site of [Vok](https://github.com/vok-sh/vok)**, live at [bench.vok.sh](https://bench.vok.sh): every area that Vok covers beside the other products measured with it, where it wins and where it loses. Each number is a row of a record that `vok bench` wrote (`vok.bench.v1`) and names its machine, date, build and method.
+**VokBench is an open benchmark platform**, live at [bench.vok.sh](https://bench.vok.sh): databases, web servers, languages, LLM engines, tools and more. Look up a product, see who it was measured against, on which machine and how, and open every value behind a place. The makers of [Vok](https://github.com/vok-sh/vok) run it, and Vok is one of the products.
+
+- **One model for every area** (`web/results.vok`): a record (`vok.bench.v1`), a record that a person sent and an LLM run all become *lines*: values of one item, on one machine, under one set of conditions. Products get places only inside a line, or on a leaderboard of lines with the same suite, table, unit, machine and origin.
+- **One explorer** (`components/Results.vhtml`) for `/results`, `/areas/KEY`, `/suites/ID`, `/products/ID`, `/machines/KEY` and `/users/LOGIN`: leaderboards, all values, side by side and history, with the same filters. `/results/RECORD/ITEM` shows one line with its runs and conditions.
+- **Areas and products are data**: `data/areas.json` and `data/products.json`, which `vokbench sync FILE` extends on a live site. A new suite or area needs no code.
+- **Anyone can send a record** of any suite: see `/submit`. It stays apart and unverified until a moderator has checked it.
+- **API**: `/api/v1/results`, `/api/v1/products`, `/api/v1/records`.
 
 It is also **an open-source, cross-engine local LLM benchmark runner, hardware probe, correctness verifier, and public leaderboard**.
 

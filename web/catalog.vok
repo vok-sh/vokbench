@@ -8,6 +8,7 @@ import * as Data from "@vok/model/data";
 import * as Query from "@vok/model/query";
 import {Json} from "vok/json";
 import * as Security from "vok/security";
+import * as Subjects from "./subjects.vok";
 import * as Task from "vok/task";
 import {
     BenchModel, BenchEngine, BenchHardware, BenchRun, BenchMeta,
@@ -397,7 +398,7 @@ export function upsertEngineSpecs(db: Data.Db, specs: Vec<EngineSpec>, now: i64)
     return count;
 }
 
-/** Applies a declarative JSON catalog patch (models, engines, hardware, runs, removals) directly to SQLite.
+/** Applies a declarative JSON catalog patch (models, engines, hardware, runs, areas, products, removals) directly to SQLite.
  * Yields cooperatively with `Task.pause()` so startup seeding and live admin sync never stall concurrent tasks. */
 export function applyCatalog(db: Data.Db, doc: Json, now: i64, seedMode: bool = false): CatalogSyncResult throws string {
     if (!doc.isObject()) { throw "Catalog payload must be a JSON object."; }
@@ -406,6 +407,7 @@ export function applyCatalog(db: Data.Db, doc: Json, now: i64, seedMode: bool = 
     const hardware = upsertCatalogHardware(db, doc.field("hardware").list(), now, seedMode);
     const runRes = upsertCatalogRuns(db, doc.field("runs").list(), now, seedMode);
     const runsRemoved = applyCatalogRemovals(db, doc);
+    if (!seedMode) { void(Subjects.sync(db, doc, now)); }
     return {
         models, engines, hardware,
         runsCreated: runRes.created, runsUpdated: runRes.updated, runsRemoved

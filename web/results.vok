@@ -1,0 +1,476 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Every result of the site in one form, whatever it measures. A `Line` is the unit of comparison: values of one item, on one
+// machine, under one set of conditions. The records of `vok bench`, the ones that people send in and the LLM runs all become
+// lines, and each page is a view of the lines that a filter lets through.
+//
+// Rules that the code keeps:
+// - Products get a place only inside one line, or over the lines of one `Board`: one suite and table, one unit, one
+//   machine, one size, one origin and one sender. Nothing joins two machines.
+// - LLM runs that were sent one by one stand in one line when model, workload, metric and hardware are the same. Their other
+//   conditions can differ, so such a line is `mixed`, says so, and enters no board.
+// - A line that was moved here from an older page is shown and has no places.
+// - No product is special. The place comes from the values alone.
+import * as Bench from "vok/bench";
+import {Json, parse} from "vok/json";
+import * as Text from "vok/text";
+import * as Task from "vok/task";
+import {isoDay, slugify} from "../common/format.vok";
+import {workloadLabel, workloads, conditionLabel, parseConditions, trackLabel} from "./schema.vok";
+import {RunView, gpuShortLabel, fmtVram, userHandle, fmtCtxShort} from "./catalog_query.vok";
+import {Subjects, Product, areaOf, known, placeOf, productFrom, safeLink} from "./subjects.vok";
+
+export type Fact = { name: string; value: string; };
+
+/** One value: which product, which version, and the runs that made it. */
+export type Entry = {
+    /** The subject's id in its record; two forms of one product (in memory, on disk) have two. */
+    subject: string; product: string; name: string; version: string;
+    value: f64; text: string; runs: Vec<f64>;
+    /** Conditions that only this value has, and the page of the run that made it: LLM runs. `date` is the day of the value. */
+    detail: string; href: string; date: string;
+    /** The place inside the line (values within 2% of each other share it), 0 when the line gives none. */
+    place: i64;
+    /** How many times worse than the best value of the line; 1 for the best, 0 when a zero gives no factor. */
+    factor: f64;
+};
+
+export type Line = {
+    /** The address of the line below /results/; "" for a line of LLM runs. */
+    key: string;
+    area: string; suite: string; suiteTitle: string; suiteHref: string;
+    group: string; groupTitle: string; method: string;
+    item: string; title: string; unit: string; better: string;
+    machine: string; place: string; size: string; date: string; build: string;
+    /** "measured" (by the operators of this site), "submitted", "cited" or "moved" (from an older page). */
+    origin: string;
+    /** Of a submitted line: "verified", "unverified" or "flagged". */
+    status: string; by: string; link: string; command: string; note: string; facts: Vec<Fact>;
+    mixed: bool;
+    /** A mean of other lines: it is shown and does not count again. */
+    mean: bool;
+    entries: Vec<Entry>;
+};
+
+/** Where a document came from. */
+export type Sender = { id: string; origin: string; status: string; by: string; };
+
+/** Values within 2% of each other are even: a second run of the same program differs by as much. */
+export const EVEN: f64 = 0.02;
+/** A value is old after this many days. */
+const OLD_DAYS: i64 = 62;
+const DAY_MS: i64 = 86400000;
+
+export function isOld(date: string, now: i64): bool { return date !== "" && date < isoDay(now - OLD_DAYS * DAY_MS); }
+
+/** A value that is a number: a cell with only a text has 0. */
+export function counted(entry: Entry): bool { return entry.text === "" || entry.value !== 0.0; }
+
+function directed(line: Line): bool { return line.better === "higher" || line.better === "lower"; }
+
+/** LINE with its entries from best to worst, each with its place and factor. */
+function placed(line: Line): Line {
+    let made = line;
+    const lower = line.better === "lower";
+    let sorted = line.entries;
+    if (directed(line)) {
+        sorted.sort((a, b) => counted(a) !== counted(b) ? counted(a) : (lower ? a.value < b.value : a.value > b.value));
+    }
+    const numbers = sorted.filter(each => counted(each));
+    if (directed(line) && line.origin !== "moved" && numbers.length > 1) {
+        const best = numbers[0].value;
+        let place: i64 = 0; let lead = best;
+        for (const i of range(0, sorted.length)) {
+            if (!counted(sorted[i])) { continue; }
+            const value = sorted[i].value;
+            const over = lower ? value : best; const under = lower ? best : value;
+            sorted[i].factor = value === best ? 1.0 : (over > 0.0 && under > 0.0 ? over / under : 0.0);
+            const high = Math.max(value, lead); const low = Math.min(value, lead);
+            const even = high === low || (low > 0.0 && high / low <= 1.0 + EVEN);
+            if (place === 0 || !even) { place = i + 1; lead = value; }
+            sorted[i].place = place;
+        }
+    }
+    made.entries = sorted;
+    return made;
+}
+
+/** The facts of a JSON object, in its order. */
+function factsOf(j: Json): Vec<Fact> { return j.keys().map((name): Fact => ({ name, value: j.field(name).text() })).filter(each => each.value !== ""); }
+
+function taken(facts: Vec<Fact>, name: string): string { return facts.find(each => each.name === name)?.value ?? ""; }
+
+/** The products that a document describes itself, for those that the site's list does not have. */
+export function describedBy(document: string): Vec<Product> {
+    return parse(document).valueOr(Json.null()).field("subjects").list().map(j => productFrom(j));
+}
+
+/** The lines of the record TEXT. */
+export function fromRecord(all: Subjects, text: string, from: Sender): Vec<Line> throws string {
+    const read = Bench.decode(text);
+    // The released SDK reads no facts and no runs yet, so they come from the JSON itself.
+    const raw = parse(text).valueOr(Json.null()); const whole = factsOf(raw.field("facts")); const rows = raw.field("rows").list();
+    const area = areaOf(all, read.suite);
+    let lines: Vec<Line> = [];
+    for (const i of range(0, read.rows.length)) {
+        const row = read.rows[i]; const group = read.group(row.item.group);
+        const facts = [...whole, ...factsOf(rows[i].field("facts"))];
+        const origin = from.origin === "submitted" ? "submitted" : (row.source === "run" ? "measured" : (row.source === "cited" ? "cited" : "moved"));
+        const cells = rows[i].field("values").list();
+        const entries = row.values.map((value, n): Entry => {
+            const who = known(all, value.subject); const product = all.products.get(who.product);
+            const name = product === undefined ? read.name(value.subject) : (who.variant === "" ? product!.name : `${product!.name}, ${who.variant}`);
+            const version = value.version !== "" ? value.version : (product !== undefined && product!.runsSuites ? buildText(row.build) : "");
+            return {
+                subject: value.subject, product: who.product, name, version: version.startsWith(`${name} `) ? version.withoutPrefix(`${name} `) : version,
+                value: value.value, text: value.text, runs: cells[n].field("runs").list().map(run => run.numberOr(0.0)), detail: "", href: "", date: row.date, place: 0, factor: 0.0
+            };
+        });
+        lines.push(placed({
+            key: `${from.id}/${row.item.id}`, area, suite: read.suite, suiteTitle: read.title, suiteHref: `/suites/${read.suite}`,
+            group: row.item.group, groupTitle: plain(group.title !== "" ? group.title : read.title), method: group.method,
+            item: row.item.id, title: plain(row.item.title), unit: row.item.unit, better: row.item.better,
+            machine: row.machine, place: placeOf(row.machine), size: row.size, date: row.date, build: row.build,
+            origin, status: from.status, by: from.by, link: safeLink(taken(facts, "link")),
+            command: taken(facts, "command") !== "" ? taken(facts, "command") : `vok bench run ${read.suite}/${row.item.id}`,
+            note: plain(row.note), facts: facts.filter(each => each.name !== "link" && each.name !== "command"),
+            mixed: false, mean: row.item.unit === "x", entries
+        }));
+    }
+    return lines;
+}
+
+/** TEXT without the marks of inline code. */
+export function plain(text: string): string { return text.replaceAll("`", ""); }
+
+/** What a row's build is: a release, a commit of the source tree (with a change that is not in it), or not recorded. */
+export function buildText(build: string): string {
+    if (build === "") { return ""; }
+    if (build.includes(".")) { return `release ${build}`; }
+    const parts = build.split("+");
+    return parts.length > 1 ? `source tree ${parts[0]}, changed` : `source tree ${build}`;
+}
+
+type Metric = { id: string; title: string; unit: string; better: string; };
+const METRICS: Vec<Metric> = [
+    { id: "decode", title: "each stream", unit: "tokens/s", better: "higher" },
+    { id: "total", title: "all streams together", unit: "tokens/s", better: "higher" },
+    { id: "prefill", title: "reading the prompt", unit: "tokens/s", better: "higher" },
+    { id: "ttft", title: "time to the first token", unit: "ms", better: "lower" }
+];
+
+function metricOf(v: RunView, id: string): f64 {
+    const r = v.run;
+    if (id === "decode") { return f64(r.decodeSoloX10) / 10.0; }
+    if (id === "total") { return r.slots > 1 ? f64(r.decodeAggX10) / 10.0 : 0.0; }
+    if (id === "prefill") { return f64(r.prefillX10) / 10.0; }
+    return f64(r.ttftMs);
+}
+
+/** The conditions of a run that its line does not fix. */
+function detailOf(v: RunView): string {
+    const r = v.run;
+    let some = [r.quant];
+    if (r.kvFormat !== "" && r.kvFormat !== "auto") { some.push(`KV ${r.kvFormat}`); }
+    if (r.draftMethod !== "" && r.draftMethod !== "none" && r.draftMethod !== "auto") { some.push(r.draftMethod); }
+    if (r.contextLen > 0) { some.push(`${fmtCtxShort(r.contextLen)} context`); }
+    for (const each of parseConditions(r.conditions)) { some.push(conditionLabel(each)); }
+    return some.filter(each => each !== "").join(" · ");
+}
+
+function hardwareLabel(v: RunView): string {
+    return [gpuShortLabel(v.hw), fmtVram(v.hw.vramPerGpuMib, v.hw.gpuCount), v.hw.os, v.hw.backend].filter(each => each !== "" && each !== "—").join(", ");
+}
+
+/** The lines of the LLM runs RUNS: one for each model, workload, metric, hardware, track and origin. */
+export function fromRuns(all: Subjects, runs: Vec<RunView>): Vec<Line> {
+    let order: Vec<string> = []; let made = new Map<string, Line>(); let seen: i64 = 0;
+    for (const v of runs) {
+        const r = v.run;
+        seen += 1; if ((seen & 31) === 0) { Task.pause(); }
+        const origin = r.sourceKind === "internal" ? "measured" : (r.sourceKind === "curated" ? "cited" : "submitted");
+        const suite = `llm/${v.model.slug}`; const track = r.track !== "" ? r.track : "serving"; const machine = hardwareLabel(v);
+        for (const metric of METRICS) {
+            const value = metricOf(v, metric.id);
+            if (value <= 0.0) { continue; }
+            const item = `${r.workload}-${metric.id}`; const key = `${suite}|${item}|${r.slots}|${v.hw.slug}|${track}|${origin}`;
+            const entry: Entry = {
+                subject: v.engine.slug, product: v.engine.slug, name: v.engine.name, version: r.engineVersion, value, text: "", runs: [],
+                detail: detailOf(v), href: `/runs/${r.id}`, date: r.measuredDay, place: 0, factor: 0.0
+            };
+            const before = made.get(key);
+            if (before !== undefined) {
+                let line = before!;
+                line.entries.push(entry); line.mixed = true;
+                if (r.measuredDay > line.date) { line.date = r.measuredDay; }
+                made.set(key, line);
+                continue;
+            }
+            order.push(key);
+            made.set(key, {
+                key: "", area: "llm", suite, suiteTitle: v.model.name, suiteHref: `/models/${v.model.slug}`,
+                group: r.workload, groupTitle: workloadLabel(r.workload), method: workloads().find(each => each.id === r.workload)?.summary ?? "",
+                item, title: `${workloadLabel(r.workload)}, ${metric.title}`, unit: metric.unit, better: metric.better,
+                machine, place: slugify(v.hw.gpuModel.replace("GeForce ", "")), size: `${r.slots} at once`, date: r.measuredDay, build: "",
+                origin, status: r.status, by: origin === "submitted" ? userHandle(r) : "", link: safeLink(r.sourceUrl), command: "", note: "",
+                facts: [{ name: "track", value: trackLabel(track) }], mixed: false, mean: false, entries: [entry]
+            });
+        }
+    }
+    return order.map(key => placed(made.get(key)!));
+}
+
+// ---- What a visitor asks for
+
+/** The view and the filters of a page; an empty field lets everything through. */
+export type Ask = {
+    view: string; sort: string; q: string; area: string; suite: string; item: string; product: string; machine: string; version: string;
+    since: string; until: string; origin: string; by: string;
+    /** The products to set side by side. */
+    a: string; b: string; c: string; d: string;
+    all: bool;
+};
+
+export const ORIGINS: Vec<{ id: string; title: string; about: string; }> = [
+    { id: "measured", title: "Measured", about: "The operators of this site ran every product of the line." },
+    { id: "submitted", title: "Submitted", about: "A signed-in person sent it. It is unverified until a moderator has checked it." },
+    { id: "cited", title: "Cited", about: "Somebody else published it. The line links to the source." },
+    { id: "moved", title: "Moved", about: "It came from an older page, not from one run. It is shown and gets no place." }
+];
+
+export function originTitle(id: string): string { return ORIGINS.find(each => each.id === id)?.title ?? id; }
+
+function mentions(line: Line, words: Vec<string>): bool {
+    if (words.length === 0) { return true; }
+    const hay = `${line.suite} ${line.suiteTitle} ${line.groupTitle} ${line.title} ${line.unit} ${line.machine} ${line.by} ${line.entries.map(each => `${each.name} ${each.product} ${each.version}`).join(" ")}`.toLowerCase();
+    return words.every(word => hay.includes(word));
+}
+
+/** The lines that ASK lets through. A line stays whole: a product's line shows who it stood beside. */
+export function filtered(lines: Vec<Line>, ask: Ask): Vec<Line> {
+    const words = ask.q.toLowerCase().split(" ").filter(word => word !== ""); const version = ask.version.toLowerCase();
+    let some = lines.filter(line =>
+        (ask.area === "" || line.area === ask.area) && (ask.suite === "" || line.suite === ask.suite) && (ask.item === "" || line.item === ask.item)
+        && (ask.machine === "" || line.place === ask.machine) && (ask.origin === "" || line.origin === ask.origin) && (ask.by === "" || line.by.toLowerCase() === ask.by)
+        && (ask.since === "" || line.date >= ask.since) && (ask.until === "" || line.date <= ask.until)
+        && (ask.product === "" || line.entries.some(each => each.product === ask.product))
+        && (version === "" || line.entries.some(each => (ask.product === "" || each.product === ask.product) && each.version.toLowerCase().includes(version)))
+        && mentions(line, words));
+    if (ask.sort === "newest") { some.sort((x, y) => x.date > y.date); }
+    else if (ask.sort === "oldest") { some.sort((x, y) => x.date < y.date); }
+    else if (ask.sort === "close" || ask.sort === "wide") {
+        const wide = ask.sort === "wide";
+        some = some.filter(line => lead(line) > 0.0);
+        some.sort((x, y) => wide ? lead(x) > lead(y) : lead(x) < lead(y));
+    }
+    return some;
+}
+
+/** How many times better the first value of LINE is than the second, 0 when it has no two. */
+export function lead(line: Line): f64 { return line.entries.length > 1 && line.entries[1].place > 0 ? line.entries[1].factor : 0.0; }
+
+// ---- Boards
+
+/** A product on a board. `factor` is the geometric mean of its factors; `place` 0: not measured in every line, so no place. */
+export type Rank = { subject: string; product: string; name: string; version: string; place: i64; factor: f64; firsts: i64; measured: i64; };
+
+export type Board = {
+    key: string; lines: Vec<Line>; ranks: Vec<Rank>;
+    /** The lines that have two products or more, without means. */
+    compared: i64;
+    /** Of them, the lines without a value of zero: the factor is the mean over these. */
+    factored: i64;
+    /** One line of the board: what all lines share. */
+    head: Line; day: string;
+};
+
+/** Whether A stands above B: a factor before none, then the smaller factor, then more first places. */
+function before(a: Rank, b: Rank): bool {
+    if (a.factor !== b.factor) { return b.factor <= 0.0 || (a.factor > 0.0 && a.factor < b.factor); }
+    return a.firsts !== b.firsts ? a.firsts > b.firsts : a.name < b.name;
+}
+
+function boardOf(key: string, lines: Vec<Line>): Board {
+    const compared = lines.filter(line => !line.mean && line.entries.some(each => each.place > 0));
+    const whole = compared.filter(line => line.entries.every(each => !counted(each) || each.factor > 0.0));
+    let ranks: Vec<Rank> = [];
+    for (const line of lines) {
+        for (const each of line.entries) {
+            const old = ranks.find(rank => rank.subject === each.subject);
+            if (old === undefined) { ranks.push({ subject: each.subject, product: each.product, name: each.name, version: each.version, place: 0, factor: 0.0, firsts: 0, measured: 0 }); }
+        }
+    }
+    for (const i of range(0, ranks.length)) {
+        let logs = 0.0; let factors: i64 = 0;
+        for (const line of compared) {
+            const own = line.entries.find(each => each.subject === ranks[i].subject && each.place > 0);
+            if (own === undefined) { continue; }
+            ranks[i].measured += 1;
+            if (own!.place === 1) { ranks[i].firsts += 1; }
+        }
+        for (const line of whole) {
+            const own = line.entries.find(each => each.subject === ranks[i].subject && each.place > 0);
+            if (own !== undefined) { logs += Math.log(own!.factor); factors += 1; }
+        }
+        if (factors > 0 && ranks[i].measured === compared.length) { ranks[i].factor = Math.exp(logs / f64(factors)); }
+    }
+    ranks.sort((a: Rank, b: Rank): bool => before(a, b));
+    if (ranks.filter(each => each.factor > 0.0).length > 1) {
+        for (const i of range(0, ranks.length)) {
+            if (ranks[i].factor > 0.0) { ranks[i].place = i > 0 && ranks[i].factor === ranks[i - 1].factor ? ranks[i - 1].place : i + 1; }
+        }
+    }
+    const day = lines.reduce((newest, line) => line.date > newest ? line.date : newest, "");
+    return { key, lines, ranks, compared: compared.length, factored: whole.length, head: lines.find(line => !line.mean) ?? lines[0], day };
+}
+
+/** The boards that hold one of SOME, each with all its lines of ALL: a filter picks boards and never cuts one, so a place is the same on
+ * every page. They stand in the order of SOME. Mixed lines enter none. Seconds and megabytes do not make one factor, so each unit has its
+ * own board; a mean of other lines stands on the first board of its table. */
+export function boards(all: Vec<Line>, some: Vec<Line>): Vec<Board> {
+    let parts = new Map<string, Vec<Line>>(); let first = new Map<string, string>();
+    const table = (line: Line): string => `${line.suite}|${line.group}|${line.machine}|${line.size}|${line.origin}|${line.by}`;
+    const own = (line: Line): string => `${table(line)}|${line.unit}|${line.better}`;
+    for (const line of all) { if (!line.mean && !first.has(table(line))) { first.set(table(line), own(line)); } }
+    const place = (line: Line): string => line.mean ? first.get(table(line)) ?? own(line) : own(line);
+    for (const line of all) {
+        if (line.key === "") { continue; }
+        const key = place(line); let part = parts.get(key) ?? [];
+        part.push(line); parts.set(key, part);
+    }
+    let order: Vec<string> = []; let seen = new Set<string>();
+    for (const line of some) {
+        const key = place(line);
+        if (line.key !== "" && !seen.has(key)) { seen.add(key); order.push(key); }
+    }
+    return order.map(key => boardOf(key, parts.get(key)!));
+}
+
+// ---- Side by side
+
+export type Pair = { name: string; subject: string; product: string; firsts: i64; };
+export type Versus = { picked: Vec<Pair>; lines: Vec<Line>; };
+
+/** The lines in which two or more of the products of ASK stand, with only those products, placed among themselves. */
+export function versus(lines: Vec<Line>, ask: Ask): Versus {
+    let want = [ask.a, ask.b, ask.c, ask.d].filter(each => each !== "");
+    if (want.length === 0) { want = likely(lines, ask.product); }
+    let picked: Vec<Pair> = []; let shared: Vec<Line> = [];
+    for (const line of lines) {
+        const some = line.entries.filter(each => want.includes(each.product));
+        let products: Vec<string> = [];
+        for (const each of some) { if (!products.includes(each.product)) { products.push(each.product); } }
+        if (products.length < 2) { continue; }
+        const only = placed({ ...line, entries: some.map((each): Entry => ({ ...each, place: 0, factor: 0.0 })) });
+        shared.push(only);
+        for (const each of only.entries) {
+            let at = picked.findIndex(pair => pair.subject === each.subject);
+            if (at < 0) { picked.push({ name: each.name, subject: each.subject, product: each.product, firsts: 0 }); at = picked.length - 1; }
+            if (each.place === 1 && !line.mean) { picked[at].firsts += 1; }
+        }
+    }
+    // The plain form of each product stands before the forms in memory and on disk.
+    picked.sort((x, y) => (x.subject === x.product) !== (y.subject === y.product) ? x.subject === x.product : want.indexOf(x.product) < want.indexOf(y.product));
+    return { picked, lines: shared };
+}
+
+/** The two products that stand together most often in LINES; FIRST is one of them when it is given. */
+function likely(lines: Vec<Line>, first: string): Vec<string> {
+    let counts = new Map<string, i64>(); let best = ""; let most: i64 = 0;
+    for (const line of lines) {
+        const products = line.entries.map(each => each.product);
+        for (const x of products) {
+            for (const y of products) {
+                if (x >= y || (first !== "" && x !== first && y !== first)) { continue; }
+                const key = `${x}|${y}`; const n = (counts.get(key) ?? 0) + 1;
+                counts.set(key, n);
+                if (n > most) { most = n; best = key; }
+            }
+        }
+    }
+    return best === "" ? [] : best.split("|");
+}
+
+// ---- History
+
+export type Point = { date: string; version: string; value: f64; href: string; };
+export type Series = { subject: string; name: string; points: Vec<Point>; };
+/** One item on one machine under the same conditions, over time. */
+export type Track = { line: Line; series: Vec<Series>; };
+
+/** The tracks of LINES, which may hold the same item of many records: those in which a product has values of two days or more. */
+export function tracks(lines: Vec<Line>): Vec<Track> {
+    let order: Vec<string> = []; let made = new Map<string, Track>();
+    for (const line of lines) {
+        if (line.origin === "moved") { continue; }
+        for (const each of line.entries) {
+            if (!counted(each)) { continue; }
+            const key = `${line.suite}|${line.item}|${line.unit}|${line.machine}|${line.size}|${line.origin}|${line.by}|${each.detail}`;
+            let track = made.get(key);
+            if (track === undefined) { order.push(key); track = { line, series: [] }; }
+            let next = track!;
+            if (line.date > next.line.date) { next.line = line; }
+            let at = next.series.findIndex(one => one.subject === each.subject);
+            if (at < 0) { next.series.push({ subject: each.subject, name: each.name, points: [] }); at = next.series.length - 1; }
+            // The same row stays in every later record of its suite.
+            if (!next.series[at].points.some(point => point.date === each.date && point.value === each.value)) {
+                next.series[at].points.push({ date: each.date, version: each.version, value: each.value, href: each.href !== "" ? each.href : `/results/${line.key}` });
+            }
+            made.set(key, next);
+        }
+    }
+    let some: Vec<Track> = [];
+    for (const key of order) {
+        let track = made.get(key)!;
+        for (const i of range(0, track.series.length)) { track.series[i].points.sort((x, y) => x.date < y.date); }
+        if (track.series.some(one => one.points.some(point => point.date !== one.points[0].date))) { some.push(track); }
+    }
+    return some;
+}
+
+// ---- Counts
+
+export type Tally = { key: string; title: string; lines: i64; firsts: i64; compared: i64; areas: Vec<string>; day: string; };
+
+/** What LINES say about each product ("product") or each machine ("machine"), the most measured one first. */
+export function tallies(lines: Vec<Line>, kind: string): Vec<Tally> {
+    let order: Vec<string> = []; let made = new Map<string, Tally>();
+    for (const line of lines) {
+        let seen: Vec<string> = [];
+        for (const each of line.entries) {
+            const key = kind === "product" ? each.product : line.place;
+            if (key === "" || seen.includes(key)) { continue; }
+            seen.push(key);
+            let tally = made.get(key) ?? { key, title: "", lines: 0, firsts: 0, compared: 0, areas: [], day: "" };
+            if (tally.lines === 0) { order.push(key); }
+            tally.lines += 1;
+            if (!line.mean && each.place > 0) {
+                tally.compared += 1;
+                if (line.entries.some(one => one.place === 1 && one.product === key)) { tally.firsts += 1; }
+            }
+            if (!tally.areas.includes(line.area)) { tally.areas.push(line.area); }
+            if (line.date > tally.day) { tally.day = line.date; }
+            made.set(key, tally);
+        }
+    }
+    let some = order.map(key => made.get(key)!);
+    some.sort((a, b) => a.lines !== b.lines ? a.lines > b.lines : a.key < b.key);
+    return some;
+}
+
+// ---- Text
+
+export function shown(entry: Entry, unit: string): string { return entry.text !== "" ? entry.text : Bench.format(entry.value, unit); }
+
+export function times(factor: f64): string { return factor <= 0.0 ? "—" : `${Text.fixed(factor, factor < 10.0 ? 2 : 1)}×`; }
+
+/** VALUE with the digits that a reader can use; the API has them all. */
+export function exact(value: f64): string { return value >= 1.0 ? Text.fixed(value, value >= 1000.0 ? 1 : 3) : string(value); }
+
+/** `3 runs, 509 to 513`: what the runs of a value spread over, "" for one run. */
+export function spread(entry: Entry): string {
+    if (entry.runs.length < 2) { return ""; }
+    const low = entry.runs.reduce((a, b) => Math.min(a, b), entry.runs[0]); const high = entry.runs.reduce((a, b) => Math.max(a, b), entry.runs[0]);
+    return `${entry.runs.length} runs, ${Bench.figures(low)} to ${Bench.figures(high)}`;
+}

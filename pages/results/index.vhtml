@@ -1,0 +1,21 @@
+<!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<script>
+import * as Pages from "@vok/app/pages";
+import * as Site from "../../web/site.vok";
+import * as View from "../../components/Results.vhtml";
+
+export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
+
+const ask = Site.askOf(request, Site.NO_LOCK);
+const v = View.viewOf(Site.loadSite(context)!, ask.view === "history" ? Site.loadSite(context, true)! : undefined, "/results", Site.NO_LOCK, ask);
+</script>
+
+<title>All results · VokBench</title>
+<div class="bench-hub">
+    <section class="b-hero"><div class="b-hero-top"><div>
+        <h1>All results</h1>
+        <p class="b-lede">Every area in one place. Products get places only among values of one machine and the same conditions.</p>
+    </div></div></section>
+    {View.explorer(v)}
+</div>
