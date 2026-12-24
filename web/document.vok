@@ -4,9 +4,11 @@
 // A run of the LLM leaderboard as a `vok.bench.v1` document (SDK module vok/bench), and back.
 //
 // The document holds what was measured and under which conditions. What the site itself decides stays in the columns of the
-// row: who sent the run in, its state, its flags and its dates. A workload is a group of the document, each number of the
-// workload is a row, and the engine is the subject. A number that was not measured has no row.
+// row: who sent the run in, its state, its flags and its dates. The names are those of the suite ai/endpoint of `vok bench`: a
+// workload is a group, each speed is a row, the engine is the subject, and what holds for the workload is a fact of its rows.
+// The columns stay, because the leaderboard filters by them; tools/prove_documents.vok shows that a document loses none.
 import * as Bench from "vok/bench";
+import {Json, parse} from "vok/json";
 import * as Text from "vok/text";
 import {BenchHardware, BenchRun} from "./schema.vok";
 import {SubmitBatchWire, SubmitRunWire} from "../common/wire.vok";
@@ -16,11 +18,7 @@ const METRICS: Vec<Bench.Item> = [
     { id: "solo", group: "", title: "One chat", unit: "tok/s", better: "higher" },
     { id: "all", group: "", title: "All chats together", unit: "tok/s", better: "higher" },
     { id: "prefill", group: "", title: "Reading the prompt", unit: "tok/s", better: "higher" },
-    { id: "first", group: "", title: "First token", unit: "ms", better: "lower" },
-    { id: "power", group: "", title: "Power", unit: "W", better: "lower" },
-    { id: "per-watt", group: "", title: "Tokens for each watt", unit: "tok/s/W", better: "higher" },
-    { id: "vram", group: "", title: "GPU memory", unit: "MiB", better: "lower" },
-    { id: "ram", group: "", title: "Host memory", unit: "MiB", better: "lower" }
+    { id: "first", group: "", title: "First token", unit: "ms", better: "lower" }
 ];
 
 function tenths(value: i64): f64 { return f64(value) / 10.0; }
@@ -30,11 +28,7 @@ function measured(run: BenchRun, metric: string): f64 {
         case "solo": return tenths(run.decodeSoloX10);
         case "all": return tenths(run.decodeAggX10);
         case "prefill": return tenths(run.prefillX10);
-        case "first": return f64(run.ttftMs);
-        case "power": return f64(run.watts);
-        case "per-watt": return tenths(run.tokPerWX10);
-        case "vram": return f64(run.vramUsedMib);
-        default: return f64(run.ramUsedMib);
+        default: return f64(run.ttftMs);
     }
 }
 
@@ -44,12 +38,15 @@ function fact(name: string, value: string): Bench.Fact { return { name, value };
 export function documentOf(run: BenchRun, machine: BenchHardware): Bench.Published {
     const conditions = [
         fact("slots", `${run.slots}`), fact("prompt_tokens", `${run.promptTokens}`), fact("cached_tokens", `${run.cachedTokens}`),
-        fact("output_tokens", `${run.outputTokens}`), fact("exact_pass", `${run.exactPass}`)
+        fact("output_tokens", `${run.outputTokens}`), fact("answers_right", `${run.exactPass > 0}`), fact("watts", `${run.watts}`),
+        fact("tokens_per_watt", `${tenths(run.tokPerWX10)}`), fact("gpu_mib_used", `${run.vramUsedMib}`),
+        fact("ram_mib_used", `${run.ramUsedMib}`)
     ];
     let rows: Vec<Bench.Row> = [];
     for (const metric of METRICS) {
         const value = measured(run, metric.id);
-        if (value === 0.0) { continue; }
+        // A run always has its first row, which carries the facts.
+        if (value === 0.0 && metric.id !== "solo") { continue; }
         rows.push({
             item: { ...metric, id: `${run.workload}/${metric.id}`, group: run.workload }, size: "full", date: run.measuredDay,
             machine: machine.slug, build: run.engineVersion, source: run.sourceKind === "curated" ? "migrated" : "run", note: "",
@@ -63,7 +60,11 @@ export function documentOf(run: BenchRun, machine: BenchHardware): Bench.Publish
             fact("model", run.modelSlug), fact("engine", run.engineSlug), fact("engine_version", run.engineVersion),
             fact("hardware", run.hardwareSlug), fact("quantization", run.quant), fact("kv_format", run.kvFormat),
             fact("draft_method", run.draftMethod), fact("context", `${run.contextLen}`), fact("suite_version", run.suiteVersion),
-            fact("track", run.track), fact("conditions", run.conditions), fact("day", run.measuredDay), fact("command", run.command)
+            fact("track", run.track), fact("conditions", run.conditions), fact("day", run.measuredDay), fact("command", run.command),
+            fact("os", machine.os), fact("os_version", machine.osVersion), fact("cpu", machine.cpuModel), fact("gpu", machine.gpuModel),
+            fact("gpus", `${machine.gpuCount}`), fact("gpu_vendor", machine.gpuVendor), fact("gpu_arch", machine.gpuArch),
+            fact("backend", machine.backend), fact("topology", machine.topology), fact("gpu_mib", `${machine.vramPerGpuMib}`),
+            fact("ram_mib", `${machine.hostRamMib}`)
         ]
     };
 }
@@ -86,9 +87,11 @@ export function withDocument(row: BenchRun, document: Bench.Published): BenchRun
         draftMethod: about("draft_method"), contextLen: Text.parseI64(about("context")).valueOr(0), suiteVersion: about("suite_version"),
         track: about("track"), conditions: about("conditions"), measuredDay: about("day"), command: about("command"),
         workload: group.id, notes: group.method, slots: count("slots"), promptTokens: count("prompt_tokens"),
-        cachedTokens: count("cached_tokens"), outputTokens: count("output_tokens"), exactPass: count("exact_pass"),
+        cachedTokens: count("cached_tokens"), outputTokens: count("output_tokens"), exactPass: Bench.fact(conditions, "answers_right") === "true" ? 1 : 0,
         decodeSoloX10: x10("solo"), decodeAggX10: x10("all"), prefillX10: x10("prefill"), ttftMs: whole("first"),
-        watts: whole("power"), tokPerWX10: x10("per-watt"), vramUsedMib: whole("vram"), ramUsedMib: whole("ram")
+        watts: count("watts"),
+        tokPerWX10: i64(Math.round(parse(Bench.fact(conditions, "tokens_per_watt")).valueOr(Json.null()).numberOr(0.0) * 10.0)),
+        vramUsedMib: count("gpu_mib_used"), ramUsedMib: count("ram_mib_used")
     };
 }
 

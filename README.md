@@ -55,6 +55,7 @@ All `/api/*` endpoints include `Access-Control-Allow-Origin: *`:
 | Method & Route | Description |
 | --- | --- |
 | `GET /api/v1/runs` | Filterable, sortable JSON leaderboard (`model`, `engine`, `gpu`, `user`, `os`, `backend`, `workload`, `verified`, `exact`, `versions`, `sort`); `model`, `engine`, `gpu`, and `user` take the keys of the entity page URLs |
+| `GET /api/v1/runs/ID/document` | One run in the format of `vok bench` (`vok.bench.v1`) |
 | `POST /api/v1/challenge` | Issue a single-use HMAC live attestation challenge (nonce + dynamic correctness gates) |
 | `POST /api/v1/runs` | Submit a run of `vok bench` as its document (requires `Authorization: Bearer t....` + live challenge proof) |
 | `POST /api/v1/ingest/monitor` | Submit an attested run from an inference `/monitor` console (requires GitHub `t....` token + live challenge proof) |

@@ -4,6 +4,7 @@
 // The whole way of a run: `vok bench run ai/endpoint -- --submit` against a chat server that this test plays, sent to the real
 // site program. It needs a `vok` whose bench has the suite.
 import {expect, test} from "vok/test";
+import * as Bench from "vok/bench";
 import * as Http from "vok/http";
 import {Header, Request, Response} from "vok/http";
 import {spawnOptions} from "vok/system";
@@ -133,6 +134,14 @@ test("vok bench measures a server, sends the run as its document, and a second r
         expect(solo.vramUsedMib).toBe(20480);
         expect(solo.command).toBe("vllm serve mock-qwen4-nv4");
         expect(solo.decodeSoloX10 > 0).toBe(true);
+        // The run comes back in the same format, with the same speed.
+        const asked = bench.answer(Request("GET", `/api/v1/runs/${solo.id}/document`, [], b""));
+        expect(asked.status).toBe(200);
+        const back = Bench.decode(string(asked.body))!;
+        expect(back.suite).toBe("ai/endpoint");
+        expect(Bench.fact(back.facts, "model")).toBe(solo.modelSlug);
+        expect(back.rows.find(each => each.item.id === "solo-conv/solo")!.values[0].value).toBe(f64(solo.decodeSoloX10) / 10.0);
+        expect(bench.answer(Request("GET", "/api/v1/runs/none/document", [], b"")).status).toBe(404);
         // The same server measured again takes the place of its rows.
         expect(measured(llmPort, benchOrigin, cliToken).code).toBe(0);
         expect(bench.db.trusted().from<BenchRun>().filter((it) => it.submitterId === "github:9001").rows().length).toBe(sent.length);
