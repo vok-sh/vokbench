@@ -22,11 +22,11 @@ export type Area = { key: string; title: string; about: string; suites: Vec<stri
 
 export function areas(): Vec<Area> {
     return [
-        { key: "language", title: "Language and compiler", about: "How fast compiled programs run, and how fast an edit shows.", suites: ["compiler/langarena", "compiler/live"] },
+        { key: "language", title: "Language and compiler", about: "How fast compiled programs run, and how fast an edit shows.", suites: ["compiler/langarena", "compiler/clbg", "compiler/live"] },
         { key: "runtime", title: "Runtime and SDK", about: "Tasks, JavaScript packages and the hot paths of the standard library.", suites: ["runtime/tasks", "compiler/js", "sdk/hot"] },
         { key: "web", title: "Web servers and apps", about: "HTTP servers, server frameworks and whole web apps.", suites: ["app/http", "app/httparena", "app/frameworks", "app/hosts", "app/app", "app/todos"] },
         { key: "database", title: "Database", about: "Analytics, transactions, key-value, search and records.", suites: ["db/clickbench", "db/tpch", "db/ssb", "db/olap", "db/pgbench", "db/kv", "db/records", "db/search", "db/reliability", "db/studio"] },
-        { key: "llm", title: "LLM serving", about: "Language models for one chat and for many at once.", suites: ["ai/serving", "ai/llm", "ai/llm/student"] },
+        { key: "llm", title: "LLM serving", about: "Language models for one chat and for many at once.", suites: ["ai/serving/questions", "ai/serving", "ai/llm", "ai/llm/student"] },
         { key: "multimodal", title: "Image, video and speech", about: "Models that make and read pictures, video and sound.", suites: ["ai/diffusion"] },
         { key: "agents", title: "Agents", about: "Work done by a language model with tools.", suites: ["agent/terminal"] },
         { key: "tools", title: "Developer tools", about: "The first run, the test runner and the loop of a developer.", suites: ["tools/testrun", "tools/firstrun"] },
