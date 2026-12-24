@@ -9,6 +9,8 @@
 // - Admin curated internet source entry, outlier auto-flagging, moderation, and VokApp SPA shell assets.
 import {expect, test} from "vok/test";
 import * as Http from "vok/http";
+import * as SignIn from "vok/signin";
+import * as Task from "vok/task";
 import {Request, Header} from "vok/http";
 import * as JsonMod from "vok/json";
 import * as Data from "@vok/model/data";
@@ -26,10 +28,10 @@ import {engineSpecs} from "../common/engines.vok";
 import * as Auth from "../web/auth.vok";
 import * as WebServer from "../web/server.vok";
 
-function freshContext(tag: string, importFile: string = ""): { ctx: WebServer.BenchApp; dbPath: string; } {
+function freshContext(tag: string, importFile: string = "", origin: string = "http://127.0.0.1:18810"): { ctx: WebServer.BenchApp; dbPath: string; } {
     const dbPath = `${sys.temporaryDir()!.temporaryPath()!}/vokbench-test-${tag}-${sys.time()}.db`;
     const cfg: Auth.AuthConfig = {
-        origin: "http://127.0.0.1:18810",
+        origin,
         secure: false,
         secret: utf8("test-secret-key-for-vokbench-unit-tests-0123456789"),
         githubClientId: "gh-client-123",
@@ -355,6 +357,44 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
     } finally {
         cleanupDb(dbPath);
     }
+});
+
+test("a program signs in with the SDK's device sign-in, and signing out ends its token", () => {
+    const door = sys.listen("127.0.0.1", 0);
+    const { ctx, dbPath } = freshContext("device", "", `http://127.0.0.1:${door.port()}`);
+    void(Task.spawn((): i64 => { try { Http.serve(door, (req: Request): Http.Response => ctx.answer(req)); } catch {} return 0; }));
+    const folder = sys.temporaryDir()!;
+    const site: SignIn.Server = {
+        base: `http://127.0.0.1:${door.port()}`, file: `${folder.temporaryPath()!}/bench.json`, client: "vok-bench", scopes: "",
+        resources: [], variable: "NO_SUCH_VARIABLE", computer: false, name: "the site", again: "vok bench login"
+    };
+    const login = (token: string): string => {
+        const said = ctx.answer(Request("GET", "/api/v1/auth/me", [Header("authorization", `Bearer ${token}`)], b""));
+        return JsonMod.parseBytes(said.body)!.field("login").text();
+    };
+    try {
+        let why = "";
+        try { SignIn.deviceStart({ ...site, client: "other" }); } catch (e) { why = e.message; }
+        expect(why).toBe("invalid_client");
+        const begun = SignIn.deviceStart(site)!;
+        expect(begun.url).toBe(`${site.base}/auth/cli?code=${begun.code}`);
+        // Before the person allows it, the program asks again later.
+        why = "";
+        try { SignIn.deviceAsk(site, begun); } catch (e) { why = e.code; }
+        expect(why).toBe("authorization_pending");
+        const now = sys.time(); const accounts = ctx.db.inSchema("auth")!;
+        const who = Auth.ensureGithubAccount(accounts, ctx.db, "9002", "dev", "Dev", "", now)!;
+        AppAuth.allowDevice(accounts, begun.code, who, now)!;
+        SignIn.deviceAsk(site, begun)!;
+        const token = SignIn.credentials(site, "")!.token;
+        expect(login(token)).toBe("dev");
+        // The device code gives one token.
+        try { SignIn.deviceAsk(site, begun); why = ""; } catch (e) { why = e.code; }
+        expect(why).toBe("invalid_grant");
+        SignIn.signOut(site)!;
+        expect(login(token)).toBe("");
+        expect(sys.exists(site.file)).toBe(false);
+    } finally { door.dispose(); cleanupDb(dbPath); }
 });
 
 test("GitHub CLI device-code auth, token revocation, and retired manual web form", () => {
