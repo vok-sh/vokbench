@@ -81,7 +81,7 @@ code, pre, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-
 .gb-nav-top { display: contents; }
 .gb-brand { order: 1; display: inline-flex; align-items: center; text-decoration: none; padding: 2px 0; flex-shrink: 0; }
 .gb-brand:hover { text-decoration: none; opacity: 0.9; }
-.gb-links { order: 2; margin-right: auto; display: flex; align-items: center; gap: 4px; min-width: 0; }
+.gb-links { order: 2; margin-right: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
 .gb-link {
   color: var(--color-fg); font-weight: 500; font-size: var(--text-sm);
   padding: 6px 10px; border-radius: var(--radius-md); text-decoration: none;
@@ -519,7 +519,7 @@ code, pre, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-
 .b-mod-title { margin: 6px 0 2px; overflow-wrap: anywhere; }
 
 @media (min-width: 769px) and (max-width: 1160px) { .b-scroll-hint-tbl { display: block; } }
-@media (max-width: 1024px) {
+@media (max-width: 1340px) {
   .gb-nav-in { flex-wrap: wrap; row-gap: 8px; }
   .gb-nav-top { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; width: 100%; gap: 8px; }
   .gb-nav-right { flex-shrink: 1; min-width: 0; max-width: 100%; flex-wrap: wrap; }

@@ -177,6 +177,10 @@ function verifyDesktop(b: mut Browser): void throws string {
     b.require("document.documentElement.scrollWidth <= window.innerWidth + 2");
     console.log("SPA engine & GPU entity page links ok");
 
+    // No link of the header lies under the buttons beside it.
+    b.require(`(() => { const right = document.querySelector('.gb-nav-right').getBoundingClientRect();
+        return [...document.querySelectorAll('.gb-links .gb-link')].every(a => { const r = a.getBoundingClientRect(); return r.right <= right.left || r.top >= right.bottom || r.bottom <= right.top; }); })()`);
+
     // Verify cross-page SPA click to Run Detail page
     b.goto(`http://${HOST}/llm`);
     b.until("!!document.querySelector('a.b-run-link')", 10000);

@@ -15,7 +15,7 @@ export function suiteLine(document: Bench.Published): Line {
     return { key: document.suite.replaceAll("/", "-"), title: document.title, href: `/suites/${document.suite}`, documents: [document] };
 }
 
-/** What a line shows of its first document: the row that speaks for it, and the comparison in that row. */
+/** What a line shows of its first document that has a comparison: the row that speaks for it, and the comparison in it. */
 type Shown = {
     item: string; unit: string; ours: string; rival: string; rivalName: string; verdict: string; state: string; day: string;
     tally: Records.Tally;
@@ -27,7 +27,8 @@ function shownOf(line: Line): Shown {
         tally: Records.tallied(line.documents.map(document => Records.tallyOf(document)))
     };
     if (line.documents.length === 0) { return out; }
-    const document = line.documents[0];
+    const compares = line.documents.filter(each => Records.total(Records.tallyOf(each)) > 0);
+    const document = compares.length > 0 ? compares[0] : line.documents[0];
     const row = Records.headline(document);
     if (row === undefined) { return out; }
     out.item = plain(line.documents.length > 1 ? `${document.title}: ${row.item.title}` : row.item.title);
