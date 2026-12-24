@@ -1,0 +1,92 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// A run of the LLM leaderboard as a `vok.bench.v1` document (SDK module vok/bench), and back.
+//
+// The document holds what was measured and under which conditions. What the site itself decides stays in the columns of the
+// row: who sent the run in, its state, its flags and its dates. A workload is a group of the document, each number of the
+// workload is a row, and the engine is the subject. A number that was not measured has no row.
+import * as Bench from "vok/bench";
+import * as Text from "vok/text";
+import {BenchHardware, BenchRun} from "./schema.vok";
+
+/** The numbers of a workload: the id in the document, the title, the unit, and which way is better. */
+const METRICS: Vec<Bench.Item> = [
+    { id: "solo", group: "", title: "One chat", unit: "tok/s", better: "higher" },
+    { id: "all", group: "", title: "All chats together", unit: "tok/s", better: "higher" },
+    { id: "prefill", group: "", title: "Reading the prompt", unit: "tok/s", better: "higher" },
+    { id: "first", group: "", title: "First token", unit: "ms", better: "lower" },
+    { id: "power", group: "", title: "Power", unit: "W", better: "lower" },
+    { id: "per-watt", group: "", title: "Tokens for each watt", unit: "tok/s/W", better: "higher" },
+    { id: "vram", group: "", title: "GPU memory", unit: "MiB", better: "lower" },
+    { id: "ram", group: "", title: "Host memory", unit: "MiB", better: "lower" }
+];
+
+function tenths(value: i64): f64 { return f64(value) / 10.0; }
+
+function measured(run: BenchRun, metric: string): f64 {
+    switch (metric) {
+        case "solo": return tenths(run.decodeSoloX10);
+        case "all": return tenths(run.decodeAggX10);
+        case "prefill": return tenths(run.prefillX10);
+        case "first": return f64(run.ttftMs);
+        case "power": return f64(run.watts);
+        case "per-watt": return tenths(run.tokPerWX10);
+        case "vram": return f64(run.vramUsedMib);
+        default: return f64(run.ramUsedMib);
+    }
+}
+
+function fact(name: string, value: string): Bench.Fact { return { name, value }; }
+
+/** RUN on MACHINE as a document. */
+export function documentOf(run: BenchRun, machine: BenchHardware): Bench.Published {
+    const conditions = [
+        fact("slots", `${run.slots}`), fact("prompt_tokens", `${run.promptTokens}`), fact("cached_tokens", `${run.cachedTokens}`),
+        fact("output_tokens", `${run.outputTokens}`), fact("exact_pass", `${run.exactPass}`)
+    ];
+    let rows: Vec<Bench.Row> = [];
+    for (const metric of METRICS) {
+        const value = measured(run, metric.id);
+        if (value === 0.0) { continue; }
+        rows.push({
+            item: { ...metric, id: `${run.workload}/${metric.id}`, group: run.workload }, size: "full", date: run.measuredDay,
+            machine: machine.slug, build: run.engineVersion, source: run.sourceKind === "curated" ? "migrated" : "run", note: "",
+            values: [{ subject: run.engineSlug, value, text: "", version: run.engineVersion }], facts: conditions
+        });
+    }
+    return {
+        suite: "ai/endpoint", title: run.modelSlug, subjects: [{ id: run.engineSlug, name: run.engineSlug }],
+        groups: [{ id: run.workload, title: run.workload, method: run.notes }], goals: [], rows,
+        facts: [
+            fact("model", run.modelSlug), fact("engine", run.engineSlug), fact("engine_version", run.engineVersion),
+            fact("hardware", run.hardwareSlug), fact("quantization", run.quant), fact("kv_format", run.kvFormat),
+            fact("draft_method", run.draftMethod), fact("context", `${run.contextLen}`), fact("suite_version", run.suiteVersion),
+            fact("track", run.track), fact("conditions", run.conditions), fact("day", run.measuredDay), fact("command", run.command)
+        ]
+    };
+}
+
+/** ROW with every measured column taken from its document; the columns of the site stay as they are. */
+export function withDocument(row: BenchRun, document: Bench.Published): BenchRun throws string {
+    if (document.groups.length !== 1) { throw `the document has ${document.groups.length} workloads, and a run has one`; }
+    if (document.rows.length === 0) { throw "the document has no measured row"; }
+    const group = document.groups[0];
+    const about = (name: string): string => Bench.fact(document.facts, name);
+    const conditions = document.rows[0].facts;
+    const count = (name: string): i64 => Text.parseI64(Bench.fact(conditions, name)).valueOr(0);
+    const value = (metric: string): f64 =>
+        document.rows.find(each => each.item.id === `${group.id}/${metric}`)?.values[0].value ?? 0.0;
+    const x10 = (metric: string): i64 => i64(Math.round(value(metric) * 10.0));
+    const whole = (metric: string): i64 => i64(Math.round(value(metric)));
+    return {
+        ...row, modelSlug: about("model"), engineSlug: about("engine"), engineVersion: about("engine_version"),
+        hardwareSlug: about("hardware"), quant: about("quantization"), kvFormat: about("kv_format"),
+        draftMethod: about("draft_method"), contextLen: Text.parseI64(about("context")).valueOr(0), suiteVersion: about("suite_version"),
+        track: about("track"), conditions: about("conditions"), measuredDay: about("day"), command: about("command"),
+        workload: group.id, notes: group.method, slots: count("slots"), promptTokens: count("prompt_tokens"),
+        cachedTokens: count("cached_tokens"), outputTokens: count("output_tokens"), exactPass: count("exact_pass"),
+        decodeSoloX10: x10("solo"), decodeAggX10: x10("all"), prefillX10: x10("prefill"), ttftMs: whole("first"),
+        watts: whole("power"), tokPerWX10: x10("per-watt"), vramUsedMib: whole("vram"), ramUsedMib: whole("ram")
+    };
+}
