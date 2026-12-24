@@ -1,7 +1,7 @@
 <!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script>
-// Records as tables: a line for an area or a suite (Vok, the best rival, the factor, the day), and a suite's full tables.
+// Records as tables: a line for an area or a suite (Vok, the best of the others in that row, the factor, the day), and a suite's full tables.
 import * as Bench from "vok/bench";
 import * as Text from "vok/text";
 import {Html} from "vok/html";
@@ -53,7 +53,7 @@ function stateClass(state: string): string {
 }
 
 export function tallyText(tally: Records.Tally): string {
-    if (Records.total(tally) === 0) { return "no rival measured"; }
+    if (Records.total(tally) === 0) { return "nothing else measured"; }
     let parts = [`ahead in ${tally.ahead}`];
     if (tally.even > 0) { parts.push(`even in ${tally.even}`); }
     parts.push(`behind in ${tally.behind}`);
@@ -145,7 +145,7 @@ function prose(text: string): Html { return { markup: utf8(Markdown.html(text)) 
     <section class="ui-card b-section">
         <div class="scrollx">
             <table class="b-table b-table-plain b-lines">
-                <thead><tr><th>{first}</th><th class="num">Vok</th><th class="num">Best rival</th><th class="num">Vok is</th><th class="b-wide">All rows with a rival</th></tr></thead>
+                <thead><tr><th>{first}</th><th class="num">Vok</th><th class="num">Compared with</th><th class="num">Vok is</th><th class="b-wide">All compared rows</th></tr></thead>
                 <tbody>
                     <tr each={line of lines} data-k={"l-" + line.key}>{lineCells(line, shownOf(line))}</tr>
                 </tbody>
@@ -174,7 +174,7 @@ function prose(text: string): Html { return { markup: utf8(Markdown.html(text)) 
                         <td>{plain(row.item.title)}<div class="b-subline">{row.item.better === "higher" ? "higher is better" : "lower is better"}</div><div if={row.note !== ""} class="b-subline">{plain(row.note)}</div></td>
                         <td each={subject of columns(document, part.rows)} class={cellClass(row, subject.id)}>{cellText(row, subject.id)}</td>
                         <td class={factorClass(document, row)}>{factor(document, row) !== "" ? factor(document, row) : "—"}</td>
-                        <td class="mono small">{row.date}<div class="b-subline">{Records.buildText(row.build)}</div><div if={row.source === "migrated"} class="b-subline">from an older page, not run by vok bench</div></td>
+                        <td class="mono small">{row.date}<div class="b-subline">{Records.buildText(row.build)}</div><div if={row.source === "migrated"} class="b-subline">from an older page: shown, not compared</div></td>
                     </tr>
                 </tbody>
             </table>

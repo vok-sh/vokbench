@@ -35,9 +35,10 @@ const meta = Catalog.catalogMeta(runsTbl.context)!;
             <h3>Records of the areas</h3>
             <ul class="b-guide-list">
                 <li><strong>One format:</strong> <a href="https://vok.sh">Vok</a>'s own command <code>vok bench</code> measures each suite and writes a record (<code>vok.bench.v1</code>): each value with its machine, date, build, versions and method. The site shows that record, and nobody copies a number by hand.</li>
-                <li><strong>One row, one machine:</strong> values are compared only inside a row, where every side ran on the same machine, on the same day, by the same method.</li>
-                <li><strong>Losses stay:</strong> the counts hold every row that has a rival. Values within 2% of each other are even. A mean of other rows does not count again.</li>
-                <li><strong>The build is named:</strong> a release by its version, a source tree by its commit. A row that came from an older page, not from <code>vok bench</code>, says so.</li>
+                <li><strong>One row, one machine:</strong> values are compared only inside a row, where one run of <code>vok bench</code> measured every side on the same machine. Values of different days, scaled or estimated values are never set side by side, and the site refuses a new record that does so.</li>
+                <li><strong>Who is compared:</strong> Vok stands beside the best of the other products <em>in that row</em>, by name. That is not always the best product there is: one that a row does not name was not measured there.</li>
+                <li><strong>Losses stay:</strong> the counts hold every row that has another product. Values within 2% of each other are even. A mean of other rows does not count again.</li>
+                <li><strong>The build is named:</strong> a release by its version, a source tree by its commit. A row that came from an older page, not from <code>vok bench</code>, says so and is not compared or counted.</li>
                 <li><strong>Try it:</strong> <code>vok bench list</code> shows the suites, and <code>vok bench compare SUITE</code> measures one on your machine beside the published values.</li>
             </ul>
         </div>

@@ -38,7 +38,7 @@ const notice = Input.authNoticeMessage(q.get("auth_notice").trim());
             <div>
                 <p class="b-eyebrow">Measured with the same machine and method for each side</p>
                 <h1>Benchmarks of all that Vok does</h1>
-                <p class="b-lede">Each area beside its best rival, where Vok wins and where it loses. Across {string(found.size)} suites, Vok is {View.tallyText(tally)}.</p>
+                <p class="b-lede">Each area beside the other products measured in the same run, where Vok wins and where it loses. A product that a row does not name was not measured there. Across {string(found.size)} suites, Vok is {View.tallyText(tally)}.</p>
             </div>
             <div class="b-hero-actions">
                 <a class="ui-button pri" href="/llm">LLM runs</a>

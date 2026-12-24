@@ -5,8 +5,10 @@
 // kept as they were sent. The SDK reads and writes the format, so a file of the repository, the body of a publish and a
 // row of this database are the same bytes; nothing here copies a number by hand.
 //
-// A comparison is one row of a document: values measured on one machine, on one day, by one method. Values of
-// different rows are never set against each other.
+// A comparison is one row of a document: values that one run of `vok bench` measured on one machine, side by side.
+// Values of different rows are never set against each other, and a row that somebody put together by hand (`migrated`:
+// from an older page) is shown and not compared. `publish` refuses a new row of that kind: on 2026-12-24 values of
+// different days, scaled to one another, had almost become a comparison.
 import * as Bench from "vok/bench";
 import * as Security from "vok/security";
 import * as Data from "@vok/model/data";
@@ -23,7 +25,7 @@ export function areas(): Vec<Area> {
         { key: "language", title: "Language and compiler", about: "How fast compiled programs run, and how fast an edit shows.", suites: ["compiler/langarena", "compiler/live"] },
         { key: "runtime", title: "Runtime and SDK", about: "Tasks, JavaScript packages and the hot paths of the standard library.", suites: ["runtime/tasks", "compiler/js", "sdk/hot"] },
         { key: "web", title: "Web servers and apps", about: "HTTP servers, server frameworks and whole web apps.", suites: ["app/http", "app/httparena", "app/frameworks", "app/hosts", "app/app", "app/todos"] },
-        { key: "database", title: "Database", about: "Analytics, transactions, key-value, search and records.", suites: ["db/tpch", "db/clickbench", "db/ssb", "db/olap", "db/pgbench", "db/kv", "db/records", "db/search", "db/reliability", "db/studio"] },
+        { key: "database", title: "Database", about: "Analytics, transactions, key-value, search and records.", suites: ["db/clickbench", "db/tpch", "db/ssb", "db/olap", "db/pgbench", "db/kv", "db/records", "db/search", "db/reliability", "db/studio"] },
         { key: "llm", title: "LLM serving", about: "Language models for one chat and for many at once.", suites: ["ai/serving", "ai/llm", "ai/llm/student"] },
         { key: "multimodal", title: "Image, video and speech", about: "Models that make and read pictures, video and sound.", suites: ["ai/diffusion"] },
         { key: "agents", title: "Agents", about: "Work done by a language model with tools.", suites: ["agent/terminal"] },
@@ -72,8 +74,13 @@ function kept(subject: string): string {
 /** A value that is a number: a cell with only a text has 0. */
 function counted(value: Bench.Value): bool { return value.text === "" || value.value !== 0.0; }
 
-/** The comparisons of ROW: one of Vok's first subject in the document, and one for each store when they differ. */
+/** Whether one run of `vok bench` measured ROW. */
+export function isRun(row: Bench.Row): bool { return row.source === "run"; }
+
+/** The comparisons of ROW: one of Vok's first subject in the document, and one for each store when they differ; none
+ * when no single run measured it. */
 export function comparisons(document: Bench.Published, row: Bench.Row): Vec<Comparison> {
+    if (!isRun(row)) { return []; }
     if (row.item.better !== "higher" && row.item.better !== "lower") { return []; }
     let made: Vec<Comparison> = []; let seen: Vec<string> = [];
     const lower = row.item.better === "lower";
@@ -186,25 +193,60 @@ export function checked(document: string): Bench.Published throws string {
     return read;
 }
 
+/** Why the rows of NEXT may not be published after those of BEFORE, or "": a row with several subjects comes from one
+ * run, unless the site has shown the same row before. */
+function refusal(next: Bench.Published, before: Option<Bench.Published>): string {
+    const text = (row: Bench.Row): string => Bench.encode({ suite: "", title: "", subjects: [], groups: [], goals: [], rows: [row] });
+    for (const row of next.rows) {
+        if (isRun(row) || row.values.length < 2) { continue; }
+        const old = before === undefined ? undefined : before.row(row.item.id);
+        if (old !== undefined && text(old) === text(row)) { continue; }
+        return `${next.suite}/${row.item.id}: a comparison needs values that one run of \`vok bench record\` measured; this row was put together by hand`;
+    }
+    return "";
+}
+
+/** The newest row of SUITE, if it has one. */
+function newestOf(db: Data.Db, suite: string): Option<BenchRecord> throws string {
+    try {
+        const kept = db.from<BenchRecord>().filter((it) => it.suite === suite);
+        return kept.orderBy(kept.column("published"), true).first();
+    } catch (e: Error) { throw `could not read ${suite}: ${e.message}`; }
+}
+
+function keep(db: Data.Db, row: BenchRecord): void throws string {
+    // The same document as an older one replaces it: it is the newest again.
+    try { db.insertAll<BenchRecord>([row], Query.Existing.replace()); }
+    catch (e: Error) { throw `could not keep ${row.suite}: ${e.message}`; }
+}
+
 /** Keeps DOCUMENT as the newest record of its suite; the ones before it stay. False when the newest one is the same. */
 export function publish(db: Data.Db, document: string, now: i64): bool throws string {
-    const read = checked(document);
-    const id = Security.digest(utf8(document));
-    try {
-        const kept = db.from<BenchRecord>().filter((it) => it.suite === read.suite);
-        const newest = kept.orderBy(kept.column("published"), true).first();
-        if (newest !== undefined && newest.id === id) { return false; }
-        // The same document as an older one: it is the newest again.
-        db.insertAll<BenchRecord>([{ id, suite: read.suite, document, published: now }], Query.Existing.replace());
-    } catch (e: Error) { throw `could not keep ${read.suite}: ${e.message}`; }
+    const read = checked(document); const id = Security.digest(utf8(document));
+    const newest = newestOf(db, read.suite);
+    if (newest !== undefined && newest.id === id) { return false; }
+    let before: Option<Bench.Published> = undefined;
+    if (newest !== undefined && newest.document !== "") { before = checked(newest.document); }
+    const why = refusal(read, before);
+    if (why !== "") { throw why; }
+    keep(db, { id, suite: read.suite, document, published: now });
     return true;
 }
 
-/** The newest document of each suite. */
+/** Takes the record of SUITE off the pages; its documents stay in the database. False when the site shows none. */
+export function withdraw(db: Data.Db, suite: string, now: i64): bool throws string {
+    const newest = newestOf(db, suite);
+    if (newest === undefined || newest.document === "") { return false; }
+    keep(db, { id: Security.digest(utf8(`withdrawn ${suite} ${now}`)), suite, document: "", published: now });
+    return true;
+}
+
+/** The newest document of each suite that is not withdrawn. */
 export function loaded(context: Table.Context): Map<string, Bench.Published> throws Model.Rejection {
-    let found = new Map<string, Bench.Published>();
+    let found = new Map<string, Bench.Published>(); let withdrawn: Vec<string> = [];
     for (const row of Table.table<BenchRecord>(context, "published desc").rows()) {
-        if (found.has(row.suite)) { continue; }
+        if (found.has(row.suite) || withdrawn.includes(row.suite)) { continue; }
+        if (row.document === "") { withdrawn.push(row.suite); continue; }
         try { found.set(row.suite, Bench.decode(row.document)); } catch (why) {
             throw Model.rejection(500, `the record of ${row.suite} does not decode: ${why}`);
         }

@@ -5,7 +5,7 @@
 
 # VokBench
 
-**VokBench is the benchmark site of [Vok](https://github.com/vok-sh/vok)**, live at [bench.vok.sh](https://bench.vok.sh): every area that Vok covers beside its best rival, where it wins and where it loses. Each number is a row of a record that `vok bench` wrote (`vok.bench.v1`) and names its machine, date, build and method.
+**VokBench is the benchmark site of [Vok](https://github.com/vok-sh/vok)**, live at [bench.vok.sh](https://bench.vok.sh): every area that Vok covers beside the other products measured with it, where it wins and where it loses. Each number is a row of a record that `vok bench` wrote (`vok.bench.v1`) and names its machine, date, build and method.
 
 It is also **an open-source, cross-engine local LLM benchmark runner, hardware probe, correctness verifier, and public leaderboard**.
 
@@ -101,6 +101,8 @@ All `/api/*` endpoints include `Access-Control-Allow-Origin: *`:
 | `POST /api/v1/runs` | Submit an attested CLI run batch (requires `Authorization: Bearer t....` + live challenge proof) |
 | `POST /api/v1/ingest/monitor` | Submit an attested run from an inference `/monitor` console (requires GitHub `t....` token + live challenge proof) |
 | `POST /api/v1/admin/ingest` | Admin verified lab/CI batch ingestion |
+| `POST /api/v1/admin/records` | Admin: publish a `vok bench` record (a new comparison must come from one run) |
+| `DELETE /api/v1/admin/records/SUITE` | Admin: take a suite off the pages; its records stay in the database |
 | `GET /api/v1/admin/catalog` | Admin-only live DB catalog snapshot (models, engines, hardware, runs) |
 | `POST /api/v1/admin/catalog` | Admin-only declarative DB catalog upsert/removal (`vokbench sync <catalog.json>`) with zero redeploy |
 | `GET /api/v1/meta` | Canonical models, engines, workloads, and aggregate counts |

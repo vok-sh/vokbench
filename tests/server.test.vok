@@ -1023,13 +1023,17 @@ function sampleRecord(ours: f64): Bench.Published {
     };
 }
 
-test("a comparison sets Vok beside its best rival in the same row, and says where it loses", () => {
+test("a comparison sets Vok beside the best of the others in the same row, and says where it loses", () => {
     const record = sampleRecord(10.0);
     const states = record.rows.map(row => Records.comparisons(record, row).map(each => `${each.rival.subject} ${Records.verdict(each)}`).join(","));
     // A rival whose timer shows 0 is faster than the timer's step: a loss with no factor.
     expect(states).toEqual(["duckdb 2× better", "duckdb even", "duckdb 2× worse", "duckdb worse", "duckdb 2× better", ""]);
     // The mean of the other rows does not count again.
     expect(Records.tallyOf(record)).toEqual({ ahead: 1, even: 1, behind: 2 });
+    // A row that no single run measured is shown and never compared.
+    const byHand: Bench.Published = { ...record, rows: record.rows.map((row): Bench.Row => ({ ...row, source: "migrated" })) };
+    expect(byHand.rows.flatMap(row => Records.comparisons(byHand, row)).length).toBe(0);
+    expect(Records.total(Records.tallyOf(byHand))).toBe(0);
     // Two stores of one suite are each compared with their own kind.
     const stores: Bench.Published = {
         ...record, subjects: ["vokdb-memory", "vokdb-disk", "duckdb-memory", "duckdb-disk"].map((id): Bench.Subject => ({ id, name: id })),
@@ -1066,10 +1070,30 @@ test("records are published by an admin, kept as sent, and shown by area and sui
             expect(`${text} ${suite.includes(text)}`).toBe(`${text} true`);
         }
         expect(suite.includes("<b>No markup.</b>")).toBe(false);
+        // A comparison that no run measured is refused, and a value of Vok alone from an older page is not one.
+        const hand = (id: string, values: Vec<Bench.Value>): Bench.Row => ({ ...sampleRow(id, "ms", "lower", values), source: "migrated" });
+        const mixed = post(utf8(Bench.encode({ ...sampleRecord(10.0), rows: [hand("fast", [Bench.of("vokdb", 1.0), Bench.of("duckdb", 9.0)])] })), bearer);
+        expect(mixed.status).toBe(400);
+        expect(string(mixed.body)).toContain("db/sample/fast: a comparison needs values that one run");
+        expect(post(utf8(Bench.encode({ ...sampleRecord(10.0), suite: "db/older", rows: [hand("alone", [Bench.of("vokdb", 1.0)])] })), bearer).status).toBe(201);
+        // One that the site showed before this rule stays, also in a newer record, as long as nobody changes it.
+        const old = hand("fast", [Bench.of("vokdb", 1.0), Bench.of("duckdb", 9.0)]);
+        const kept: Bench.Published = { ...sampleRecord(10.0), suite: "db/kept", rows: [old] };
+        ctx.db.trusted().insertAll<BenchRecord>([{ id: "before-the-rule", suite: "db/kept", document: Bench.encode(kept), published: 1 }])!;
+        expect(post(utf8(Bench.encode({ ...kept, title: "Another title" })), bearer).status).toBe(201);
+        expect(post(utf8(Bench.encode({ ...kept, rows: [{ ...old, date: "2026-12-24" }] })), bearer).status).toBe(400);
+        // A withdrawn record leaves the pages, and its suite can be published again.
+        const withdraw = (headers: Vec<Header>): Http.Response => ctx.answer(Request("DELETE", "/api/v1/admin/records/db/older", headers, b""));
+        expect(withdraw([]).status).toBe(403);
+        expect(page("/areas/database").includes("/suites/db/older")).toBe(true);
+        expect(string(withdraw(bearer).body)).toContain("\"changed\":true");
+        expect(string(withdraw(bearer).body)).toContain("\"changed\":false");
+        expect(page("/areas/database").includes("/suites/db/older")).toBe(false);
+        expect(ctx.answer(Request("GET", "/api/v1/records/db/older", [], b"")).status).toBe(404);
         // A newer record of the suite is shown, and the one before it stays in the database.
         expect(post(utf8(Bench.encode(sampleRecord(5.0))), bearer).status).toBe(201);
         expect(page("/suites/db/sample").includes(">4× better<")).toBe(true);
-        expect(ctx.db.trusted().from<BenchRecord>().rows()!.length).toBe(2);
+        expect(ctx.db.trusted().from<BenchRecord>().rows()!.filter(row => row.suite === "db/sample").length).toBe(2);
         expect(ctx.answer(Request("GET", "/suites/db/none", [], b"")).status).toBe(404);
         expect(ctx.answer(Request("GET", "/areas/none", [], b"")).status).toBe(404);
         // The first page was the LLM leaderboard: its links still open it.

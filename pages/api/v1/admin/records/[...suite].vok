@@ -1,0 +1,17 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+import * as Http from "vok/http";
+import * as Pages from "@vok/app/pages";
+import * as Records from "../../../../../web/records.vok";
+import {noStoreJson, errJson, invalidateCatalog} from "../../../../../web/api_util.vok";
+
+/** Takes the record of a suite off the pages. */
+export function DELETE(props: Pages.Props): Http.Response {
+    const suite = props.params.get("suite");
+    try {
+        const changed = Records.withdraw(props.context.scoped!.trusted(), suite, sys.time());
+        if (changed) { invalidateCatalog(props.context); }
+        return noStoreJson({ ok: true, suite, changed }, Http.STATUS_OK);
+    } catch (why: string) { return errJson(Http.STATUS_INTERNAL_ERROR, why); }
+}

@@ -238,7 +238,8 @@ export type BenchProfile = {
     updated: i64;
 };
 
-/** One record of a suite, as `vok bench` wrote it (vok.bench.v1). The newest one of a suite is shown; none is changed. */
+/** One record of a suite, as `vok bench` wrote it (vok.bench.v1). The newest one of a suite is shown; none is changed.
+ * A suite whose newest document is "" is withdrawn: the pages do not show it. */
 @Table("bench_records")
 @PublicRead
 export type BenchRecord = {
