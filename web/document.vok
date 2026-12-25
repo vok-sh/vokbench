@@ -61,10 +61,10 @@ export function documentOf(run: BenchRun, machine: BenchHardware): Bench.Publish
             fact("hardware", run.hardwareSlug), fact("quantization", run.quant), fact("kv_format", run.kvFormat),
             fact("draft_method", run.draftMethod), fact("context", `${run.contextLen}`), fact("suite_version", run.suiteVersion),
             fact("track", run.track), fact("conditions", run.conditions), fact("day", run.measuredDay), fact("command", run.command),
-            fact("os", machine.os), fact("os_version", machine.osVersion), fact("cpu", machine.cpuModel), fact("gpu", machine.gpuModel),
+            fact("os", machine.os), fact("os_version", machine.osVersion), fact("cpu", run.cpuModel), fact("gpu", machine.gpuModel),
             fact("gpus", `${machine.gpuCount}`), fact("gpu_vendor", machine.gpuVendor), fact("gpu_arch", machine.gpuArch),
-            fact("backend", machine.backend), fact("topology", machine.topology), fact("gpu_mib", `${machine.vramPerGpuMib}`),
-            fact("ram_mib", `${machine.hostRamMib}`)
+            fact("backend", machine.backend), fact("topology", run.topology), fact("gpu_mib", `${machine.vramPerGpuMib}`),
+            fact("ram_mib", `${run.hostRamMib}`)
         ]
     };
 }

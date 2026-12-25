@@ -1033,15 +1033,15 @@ test("a submission loses the workload agents-N, whose speed was too high", () =>
     expect(refused(row("Agents-16x"))).toBe(true);
     expect(refused(row("parallel-32x"))).toBe(false);
 });
-type Sent = { engine: string; who?: string; kind?: string; agg: f64; version?: string; quant?: string; command?: string; wall?: i64; tokens?: i64; conditions?: string; users?: i64; used?: i64; };
+type Sent = { engine: string; who?: string; kind?: string; agg: f64; version?: string; quant?: string; command?: string; wall?: i64; tokens?: i64; conditions?: string; users?: i64; used?: i64; watts?: i64; cpu?: string; };
 /** Stores a run of four users (or SENT's) on one card, with everything that a place needs unless SENT says otherwise. */
 function sendRun(ctx: WebServer.BenchApp, sent: Sent): BenchRun {
     const kind = sent.kind ?? "cli"; const who = sent.who ?? "@someone"; const tokens = sent.tokens ?? 256; const users = sent.users ?? 4;
     return Store.submit(ctx.db, {
         modelName: "Qwen4-35B-A3B", modelHfRepo: "", engineName: sent.engine, engineVersion: sent.version ?? "v1", quant: sent.quant ?? "NVFP4", kvFormat: "Q8", draftMethod: "none",
-        os: "Linux", osVersion: "", backend: "CUDA", gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 4080", gpuArch: "", gpuCount: 1, vramPerGpuMib: 16376, cpuModel: "",
+        os: "Linux", osVersion: "", backend: "CUDA", gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 4080", gpuArch: "", gpuCount: 1, vramPerGpuMib: 16376, cpuModel: sent.cpu ?? "",
         hostRamMib: 0, topology: "", workload: `parallel-${users}x`, suiteVersion: "suite-v1", conditions: sent.conditions, promptTokens: tokens > 0 ? 64 : 0, cachedTokens: 0, outputTokens: tokens,
-        contextLen: 32768, slots: users, decodeSolo: sent.agg / f64(users), decodeAgg: sent.agg, prefillTps: 0.0, ttftMs: 60, watts: 0, tokPerW: 0.0, exactPass: 1, vramUsedMib: sent.used ?? 0, ramUsedMib: 0,
+        contextLen: 32768, slots: users, decodeSolo: sent.agg / f64(users), decodeAgg: sent.agg, prefillTps: 0.0, ttftMs: 60, watts: sent.watts ?? 0, tokPerW: 0.0, exactPass: 1, vramUsedMib: sent.used ?? 0, ramUsedMib: 0,
         wallMs: sent.wall ?? 3000, command: sent.command ?? `${sent.engine} serve`, notes: "", submitter: who, submitterId: who === "" ? "" : `github:${who}`, submitterAvatar: "", sourceKind: kind,
         sourceLabel: kind === "internal" ? "Vendor Run" : "CLI", sourceUrl: kind === "curated" ? "https://example.org/table" : "", attested: kind === "cli", measuredDay: "2026-12-20", verified: true
     }, sys.time(), true)!.run;
@@ -1051,9 +1051,9 @@ const CARD = "nvidia-geforce-rtx-4080";
 test("a place needs a signed run that can be repeated and checked, and every other run says what it lacks", () => {
     const { ctx, dbPath } = freshContext("whose");
     try {
-        const maker = sendRun(ctx, { engine: "SGLang", who: "@Twenim", agg: 300.0 });
+        const maker = sendRun(ctx, { engine: "SGLang", who: "@Twenim", agg: 300.0, watts: 508, cpu: "EPYC 9474F" });
         const close = sendRun(ctx, { engine: "MLX", agg: 297.0 });
-        const other = sendRun(ctx, { engine: "vLLM", agg: 200.0 });
+        const other = sendRun(ctx, { engine: "vLLM", agg: 200.0, watts: 410, cpu: "Xeon 676X" });
         const lacking = [
             { run: sendRun(ctx, { engine: "Basalt", who: "", kind: "internal", agg: 400.0 }), why: "not measured with the signed tool" },
             { run: sendRun(ctx, { engine: "llama.cpp", agg: 390.0, version: "" }), why: "the version of the engine" },
@@ -1077,9 +1077,12 @@ test("a place needs a signed run that can be repeated and checked, and every oth
             expect(`${one.entries.length} ${one.entries[0].place} ${one.whole} ${one.ours}`).toBe("1 3 3 1");
         }
         const page = string(ctx.answer(Request("GET", `/llm?gpu=${CARD}`, [], b"")).body);
-        for (const words of ["3 runs are ranked, 1 of them sent by the makers of Vok.", "4 × 256 tokens in 3.0 s", "Not ranked. We did not measure this one.", "Not ranked. It does not say the command of the engine"]) { expect(page).toContain(words); }
+        for (const words of ["3 runs are ranked, 1 of them sent by the makers of Vok.", "4 × 256 tokens in 3.0 s", "Faster than every ranked run, but not ranked. We did not measure this one.", "Faster than every ranked run, but not ranked. It does not say the command of the engine",
+            "SGLang drew 508 W and vLLM 410 W. The runs may come from different cards"]) { expect(page).toContain(words); }
         for (const words of ["Vendor Run", "suite-v1", "Restricted", "C=4", "Cited"]) { expect(`${words} ${page.includes(words)}`).toBe(`${words} false`); }
         expect(string(ctx.answer(Request("GET", `/runs/${lacking[3].run.id}`, [], b"")).body)).toContain("It does not say the command of the engine");
+        // Two computers with one kind of GPU: each run names its own processor.
+        for (const [run, cpu] of [[maker, "EPYC 9474F"], [other, "Xeon 676X"]]) { expect(string(ctx.answer(Request("GET", `/runs/${run.id}`, [], b"")).body)).toContain(cpu); }
         const wire = JsonMod.parseBytes(ctx.answer(Request("GET", `/api/v1/runs/${maker.id}`, [], b"")).body)!;
         expect(`${wire.field("source_label").text()} ${wire.field("wall_ms").integer()} [${wire.field("not_ranked").text()}]`).toBe("Measured by the makers of Vok 3000 []");
         // Without a choice the page opens where engines have a place, and an old link to a view that is gone does too.
@@ -1109,6 +1112,11 @@ test("a page answers what fits a memory, how the speed changes with users, and t
         expect(curves.charts[0].lines.every(line => line.ranked)).toBe(true);
         expect(curves.charts[0].lines.map(line => `${line.engine} ${line.dots.map(dot => `${dot.users}:${dot.value / 10}`).join(" ")}`).toSorted()).toEqual(["SGLang 4:300 8:500 16:700", "vLLM 4:150 8:500"]);
         expect(curves.charts[0].up[4].text).toBe("800");
+        // A faster run of another set-up is not on the line, so the page names it.
+        expect(curves.above.length).toBe(0);
+        sendRun(ctx, { engine: "vLLM", users: 8, agg: 650.0, quant: "Q4_K" });
+        const later = Answers.shown(tableCtx(ctx), Catalog.loadCatalog(tableCtx(ctx))!, asked, "/llm", "").curves!;
+        expect(later.above.map(v => `${v.engine.name} ${v.run.slots}:${v.run.decodeAggX10 / 10}`)).toEqual(["vLLM 8:650"]);
         // Side by side: only the work that both did, and a tie is a tie.
         const both = get({ ...asked, engine: "sglang", versus: "vllm" });
         expect(both.matches.map(each => `${each.a.run.slots} ${each.first} ${each.times} ${each.fair}`)).toEqual(["4 SGLang 2 true", "8  0 true"]);

@@ -12,7 +12,7 @@ The site is one program, written in Vok.
 ## What is on it
 
 - **Comparisons** (`/compare/...`): each is one run of `vok bench` on one machine, at least three times for each product, with the day, the machine, the versions and the command. What nobody measured says "not measured", never 0. A comparison without such a run is not on the site.
-- **LLM runs** (`/llm`): choose a model and a GPU. Runs are ranked only against runs of the same model, machine, work and number of users, and only when the signed tool measured it and it says its version, its number format and its command. The same page shows what runs in a given memory, how the speed changes with the number of users, and two engines side by side. The other runs stand below, each with the reason. Each table says how many of its runs the makers of Vok sent.
+- **LLM runs** (`/llm`): choose a model and a GPU. Runs are ranked only against runs of the same model, kind of GPU, work and number of users, and only when the signed tool measured it and it says its version, its number format and its command. The same page shows what runs in a given memory, how the speed changes with the number of users, and two engines side by side. The other runs stand below, each with the reason. Each table says how many of its runs the makers of Vok sent.
 - **Pages** for each model, engine, GPU and sender, and one for each run.
 - **Sending a run** (`/submit`): sign in with GitHub and use `vok bench`. Nobody types a number. The site asks the model new questions and checks that tokens, times and speeds agree.
 

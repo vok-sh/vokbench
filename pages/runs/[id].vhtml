@@ -155,9 +155,10 @@ const flags: Vec<BenchFlag> = (v !== undefined && isAdmin) ? Catalog.flagsOf(con
                     <div><dt>GPU maker</dt><dd>{v!.hw.gpuVendor}</dd></div>
                     <div><dt>GPU memory</dt><dd>{Catalog.fmtVram(v!.hw.vramPerGpuMib, v!.hw.gpuCount) + (v!.hw.vramTotalMib > 0 ? " (" + Text.grouped(v!.hw.vramTotalMib) + " MiB)" : "")}</dd></div>
                     <div><dt>System and GPU interface</dt><dd><a class="b-cell-link" href={"/llm?os=" + Http.encode(v!.hw.os)}>{v!.hw.os}</a><span if={v!.hw.osVersion !== ""}>{" (" + v!.hw.osVersion + ")"}</span>{" · "}<a class="b-cell-link" href={"/llm?backend=" + Http.encode(v!.hw.backend)}>{v!.hw.backend}</a></dd></div>
-                    <div><dt>CPU</dt><dd>{v!.hw.cpuModel !== "" ? v!.hw.cpuModel : "—"}</dd></div>
-                    <div><dt>Computer memory</dt><dd>{Catalog.fmtMib(v!.hw.hostRamMib)}</dd></div>
-                    <div><dt>About this machine</dt><dd>{v!.hw.topology !== "" ? v!.hw.topology : "—"}</dd></div>
+                    <div><dt>CPU</dt><dd>{r!.cpuModel !== "" ? r!.cpuModel : "not kept"}</dd></div>
+                    <div><dt>Computer memory</dt><dd>{r!.hostRamMib > 0 ? Catalog.fmtMib(r!.hostRamMib) : "not kept"}</dd></div>
+                    <div if={r!.topology !== ""}><dt>About this machine</dt><dd>{r!.topology}</dd></div>
+                    <div><dt>Power limit of the card</dt><dd>not kept</dd></div>
                 </dl>
             </div>
         </section>

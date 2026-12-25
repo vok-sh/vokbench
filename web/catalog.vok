@@ -52,7 +52,7 @@ export type CatalogRunWire = {
     workload: string; suite_version: string; track: string; conditions: string;
     prompt_tokens: i64; cached_tokens: i64; output_tokens: i64; context_len: i64; slots: i64;
     decode_solo_tps: f64; decode_agg_tps: f64; prefill_tps: f64; ttft_ms: i64;
-    watts: i64; tok_per_w: f64; exact_pass: i64; vram_used_mib: i64; ram_used_mib: i64; wall_ms: i64;
+    watts: i64; tok_per_w: f64; exact_pass: i64; vram_used_mib: i64; ram_used_mib: i64; wall_ms: i64; cpu_model: string; host_ram_mib: i64; topology: string;
     command: string; notes: string; submitter: string; source_kind: string;
     source_label: string; source_url: string; status: string; measured_day: string;
 };
@@ -303,7 +303,7 @@ function upsertCatalogRuns(
                 watts, tokPerWX10, exactPass: item.field("exact_pass").integerOr(0),
                 vramUsedMib: Math.maxI64(0, item.field("vram_used_mib").integerOr(0)),
                 ramUsedMib: Math.maxI64(0, item.field("ram_used_mib").integerOr(0)),
-                wallMs: Math.maxI64(0, item.field("wall_ms").integerOr(0)),
+                wallMs: Math.maxI64(0, item.field("wall_ms").integerOr(0)), cpuModel: pickStr(item, "cpu_model", "", 80), hostRamMib: Math.maxI64(0, item.field("host_ram_mib").integerOr(0)), topology: pickStr(item, "topology", "", 160),
                 command: catCmd, notes: catNotes,
                 submitter: cleanText(item.field("submitter").text(), 60), submitterId: "", submitterAvatar: "",
                 sourceKind, sourceLabel: cleanText(item.field("source_label").text(), 60), sourceUrl,
@@ -447,7 +447,7 @@ export function exportCatalogWire(db: Data.Db, includeAllRuns: bool = false): Ca
                 decode_solo_tps: f64(r.decodeSoloX10) / 10.0, decode_agg_tps: f64(r.decodeAggX10) / 10.0,
                 prefill_tps: f64(r.prefillX10) / 10.0, ttft_ms: r.ttftMs,
                 watts: r.watts, tok_per_w: f64(r.tokPerWX10) / 10.0, exact_pass: r.exactPass,
-                vram_used_mib: r.vramUsedMib, ram_used_mib: r.ramUsedMib, wall_ms: r.wallMs,
+                vram_used_mib: r.vramUsedMib, ram_used_mib: r.ramUsedMib, wall_ms: r.wallMs, cpu_model: r.cpuModel, host_ram_mib: r.hostRamMib, topology: r.topology,
                 command: r.command, notes: r.notes, submitter: r.submitter,
                 source_kind: r.sourceKind, source_label: r.sourceLabel, source_url: r.sourceUrl,
                 status: r.status, measured_day: r.measuredDay

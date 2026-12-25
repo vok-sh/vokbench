@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Giz Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// The tables of the LLM runs. A table is one model on one machine doing one kind of work for one number of users: only there does a higher
+// The tables of the LLM runs. A table is one model on one kind of GPU doing one kind of work for one number of users: only there does a higher
 // number mean a faster engine. A run is ranked only when `rankGap` (schema.vok) finds nothing missing. The best other run of each engine stands
 // below the ranked ones, with the reason: a reader who asks what is fastest must see it. Every run that no table shows is in `rest`.
 import {EVEN, isRanked, measuredByUs, workloads, workloadLabel} from "./schema.vok";

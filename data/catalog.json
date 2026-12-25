@@ -162,7 +162,7 @@
       "vram_total_mib": 32607,
       "cpu_model": "AMD Ryzen 9 9950X",
       "host_ram_mib": 254976,
-      "topology": "PCIe Gen5 x16 (400 W cap, 1,792 GB/s GDDR7)",
+      "topology": "PCIe Gen5 x16 (1,792 GB/s GDDR7)",
       "created": 1796860800000,
       "updated": 1796860800000
     },

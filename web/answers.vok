@@ -6,7 +6,7 @@
 import * as Pages from "@vok/app/pages";
 import * as Table from "@vok/app/table";
 import * as Model from "@vok/model/model";
-import {isRanked, workloadLabel, workloads} from "./schema.vok";
+import {estimateWeightMib, isRanked, workloadLabel, workloads} from "./schema.vok";
 import {Catalog, CatalogMeta, EntityPage, Filter, RunView, catalogMeta, entityHref, entityPage, filterRuns, fmtTpsShort, gpuShortLabel, gpuSlug, loadCatalog} from "./catalog_query.vok";
 import {Boards, Measure, boards, better, level, measureOf, valueOf} from "./ranking.vok";
 import {filterHref} from "./format.vok";
@@ -21,7 +21,9 @@ export type Line = { engine: string; setup: string; ranked: bool; slot: i64; pat
 export type Tick = { at: i64; text: string; };
 export type Chart = { title: string; lines: Vec<Line>; across: Vec<Tick>; up: Vec<Tick>; };
 /** The charts of a model on a machine. */
-export type Curves = { charts: Vec<Chart>; names: Vec<Line>; };
+export type Curves = { charts: Vec<Chart>; names: Vec<Line>;
+    /** The fastest run of each engine that lies above its line, at a number of users that the chart shows. */
+    above: Vec<RunView>; };
 /** One kind of work that both engines did. `times` 0: they are level. */
 export type Match = { work: string; model: string; machine: string; measure: Measure; a: RunView; b: RunView; first: string; times: f64; fair: bool; };
 export type Shown = { rows: i64; boards: Boards; choices: Vec<Choice>; by: string; curves: Option<Curves>; matches: Vec<Match>; link: string; };
@@ -68,7 +70,9 @@ function choices(rows: Vec<RunView>, by: string, f: Filter, base: string, lock: 
             const m = measureOf(v);
             if (m === "one" && v.run.decodeSoloX10 > 0 && (one === undefined || before(v, one!, m))) { one = v; }
             if (m === "all" && v.run.decodeAggX10 > 0 && (many === undefined || before(v, many!, m))) { many = v; }
-            if (v.run.vramUsedMib > 0 && (used === 0 || v.run.vramUsedMib < used)) { used = v.run.vramUsedMib; }
+            // Far less memory than the model needs is not the memory of the whole model.
+            const whole = v.run.conditions.includes("ram-offload") || v.run.vramUsedMib * 10 >= estimateWeightMib(v.model.paramsTotalM, v.run.quant) * 6;
+            if (whole && v.run.vramUsedMib > 0 && (used === 0 || v.run.vramUsedMib < used)) { used = v.run.vramUsedMib; }
             least = Math.minI64(least, v.hw.vramTotalMib); most = Math.maxI64(most, v.hw.vramTotalMib);
         }
         const gb = (mib: i64): string => mib > 0 ? `${(mib + 512) / 1024} GB` : "not given";
@@ -104,7 +108,16 @@ function curves(rows: Vec<RunView>): Option<Curves> {
     if (counts.length < 2) { return undefined; }
     const together = chart("All users together, tokens/s", engines, counts, v => v.run.decodeAggX10);
     const each = chart("Each user, tokens/s", engines, counts, v => v.run.decodeSoloX10);
-    return { charts: [together, each].filter(c => c.lines.length > 0), names: together.lines };
+    return { charts: [together, each].filter(c => c.lines.length > 0), names: together.lines, above: above(some, engines, counts) };
+}
+function above(rows: Vec<RunView>, engines: Map<string, Map<i64, RunView>>, counts: Vec<i64>): Vec<RunView> {
+    let best = new Map<string, RunView>();
+    for (const v of rows) {
+        const drawn = engines.get(v.engine.slug)?.get(v.run.slots); const held = best.get(v.engine.slug);
+        if (!counts.includes(v.run.slots) || (drawn !== undefined && v.run.decodeAggX10 * 100 <= drawn!.run.decodeAggX10 * 102)) { continue; }
+        if (held === undefined || v.run.decodeAggX10 > held!.run.decodeAggX10) { best.set(v.engine.slug, v); }
+    }
+    return [...best.values()].toSorted((a, b) => a.run.decodeAggX10 > b.run.decodeAggX10);
 }
 /** What a line holds still while the number of users grows. */
 function setupOf(v: RunView): string { return [v.run.engineVersion, v.run.quant, v.run.draftMethod, v.run.submitter, isRanked(v.run) ? "ranked" : "other"].join("|"); }

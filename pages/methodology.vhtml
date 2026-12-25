@@ -13,7 +13,7 @@ export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
         <p class="b-lede">What a number on this site means, who measured it, and when a run is ranked. The makers of <a href="https://vok.sh">Vok</a> run this site, and Vok is one of the products on it.</p></section>
 
     <section class="c-part"><h2>The comparisons</h2>
-        <p>Each comparison is one run of <code>vok bench</code> on one machine. We measured every product in it ourselves, at least three times, and the page shows the middle value. It also shows the day, the machine, the version of each product and the command.</p>
+        <p>Each comparison is one run of <code>vok bench</code> on one machine. A comparison is on this site only when we measured every product in it ourselves, at least three times. The page shows the middle value, the day, the machine, the version of each product and the command. The runs of LLM engines below are another thing: most of them were measured once.</p>
         <ul>
             <li>What we did not measure says "not measured". It is never 0.</li>
             <li>Two products are level when they lie within 2%, or when the runs of one reach into the runs of the other.</li>
@@ -21,7 +21,7 @@ export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
         </ul></section>
 
     <section class="c-part"><h2>The runs of LLM engines</h2>
-        <p>These come from us and from anybody else who <a href="/submit">sends a run</a>. Runs are ranked only against runs of the same model, on the same machine, doing the same work for the same number of users.</p>
+        <p>These come from us and from anybody else who <a href="/submit">sends a run</a>. Runs are ranked only against runs of the same model, on the same kind of GPU, doing the same work for the same number of users.</p>
         <h3>When a run is ranked</h3>
         <ul>
             <li>The signed tool measured it, so nobody typed the numbers.</li>
@@ -30,8 +30,8 @@ export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
             <li>It ran without a limit that the others do not have, such as a short context.</li>
             <li>Nobody has reported it, and it is not more than three times faster than all the others.</li>
         </ul>
-        <p>Every other run stays on the site and says why it is not ranked. When one of them is faster than the first place, the table says so.</p>
-        <p>Most runs were measured once. A small difference between two of them says little.</p>
+        <p>Every other run stays on the site and says why it is not ranked. When one of them is faster than every ranked run, its row says so.</p>
+        <p>Most runs were measured once. A small difference between two of them says little. The site keeps the power that a card drew, not the power limit it was set to, and engines can be started with different settings: read the commands.</p>
         <h3>Who measured it</h3>
         <p>Each row says who sent it. "The makers of Vok" are the people who run this site: when they measured another engine, that is not a result of that engine's own makers. "Published by others" is a number that we copied from its source and did not measure.</p>
         <h3>How the site checks a run that somebody sends</h3>
@@ -42,6 +42,13 @@ export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
             <li>Tokens, times and speeds must agree with one another.</li>
         </ul>
         <p>The sender owns the machine, so this stops mistakes and simple cheating, not everything. If a result looks wrong, open it and report it.</p></section>
+
+    <section class="c-part" id="known"><h2>Known faults of the runs</h2>
+        <ul>
+            <li><strong>Different cards.</strong> A table compares one kind of GPU, not one card. The runs of muse-glimmer-1.5-30b on the RTX 5090 from 2026-12-21 come from three rented computers. Basalt 0.10.0 and Vok 0.4.11 ran on the same one, and drew up to 415 W. Vok 0.4.13 and 0.4.14 ran on two others, and drew up to 562 W and 508 W. Nobody recorded the power limits. To compare the two engines on one card, choose "Older versions too" and look at Vok 0.4.11.</li>
+            <li><strong>Different settings.</strong> In those runs Vok 0.4.11 and 0.4.14 used low reasoning effort, and Basalt used its default. The text that they wrote can differ, and so can the speed.</li>
+            <li><strong>The computer around the GPU.</strong> This site used to show one processor and one power limit for every computer with the same GPU. That was wrong, and those lines are gone from the older runs. New runs keep their own.</li>
+        </ul></section>
 
     <section class="c-part" id="words"><h2>Words in the tables</h2>
         <ul>

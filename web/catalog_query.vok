@@ -387,10 +387,11 @@ function entitySub(cat: Catalog, v: RunView, kind: string): string {
         return lin !== "" ? `${lin} · ${base}` : base;
     }
     if (kind === "gpu") {
-        const vram = v.hw.vramPerGpuMib > 0 ? fmtVram(v.hw.vramPerGpuMib, 1) : "";
+        const vram = v.hw.vramPerGpuMib <= 0 ? "" : v.hw.gpuModel.includes(" + ") ? `${fmtVram(v.hw.vramTotalMib, 1)} together` : fmtVram(v.hw.vramPerGpuMib, 1);
         return [v.hw.gpuVendor, v.hw.gpuArch, vram].filter(s => s !== "").join(" · ");
     }
-    return v.run.submitterId.startsWith("github:") ? "GitHub-verified submitter" : "";
+    if (measuredByUs(v.run)) { return "The makers of Vok"; }
+    return v.run.sourceKind === "curated" ? "Quoted from what they published" : v.run.submitterId.startsWith("github:") ? "Signed in with GitHub" : "";
 }
 
 export function entityIndex(cat: Catalog, kind: string): Vec<EntityRow> {
@@ -484,7 +485,7 @@ export function entityPage(cat: Catalog, kind: string, rawKey: string): Option<E
         counts.sort((a, b) => a < b);
         pushFact(facts, "Vendor", first.hw.gpuVendor);
         pushFact(facts, "Architecture", first.hw.gpuArch);
-        pushFact(facts, "VRAM per GPU", first.hw.vramPerGpuMib > 0 ? fmtVram(first.hw.vramPerGpuMib, 1) : "");
+        pushFact(facts, "VRAM per GPU", first.hw.vramPerGpuMib > 0 && !first.hw.gpuModel.includes(" + ") ? fmtVram(first.hw.vramPerGpuMib, 1) : "");
         pushFact(facts, "GPU counts", counts.join(", "));
         pushFact(facts, "OS · backend", profiles.join(", "));
         return { kind, key, title: first.hw.gpuModel, avatar: "", facts, links, engine: undefined, stats };
@@ -741,7 +742,7 @@ export function runWire(v: RunView): RunWire {
         hardware_slug: v.hw.slug, os: v.hw.os, os_version: v.hw.osVersion, backend: v.hw.backend,
         gpu_vendor: v.hw.gpuVendor, gpu_model: v.hw.gpuModel, gpu_arch: v.hw.gpuArch,
         gpu_count: v.hw.gpuCount, vram_per_gpu_mib: v.hw.vramPerGpuMib, vram_total_mib: v.hw.vramTotalMib,
-        cpu_model: v.hw.cpuModel, host_ram_mib: v.hw.hostRamMib, topology: v.hw.topology,
+        cpu_model: r.cpuModel, host_ram_mib: r.hostRamMib, topology: r.topology,
         workload: r.workload, workload_label: workloadLabel(r.workload), suite_version: r.suiteVersion,
         track: r.track, track_label: trackLabel(r.track), conditions: parseConditions(r.conditions),
         prompt_tokens: r.promptTokens, cached_tokens: r.cachedTokens, output_tokens: r.outputTokens,

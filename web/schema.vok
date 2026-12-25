@@ -153,6 +153,12 @@ export type BenchRun = {
     /** How long the measured work took, from the first request to the last token, in milliseconds; 0 when the run does not say it. */
     @Column("wall_ms")
     wallMs: i64;
+    /** The computer around the GPU, as the run said it. Two computers with one kind of GPU share a BenchHardware, so it cannot say this. */
+    @Column("cpu_model")
+    cpuModel: string;
+    @Column("host_ram_mib")
+    hostRamMib: i64;
+    topology: string;
     command: string;
     notes: string;
     submitter: string;

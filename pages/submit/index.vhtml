@@ -70,7 +70,7 @@ const shownNotice = notice !== "" ? notice : initialNotice;
             <div>
                 <p class="b-eyebrow">Measured by a tool, never typed</p>
                 <h1>Send a run</h1>
-                <p class="b-lede">Nobody can type a number into this site. <code>vok bench</code> measures your server, signs the result and sends it under your GitHub name.</p>
+                <p class="b-lede">Nobody can type a number into the ranking. <code>vok bench</code> measures your server, signs the result and sends it under your GitHub name.</p>
             </div>
             <div class="b-hero-actions">
                 <a class="ui-button" href="/methodology">How runs are checked</a>
