@@ -379,7 +379,7 @@ export const EVEN: f64 = 0.02;
 export function rankGap(r: BenchRun): string {
     if (r.sourceKind === "curated") { return "We did not measure this one. It is quoted from its source."; }
     if (r.status === "flagged") { return "It was reported or looks too high, and we have not checked it yet."; }
-    if (!r.attested) { return "It was not measured with the signed tool. It gets a place when it is measured again."; }
+    if (!r.attested) { return "It was not measured with the signed tool. It is ranked when it is measured again."; }
     const given = (text: string): bool => text.trim() !== "" && text.trim().toLowerCase() !== "unknown";
     let gaps: Vec<string> = [];
     if (!given(r.engineVersion)) { gaps.push("the version of the engine"); }

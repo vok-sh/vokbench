@@ -44,7 +44,7 @@ import * as RunBoards from "./RunBoards.vhtml";
                         <div>
                             <p class="b-eyebrow">{kindLabel(e.kind, false)}</p>
                             <h1>{e.title}</h1>
-                            <p if={s.runs > 0} class="b-lede">{plural(s.runs, "run") + ", " + string(s.ranked) + " with a place · " + coverage(e.kind, s) + (s.lastDay !== "" ? " · latest " + s.lastDay : "")}</p>
+                            <p if={s.runs > 0} class="b-lede">{plural(s.runs, "run") + ", " + string(s.ranked) + " that can be ranked · " + coverage(e.kind, s) + (s.lastDay !== "" ? " · latest " + s.lastDay : "")}</p>
                             <p if={s.runs === 0} class="b-lede">No run yet.</p>
                         </div>
                     </div>
@@ -108,8 +108,8 @@ import * as RunBoards from "./RunBoards.vhtml";
                     <thead>
                         <tr>
                             <th>{kindLabel(kind, false)}</th>
-                            <th class="num">Runs</th><th class="num">With a place</th>
-                            <th>What they cover</th><th>Latest</th>
+                            <th class="num">Runs</th><th class="num">Can be ranked</th>
+                            <th class="c-wide">What they cover</th><th>Latest</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -123,7 +123,7 @@ import * as RunBoards from "./RunBoards.vhtml";
                             </td>
                             <td class="num">{Text.grouped(row.stats.runs)}</td>
                             <td class="num">{Text.grouped(row.stats.ranked)}</td>
-                            <td class="small muted">{row.stats.runs > 0 ? coverage(kind, row.stats) : "—"}</td>
+                            <td class="small muted c-wide">{row.stats.runs > 0 ? coverage(kind, row.stats) : "—"}</td>
                             <td class="mono small">{row.stats.lastDay !== "" ? row.stats.lastDay : "—"}</td>
                         </tr>
                     </tbody>

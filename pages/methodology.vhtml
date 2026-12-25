@@ -10,7 +10,7 @@ export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
 <title>How we measure · VokBench</title>
 <div class="bench-hub c-page">
     <section class="b-hero"><h1>How we measure</h1>
-        <p class="b-lede">What a number on this site means, who measured it, and when an engine gets a place. The makers of <a href="https://vok.sh">Vok</a> run this site, and Vok is one of the products on it.</p></section>
+        <p class="b-lede">What a number on this site means, who measured it, and when a run is ranked. The makers of <a href="https://vok.sh">Vok</a> run this site, and Vok is one of the products on it.</p></section>
 
     <section class="c-part"><h2>The comparisons</h2>
         <p>Each comparison is one run of <code>vok bench</code> on one machine. We measured every product in it ourselves, at least three times, and the page shows the middle value. It also shows the day, the machine, the version of each product and the command.</p>
@@ -21,8 +21,8 @@ export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
         </ul></section>
 
     <section class="c-part"><h2>The runs of LLM engines</h2>
-        <p>These come from us and from anybody else who <a href="/submit">sends a run</a>. An engine has a place only among runs of the same model, on the same machine, doing the same work for the same number of users.</p>
-        <h3>When a run gets a place</h3>
+        <p>These come from us and from anybody else who <a href="/submit">sends a run</a>. Runs are ranked only against runs of the same model, on the same machine, doing the same work for the same number of users.</p>
+        <h3>When a run is ranked</h3>
         <ul>
             <li>The signed tool measured it, so nobody typed the numbers.</li>
             <li>It says its engine version, its number format and the command that started the engine.</li>
@@ -30,7 +30,8 @@ export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
             <li>It ran without a limit that the others do not have, such as a short context.</li>
             <li>Nobody has reported it, and it is not more than three times faster than all the others.</li>
         </ul>
-        <p>Every other run stays on the site without a place, and says why.</p>
+        <p>Every other run stays on the site and says why it is not ranked. When one of them is faster than the first place, the table says so.</p>
+        <p>Most runs were measured once. A small difference between two of them says little.</p>
         <h3>Who measured it</h3>
         <p>Each row says who sent it. "The makers of Vok" are the people who run this site: when they measured another engine, that is not a result of that engine's own makers. "Published by others" is a number that we copied from its source and did not measure.</p>
         <h3>How the site checks a run that somebody sends</h3>
@@ -42,12 +43,22 @@ export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
         </ul>
         <p>The sender owns the machine, so this stops mistakes and simple cheating, not everything. If a result looks wrong, open it and report it.</p></section>
 
+    <section class="c-part" id="words"><h2>Words in the tables</h2>
+        <ul>
+            <li><strong>Token</strong>: a piece of a word. 100 tokens are about 75 English words.</li>
+            <li><strong>Number format</strong> (NVFP4, Q4_K, FP8): how many bits hold each number of the model. Fewer bits need less memory and can cost quality.</li>
+            <li><strong>Guesses ahead</strong> (DFlash, MTP, n-gram): a small helper proposes the next words, and the model checks them. The answer stays the same; text that is easy to guess comes faster.</li>
+            <li><strong>Prompt tokens that were read before</strong>: the engine still held a part of the prompt, so its first word came sooner.</li>
+            <li><strong>Partly in the computer's memory</strong>: the model did not fit in the GPU, and the rest was in the slower memory of the computer.</li>
+            <li><strong>Time not kept</strong>: an older run. The site checked its time when it came in, but did not store it.</li>
+        </ul></section>
+
     <section class="c-part"><h2>The kinds of work</h2>
         <div class="scrollx"><table class="b-table b-table-plain c-table"><thead><tr><th scope="col">Work</th><th scope="col">What it is</th></tr></thead>
             <tbody><tr each={w of workloads()}><th scope="row">{w.label}</th><td>{w.summary}</td></tr></tbody></table></div></section>
 
     <section class="c-part"><h2>What can be special in a run</h2>
-        <div class="scrollx"><table class="b-table b-table-plain c-table"><thead><tr><th scope="col">Mark</th><th scope="col">What it means</th><th scope="col">Can it have a place?</th></tr></thead>
+        <div class="scrollx"><table class="b-table b-table-plain c-table"><thead><tr><th scope="col">Mark</th><th scope="col">What it means</th><th scope="col">Can it be ranked?</th></tr></thead>
             <tbody><tr each={c of conditionSpecs()}><th scope="row">{c.label}</th><td>{c.summary}</td><td>{c.restrictsParity ? "No" : "Yes"}</td></tr></tbody></table></div></section>
 
     <section class="c-part" id="api"><h2>Read the data from a program</h2>

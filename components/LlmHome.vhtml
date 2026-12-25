@@ -35,14 +35,14 @@ export function load(context: Table.Context, request: Http.Request): Home throws
             <div class="b-hero-top">
                 <div>
                     <h1>How fast do LLM engines run on your GPU?</h1>
-                    <p class="b-lede">Choose a model and a GPU. The makers of <a href="https://vok.sh">Vok</a> run this site, Vok is one of the engines on it, and each table says how many of its runs they sent.</p>
+                    <p class="b-lede">Choose a model and a GPU. The makers of <a href="https://vok.sh">Vok</a> run this site, and Vok is one of the engines on it. They sent {Text.grouped(meta.makersRuns)} of the {Text.grouped(meta.totalRuns)} runs, and each table says how many are theirs. <a href="/methodology#words">What the words mean</a>.</p>
                 </div>
                 <div class="b-hero-actions"><a class="ui-button" href="/submit">Send a run</a></div>
             </div>
             <div class="b-kpis" aria-label="What the site holds">
-                <div class="b-kpi"><strong>{Text.grouped(meta.totalRuns)}</strong><span>Runs</span></div>
+                <div class="b-kpi"><strong>{Text.grouped(meta.totalRuns)}</strong><span>Runs, older versions too</span></div>
                 <a class="b-kpi b-kpi-link" href="/models"><strong>{Text.grouped(meta.models.length)}</strong><span>Models →</span></a>
-                <a class="b-kpi b-kpi-link" href="/engines"><strong>{Text.grouped(meta.engines.length)}</strong><span>Engines →</span></a>
+                <a class="b-kpi b-kpi-link" href="/engines"><strong>{Text.grouped(meta.allEngines.length)}</strong><span>Engines →</span></a>
                 <a class="b-kpi b-kpi-link" href="/gpus"><strong>{Text.grouped(meta.gpus.length)}</strong><span>GPUs →</span></a>
                 <a class="b-kpi b-kpi-link" href="/users"><strong>{Text.grouped(meta.contributors)}</strong><span>People →</span></a>
             </div>

@@ -104,7 +104,7 @@ const flags: Vec<BenchFlag> = (v !== undefined && isAdmin) ? Catalog.flagsOf(con
 
     <div if={banner !== ""} class={bannerKind === "warning" ? "b-callout warn" : "b-callout"} role="status"><p>{banner}</p></div>
 
-    <div if={!isRanked(r!)} class="b-callout warn" role="note"><p>{"This run has no place in a ranking. " + rankGap(r!)}</p></div>
+    <div if={!isRanked(r!)} class="b-callout warn" role="note"><p>{"This run is not ranked. " + rankGap(r!)}</p></div>
 
     <section class="ui-card b-detail-hero">
         <div class="in">
@@ -114,7 +114,7 @@ const flags: Vec<BenchFlag> = (v !== undefined && isAdmin) ? Catalog.flagsOf(con
                         <span class={provenanceBadgeClass(r!)}>{provenanceBadgeLabel(r!)}</span>
                         <span if={measuredByUs(r!) && r!.status === "flagged"} class="b-pill b-src-internal">{MEASURED_BY_US}</span>
                         <span if={measuredByUs(r!) && r!.attested} class="b-pill b-attested">Signed</span>
-                        <span if={!isRanked(r!)} class="b-pill b-unverified">No place</span>
+                        <span if={!isRanked(r!)} class="b-pill b-unverified">Not ranked</span>
                         <a if={lineage !== "" && v!.engine.baseEngine !== ""} class="b-lineage-tag b-chip-link" href={Catalog.entityHref("engine", v!.engine.baseEngine)}>{lineage}</a>
                         <span if={r!.flagCount > 0} class="b-pill b-flagged">{"Reported " + string(r!.flagCount) + (r!.flagCount === 1 ? " time" : " times")}</span>
                     </div>
@@ -157,7 +157,7 @@ const flags: Vec<BenchFlag> = (v !== undefined && isAdmin) ? Catalog.flagsOf(con
                     <div><dt>System and GPU interface</dt><dd><a class="b-cell-link" href={"/llm?os=" + Http.encode(v!.hw.os)}>{v!.hw.os}</a><span if={v!.hw.osVersion !== ""}>{" (" + v!.hw.osVersion + ")"}</span>{" · "}<a class="b-cell-link" href={"/llm?backend=" + Http.encode(v!.hw.backend)}>{v!.hw.backend}</a></dd></div>
                     <div><dt>CPU</dt><dd>{v!.hw.cpuModel !== "" ? v!.hw.cpuModel : "—"}</dd></div>
                     <div><dt>Computer memory</dt><dd>{Catalog.fmtMib(v!.hw.hostRamMib)}</dd></div>
-                    <div><dt>How the GPUs are connected</dt><dd>{v!.hw.topology !== "" ? v!.hw.topology : "—"}</dd></div>
+                    <div><dt>About this machine</dt><dd>{v!.hw.topology !== "" ? v!.hw.topology : "—"}</dd></div>
                 </dl>
             </div>
         </section>
@@ -232,7 +232,7 @@ const flags: Vec<BenchFlag> = (v !== undefined && isAdmin) ? Catalog.flagsOf(con
             <details class="b-flag-fold">
                 <summary>Report a wrong result</summary>
                 <form onsubmit={reportFlag()} class="b-form b-flag-form">
-                    <p class="hint">Is the speed impossible, the machine wrong, or is it spam? Tell us. A run that two people report loses its place until we have checked it.</p>
+                    <p class="hint">Is the speed impossible, the machine wrong, or is it spam? Tell us. A run that two people report is not ranked until we have checked it.</p>
                     <label>Reason
                         <select value={flagReason}>
                             <option each={fr of flagReasons()} value={fr.id}>{fr.label}</option>

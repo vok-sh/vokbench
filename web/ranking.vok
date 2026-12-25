@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Giz Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// The rankings of the LLM runs. A ranking is one model on one machine doing one kind of work for one number of users: only
-// there does a higher number mean a faster engine. A run gets a place only when `rankGap` (schema.vok) finds nothing missing.
-// The runs that others published, and those that wait to be measured again, stand in parts of their own, without a place.
+// The tables of the LLM runs. A table is one model on one machine doing one kind of work for one number of users: only there does a higher
+// number mean a faster engine. A run is ranked only when `rankGap` (schema.vok) finds nothing missing. The best other run of each engine stands
+// below the ranked ones, with the reason: a reader who asks what is fastest must see it. Every run that no table shows is in `rest`.
 import {EVEN, isRanked, measuredByUs, workloads, workloadLabel} from "./schema.vok";
 import {
     Catalog, Filter, RunView, entityFilter, filterRuns, gpuShortLabel, gpuSlug, hydrate
@@ -15,10 +15,12 @@ export type Measure = "all" | "one" | "read" | "first";
 export type Entry = { view: RunView; place: i64; width: i64; };
 export type Board = {
     key: string; work: string; users: i64; model: string; machine: string; measure: Measure; entries: Vec<Entry>;
-    /** How many runs the whole ranking has, and how many of them the makers of Vok sent; a page can show fewer. */
+    /** The best run of each engine that is not ranked. */
+    others: Vec<Entry>;
+    /** How many ranked runs the whole table has, and how many of them the makers of Vok sent; a page can show fewer. */
     whole: i64; ours: i64;
 };
-export type Boards = { ranked: Vec<Board>; quoted: Vec<Board>; waiting: Vec<Board>; };
+export type Boards = { boards: Vec<Board>; rest: Vec<Board>; };
 
 export function measureOf(v: RunView): Measure {
     if (v.run.workload.startsWith("prefill-")) { return "read"; }
@@ -40,8 +42,8 @@ export function level(a: i64, b: i64): bool {
     return low > 0.0 && high / low <= 1.0 + EVEN;
 }
 
-/** ROWS as one table for each model, machine, kind of work and number of users. PLACED gives places where two engines or more can have one. */
-function boardsOf(rows: Vec<RunView>, placed: bool): Vec<Board> {
+/** ROWS as one table for each model, machine, kind of work and number of users. RANKED: the ranked runs get their places and the other engines stand below. */
+function boardsOf(rows: Vec<RunView>, ranked: bool): Vec<Board> {
     let groups = new Map<string, Vec<RunView>>();
     for (const v of rows) {
         const key = `${v.model.slug}|${v.hw.slug}|${v.run.workload}|${v.run.slots}`;
@@ -49,24 +51,33 @@ function boardsOf(rows: Vec<RunView>, placed: bool): Vec<Board> {
     }
     let out: Vec<Board> = [];
     for (const [key, group] of groups.entries()) {
-        const measure = measureOf(group[0]); let some: Vec<RunView> = [...group];
-        some.sort((a: RunView, b: RunView): bool => better(valueOf(a, measure), valueOf(b, measure), measure));
-        const most = some.reduce((top, v) => Math.maxI64(top, valueOf(v, measure)), 1);
-        const several = placed && some.some(v => v.engine.slug !== some[0].engine.slug);
+        const measure = measureOf(group[0]); let sorted: Vec<RunView> = [...group];
+        sorted.sort((a: RunView, b: RunView): bool => better(valueOf(a, measure), valueOf(b, measure), measure));
+        const most = sorted.reduce((top, v) => Math.maxI64(top, valueOf(v, measure)), 1);
+        const some = ranked ? sorted.filter(v => isRanked(v.run)) : sorted;
+        const several = ranked && some.some(v => v.engine.slug !== some[0].engine.slug);
         let head = 0; let entries: Vec<Entry> = [];
         for (const i of range(0, some.length)) {
             const value = valueOf(some[i], measure);
             if (i > 0 && !level(valueOf(some[head], measure), value)) { head = i; }
             entries.push({ view: some[i], place: several && value > 0 ? head + 1 : 0, width: value * 100 / most });
         }
+        let seen = new Set<string>(); let others: Vec<Entry> = [];
+        for (const v of ranked ? sorted : []) {
+            // A ranked run of the same engine that is as fast says it already.
+            if (seen.has(v.engine.slug)) { continue; }
+            if (isRanked(v.run)) { seen.add(v.engine.slug); continue; }
+            if (v.run.status === "flagged" || valueOf(v, measure) <= 0) { continue; }
+            seen.add(v.engine.slug); others.push({ view: v, place: 0, width: valueOf(v, measure) * 100 / most });
+        }
         const first = group[0];
         out.push({
             key, work: workloadLabel(first.run.workload), users: first.run.slots, model: first.model.name, machine: gpuShortLabel(first.hw),
-            measure, entries, whole: some.length, ours: some.filter(v => measuredByUs(v.run)).length
+            measure, entries, others, whole: some.length, ours: some.filter(v => measuredByUs(v.run)).length
         });
     }
     const order = workloads().map(each => each.id);
-    const at = (board: Board): i64 => { const i = order.indexOf(board.entries[0].view.run.workload); return i < 0 ? order.length : i; };
+    const at = (board: Board): i64 => { const i = order.indexOf([...board.entries, ...board.others][0].view.run.workload); return i < 0 ? order.length : i; };
     out.sort((a, b) => {
         // The tables with the most engines answer the most.
         const x = engines(a); const y = engines(b);
@@ -78,7 +89,7 @@ function boardsOf(rows: Vec<RunView>, placed: bool): Vec<Board> {
 }
 function engines(board: Board): i64 {
     let seen = new Set<string>();
-    for (const each of board.entries) { seen.add(each.view.engine.slug); }
+    for (const each of [...board.entries, ...board.others]) { seen.add(each.view.engine.slug); }
     return seen.size();
 }
 
@@ -88,12 +99,21 @@ export function boards(cat: Catalog, f: Filter, rows: Vec<RunView>): Boards {
     let shown = new Set<string>();
     for (const v of rows) { shown.add(v.run.id); }
     const all = filterRuns(cat, { ...entityFilter("", ""), model: f.model, gpu: f.gpu, allVersions: f.allVersions });
-    const ranked = boardsOf(all.filter(v => isRanked(v.run)), true)
-        .map((board): Board => ({ ...board, entries: board.entries.filter(each => shown.has(each.view.run.id)) })).filter(board => board.entries.length > 0);
-    return {
-        ranked, quoted: boardsOf(rows.filter(v => v.run.sourceKind === "curated"), false),
-        waiting: boardsOf(rows.filter(v => !isRanked(v.run) && v.run.sourceKind !== "curated"), false)
-    };
+    const seen = (each: Entry): bool => shown.has(each.view.run.id);
+    let out: Vec<Board> = []; let told = new Set<string>();
+    for (const board of boardsOf(all.filter(v => isRanked(v.run) || v.run.status !== "flagged"), true)) {
+        const entries = ordered(board.entries.filter(seen), f.sort); const own = ordered(board.others.filter(seen), f.sort);
+        if (entries.length + own.length === 0) { continue; }
+        for (const each of [...entries, ...own]) { told.add(each.view.run.id); }
+        out.push({ ...board, entries, others: own });
+    }
+    return { boards: out, rest: boardsOf(rows.filter(v => !told.has(v.run.id)), false) };
+}
+/** ENTRIES in the order that SORT asks for; each keeps its place. */
+function ordered(entries: Vec<Entry>, sort: string): Vec<Entry> {
+    if (sort === "ttft") { return entries.toSorted((a, b) => better(a.view.run.ttftMs, b.view.run.ttftMs, "first")); }
+    if (sort === "tok_per_w") { return entries.toSorted((a, b) => a.view.run.tokPerWX10 > b.view.run.tokPerWX10); }
+    return sort === "newest" ? entries.toSorted((a, b) => a.view.run.measuredDay > b.view.run.measuredDay) : entries;
 }
 
 export type Pair = { model: string; gpu: string; };

@@ -167,9 +167,8 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
 
         // None of the built-in runs is a signed one, so none has a place; each stands in its part and says why.
         const parts = boardsFor(snap, Catalog.entityFilter("model", "qwen4-35b-a3b"));
-        expect(parts.ranked.length).toBe(0);
-        expect(parts.quoted.length > 0 && parts.waiting.length > 0).toBe(true);
-        for (const board of [...parts.quoted, ...parts.waiting]) {
+        expect(parts.boards.length > 0 && parts.boards.every(board => board.whole === 0 && board.entries.length === 0 && board.others.length > 0)).toBe(true);
+        for (const board of [...parts.boards.map((each): Ranking.Board => ({ ...each, entries: each.others })), ...parts.rest]) {
             for (const each of board.entries) { expect(each.place).toBe(0); expect(rankGap(each.view.run) !== "").toBe(true); }
         }
         expect(Normalize.canonicalHardwareSlug("NVIDIA RTX PRO 6000 Blackwell Workstation Edition", 1, 97887, "Linux", "CUDA")).toBe(
@@ -521,7 +520,7 @@ test("VokApp SPA shell, hashed kernel script, brand SVGs, and admin curated sour
 
         // A run page says in words what was special, and why the run has no place.
         const fsDetail = string(ctx.answer(Request("GET", "/runs/cur-fs-q38fn-pro6000-c64", [], b"")).body);
-        for (const words of ["Built on another engine", "Prompts not public", "vLLM overlay", "This run has no place in a ranking. We did not measure this one."]) { expect(fsDetail).toContain(words); }
+        for (const words of ["Built on another engine", "Prompts not public", "vLLM overlay", "This run is not ranked. We did not measure this one."]) { expect(fsDetail).toContain(words); }
 
         // Symmetric flag + VRAM physics disclosure:
         // - Vok RTX PRO 6000 (96 GB, 100% VRAM resident) gets text-only ONLY (NO ram-offload).
@@ -981,7 +980,7 @@ test("records are published by an admin, kept as sent, and not shown while they 
         expect(post(utf8(Bench.encode({ ...sampleRecord(1.0), rows: [] })), bearer).status).toBe(400);
         expect(held("db/sample")!).toBe(string(first));
         const home = string(ctx.answer(Request("GET", "/", [], b"")).body);
-        expect(home.includes("The makers of <a href=\"https://vok.sh\">Vok</a> run this site, Vok is one of the engines on it")).toBe(true);
+        expect(home.includes("The makers of <a href=\"https://vok.sh\">Vok</a> run this site, and Vok is one of the engines on it. They sent ")).toBe(true);
         const advisor = ctx.answer(Request("GET", "/advisor?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-5090", [], b""));
         expect(`${advisor.status} ${Http.header(advisor.headers, "location") ?? ""}`).toBe("308 /llm?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-5090");
         const older = ctx.answer(Request("GET", "/advisor?model=all&vram=24&os=Linux&use_case=solo", [], b""));
@@ -1067,23 +1066,24 @@ test("a place needs a signed run that can be repeated and checked, and every oth
         expect([maker, close, other].map(run => rankGap(run))).toEqual(["", "", ""]);
         const parts = boardsFor(Catalog.loadCatalog(tableCtx(ctx))!, Catalog.entityFilter("gpu", CARD));
         // Within 2% two engines share a place, and the next one is third.
-        expect(parts.ranked.map(board => board.entries.map(each => `${each.view.run.id} ${each.place}`))).toEqual([[`${maker.id} 1`, `${close.id} 1`, `${other.id} 3`]]);
-        expect(parts.ranked[0].ours).toBe(1);
-        expect(parts.quoted.flatMap(board => board.entries).length).toBe(1);
+        expect(parts.boards.map(board => board.entries.map(each => `${each.view.run.id} ${each.place}`))).toEqual([[`${maker.id} 1`, `${close.id} 1`, `${other.id} 3`]]);
+        expect(parts.boards[0].ours).toBe(1);
+        // The other engines stand below, the fastest first and none with a place: a reader sees that they were faster.
+        expect(parts.boards[0].others.map(each => `${each.view.run.id} ${each.place}`)).toEqual([0, 5, 4, 3, 2, 1].map(i => `${lacking[i].run.id} 0`));
+        expect(parts.rest.length).toBe(0);
         // A filter hides rows and moves nobody up: the third engine is third on its own page and on its sender's.
         for (const f of [{ ...Catalog.entityFilter("gpu", CARD), engine: "vllm" }, { ...Catalog.entityFilter("gpu", CARD), q: "vllm" }]) {
-            const one = boardsFor(Catalog.loadCatalog(tableCtx(ctx))!, f).ranked[0];
+            const one = boardsFor(Catalog.loadCatalog(tableCtx(ctx))!, f).boards[0];
             expect(`${one.entries.length} ${one.entries[0].place} ${one.whole} ${one.ours}`).toBe("1 3 3 1");
         }
-        expect(parts.waiting.flatMap(board => board.entries).map(each => each.place)).toEqual([0, 0, 0, 0, 0]);
         const page = string(ctx.answer(Request("GET", `/llm?gpu=${CARD}`, [], b"")).body);
-        for (const words of ["The whole ranking has 3 runs, 1 of them sent by the makers of Vok.", "4 × 256 tokens in 3.0 s", "Published by others", "Measured, but without a place", "We did not measure these."]) { expect(page).toContain(words); }
+        for (const words of ["3 runs are ranked, 1 of them sent by the makers of Vok.", "4 × 256 tokens in 3.0 s", "Not ranked. We did not measure this one.", "Not ranked. It does not say the command of the engine"]) { expect(page).toContain(words); }
         for (const words of ["Vendor Run", "suite-v1", "Restricted", "C=4", "Cited"]) { expect(`${words} ${page.includes(words)}`).toBe(`${words} false`); }
         expect(string(ctx.answer(Request("GET", `/runs/${lacking[3].run.id}`, [], b"")).body)).toContain("It does not say the command of the engine");
         const wire = JsonMod.parseBytes(ctx.answer(Request("GET", `/api/v1/runs/${maker.id}`, [], b"")).body)!;
         expect(`${wire.field("source_label").text()} ${wire.field("wall_ms").integer()} [${wire.field("not_ranked").text()}]`).toBe("Measured by the makers of Vok 3000 []");
         // Without a choice the page opens where engines have a place, and an old link to a view that is gone does too.
-        for (const path of ["/llm", "/llm?view=matrix"]) { expect(string(ctx.answer(Request("GET", path, [], b"")).body)).toContain("The whole ranking has 3 runs, 1 of them sent by the makers of Vok."); }
+        for (const path of ["/llm", "/llm?view=matrix"]) { expect(string(ctx.answer(Request("GET", path, [], b"")).body)).toContain("3 runs are ranked, 1 of them sent by the makers of Vok."); }
     } finally { cleanupDb(dbPath); }
 });
 test("an older signed run keeps its place, and the page says that its time was not kept", () => {
@@ -1106,18 +1106,20 @@ test("a page answers what fits a memory, how the speed changes with users, and t
         const get = (f: Catalog.Filter): Answers.Shown => Answers.shown(tableCtx(ctx), cat, f, "/llm", "");
         // The curve: each engine is a line over the numbers of users that it was measured with.
         const curves = get(asked).curves!;
-        expect(curves.ours).toBe(true);
+        expect(curves.charts[0].lines.every(line => line.ranked)).toBe(true);
         expect(curves.charts[0].lines.map(line => `${line.engine} ${line.dots.map(dot => `${dot.users}:${dot.value / 10}`).join(" ")}`).toSorted()).toEqual(["SGLang 4:300 8:500 16:700", "vLLM 4:150 8:500"]);
         expect(curves.charts[0].up[4].text).toBe("800");
         // Side by side: only the work that both did, and a tie is a tie.
         const both = get({ ...asked, engine: "sglang", versus: "vllm" });
         expect(both.matches.map(each => `${each.a.run.slots} ${each.first} ${each.times} ${each.fair}`)).toEqual(["4 SGLang 2 true", "8  0 true"]);
         expect(both.link).toContain("/llm?model=qwen4-35b-a3b&engine=sglang&versus=vllm&gpu=nvidia-geforce-rtx-4080");
-        // A memory: the machine of these runs has 16 GB, so 16 finds the model and 12 does not.
+        // A memory: the machine of these runs has 16 GB, so 16 finds the model.
         const fits = get({ ...Catalog.entityFilter("", ""), vramMaxGb: 16, engine: "sglang" });
         const model = fits.choices.filter(each => each.name.toLowerCase() === "qwen4-35b-a3b")[0];
         expect(`${model.used} ${model.many!.run.decodeAggX10 / 10} ${model.one === undefined}`).toBe("12288 700 true");
-        expect(get({ ...Catalog.entityFilter("", ""), vramMaxGb: 12, engine: "sglang" }).choices.length).toBe(0);
+        expect(get({ ...Catalog.entityFilter("", ""), vramMaxGb: 8, engine: "sglang" }).choices.length).toBe(0);
+        // It used 12 GB there, so 12 names it too, and says that nobody tried a smaller GPU.
+        expect(get({ ...Catalog.entityFilter("", ""), vramMaxGb: 12, engine: "sglang" }).choices.map(each => `${each.name.toLowerCase()} ${each.larger}`)).toEqual(["qwen4-35b-a3b true"]);
         // The same on the page, with the command to copy and the link to share.
         const page = string(ctx.answer(Request("GET", `/llm?model=qwen4-35b-a3b&gpu=${CARD}&engine=sglang&versus=vllm`, [], b"")).body);
         for (const words of ["Side by side", "SGLang, 2.0 times", "More users at once", "SGLang serve", "Link to this choice"]) { expect(page).toContain(words); }
@@ -1130,12 +1132,12 @@ test("one engine alone in a table has no place, and a run that somebody reports 
     try {
         const first = sendRun(ctx, { engine: "SGLang", agg: 300.0 });
         const seen = (): Ranking.Boards => boardsFor(Catalog.loadCatalog(tableCtx(ctx))!, Catalog.entityFilter("gpu", CARD));
-        expect(seen().ranked[0].entries[0].place).toBe(0);
+        expect(seen().boards[0].entries[0].place).toBe(0);
         sendRun(ctx, { engine: "vLLM", agg: 200.0 });
-        expect(seen().ranked[0].entries.map(each => each.place)).toEqual([1, 2]);
+        expect(seen().boards[0].entries.map(each => each.place)).toEqual([1, 2]);
         void(Store.moderateRun(ctx.db.trusted(), first.id, "flag", "", "@maintainer", sys.time())!);
-        expect(seen().ranked[0].entries.map(each => each.view.engine.slug)).toEqual(["vllm"]);
-        expect(seen().waiting[0].entries[0].view.run.id).toBe(first.id);
+        expect(seen().boards[0].entries.map(each => each.view.engine.slug)).toEqual(["vllm"]);
+        expect(seen().rest[0].entries[0].view.run.id).toBe(first.id);
     } finally { cleanupDb(dbPath); }
 });
 

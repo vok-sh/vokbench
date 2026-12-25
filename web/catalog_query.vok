@@ -97,6 +97,8 @@ export type CatalogMeta = {
     contributors: i64;
     quants: Vec<string>;
     totalRuns: i64;
+    /** How many of them the makers of Vok sent. */
+    makersRuns: i64;
     verifiedRuns: i64;
     labRuns: i64;
     attestedRuns: i64;
@@ -291,6 +293,7 @@ export function catalogMeta(context: Table.Context, catOpt: Option<Catalog> = un
     const cat = catOpt ?? loadCatalog(context);
     const runTbl = Table.table<BenchRun>(context, "id asc");
     const totalRuns = runTbl.countWhere(r => r.status !== "removed");
+    const makersRuns = cat.runs.filter(r => r.status !== "removed" && measuredByUs(r)).length;
     const verifiedRuns = runTbl.countWhere(r => r.status === "verified");
     const attestedRuns = runTbl.countWhere(r => r.status !== "removed" && r.attested);
     const labRuns = runTbl.countWhere(r => r.status !== "removed" && !r.attested && r.sourceKind === "internal");
@@ -328,7 +331,7 @@ export function catalogMeta(context: Table.Context, catOpt: Option<Catalog> = un
     let gpus = facets(active, "gpu");
     gpus.sort((a, b) => a.label < b.label);
     const contributors = facets(active, "user").length;
-    return { models, engines, allEngines, gpus, contributors, quants, totalRuns, verifiedRuns, labRuns, attestedRuns, citedRuns, exactRuns, communityRuns, flaggedRuns };
+    return { models, engines, allEngines, gpus, contributors, quants, totalRuns, makersRuns, verifiedRuns, labRuns, attestedRuns, citedRuns, exactRuns, communityRuns, flaggedRuns };
 }
 
 export function facets(rows: Vec<RunView>, kind: string): Vec<Facet> {

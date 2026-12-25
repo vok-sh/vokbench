@@ -7,7 +7,7 @@ import * as Pages from "@vok/app/pages";
 import {
     BenchRun, BenchFlag,
     parseConditions, conditionLabel, conditionSummary,
-    sourceLabel, statusLabel, workloadLabel, trackLabel, engineKindLabel, measuredByUs, MEASURED_BY_US
+    sourceLabel, statusLabel, trackLabel, engineKindLabel, measuredByUs, MEASURED_BY_US
 } from "./schema.vok";
 import {
     RunView, Filter, CatalogMeta, EntityStats,
@@ -87,8 +87,7 @@ export function filterHref(x: Asked): string {
 export type Hidden = { name: string; value: string; words: string; };
 export function hiddenChoices(f: Filter): Vec<Hidden> {
     const all: Vec<Hidden> = [
-        { name: "os", value: f.os, words: f.os }, { name: "backend", value: f.backend, words: f.backend }, { name: "quant", value: f.quant, words: f.quant },
-        { name: "workload", value: f.workload, words: workloadLabel(f.workload) }, { name: "source", value: f.source, words: sourceLabel(f.source) },
+        { name: "source", value: f.source, words: sourceLabel(f.source) },
         { name: "track", value: f.track, words: trackLabel(f.track) }, { name: "engine_kind", value: f.engineKind, words: engineKindLabel(f.engineKind) },
         { name: "multi", value: f.gpuCountMin > 1 ? `${f.gpuCountMin}` : "", words: `${f.gpuCountMin} GPUs or more` },
         { name: "vram_min", value: f.vramMinGb > 0 ? `${f.vramMinGb}` : "", words: `${f.vramMinGb} GB or more` },
@@ -104,7 +103,7 @@ export function hasActiveFilters(x: Asked): bool {
     const f = x.f;
     return f.q !== "" || (f.model !== "" && x.lock !== "model") || (f.engine !== "" && x.lock !== "engine") || f.versus !== "" || (f.gpu !== "" && x.lock !== "gpu")
         || f.gpuCountMin > 1 || f.vramMinGb > 0 || f.vramMaxGb > 0 || f.os !== "" || f.backend !== "" || f.quant !== "" || f.workload !== ""
-        || f.source !== "" || f.verifiedOnly || f.exactOnly || f.allVersions || f.scope !== "" || f.track !== "" || f.engineKind !== "";
+        || f.source !== "" || f.verifiedOnly || f.exactOnly || f.allVersions || f.scope !== "" || f.track !== "" || f.engineKind !== "" || f.sort !== "";
 }
 
 export function provenanceBadgeClass(r: BenchRun): string {
