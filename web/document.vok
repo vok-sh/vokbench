@@ -103,7 +103,8 @@ export function batchOf(text: string): SubmitBatchWire throws string {
     const count = (name: string): i64 => Text.parseI64(about(name)).valueOr(0);
     let runs: Vec<SubmitRunWire> = [];
     for (const group of document.groups) {
-        const rows = document.rows.filter(each => each.item.group === group.id && each.facts !== undefined);
+        // The check of the answers is a row too, with a command and no chats: only a measured workload says how many it had.
+        const rows = document.rows.filter(each => each.item.group === group.id && Bench.fact(each.facts, "slots") !== "");
         if (rows.length === 0) { continue; }
         const value = (metric: string): f64 => rows.find(each => each.item.id === `${group.id}/${metric}`)?.values[0].value ?? 0.0;
         const said = (name: string): i64 => Text.parseI64(Bench.fact(rows[0].facts, name)).valueOr(0);

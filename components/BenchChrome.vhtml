@@ -3,20 +3,19 @@
 <script>
 import {User, repoStars} from "../web/auth.vok";
 import {entityHref} from "../web/catalog_query.vok";
+import {NavLink} from "../web/comparisons.vok";
 
 prop activeNav: string;
 prop user: Option<User>;
 prop isAdmin: bool;
-
-type NavLink = { key: string; href: string; title: string; };
+/** The comparisons that are on the site. */
+prop compared: Vec<NavLink>;
 
 /** The links of the header and of the menu on a phone. */
-function navLinks(admin: bool): Vec<NavLink> {
-    let links: Vec<NavLink> = [
-        { key: "llm", href: "/llm", title: "Runs" }, { key: "models", href: "/models", title: "Models" }, { key: "engines", href: "/engines", title: "Engines" },
-        { key: "gpus", href: "/gpus", title: "GPUs" }, { key: "advisor", href: "/advisor", title: "Advisor" }, { key: "users", href: "/users", title: "Contributors" },
-        { key: "methodology", href: "/methodology", title: "Method" }, { key: "submit", href: "/submit", title: "Submit" }
-    ];
+function navLinks(admin: bool, compared: Vec<NavLink>): Vec<NavLink> {
+    // The models, engines, cards and people are reached from the page of the LLM runs.
+    let links: Vec<NavLink> = [...compared, { key: "llm", href: "/llm", title: "LLM runs" }, { key: "advisor", href: "/advisor", title: "Pick an engine" },
+        { key: "methodology", href: "/methodology", title: "Method" }, { key: "submit", href: "/submit", title: "Send a run" }];
     if (admin) { links.push({ key: "moderate", href: "/moderate", title: "Moderate" }); }
     return links;
 }
@@ -33,15 +32,12 @@ function formatStars(n: i64): string {
 }
 
 export function activeNavForPath(path: string): string {
-    if (path.startsWith("/models")) { return "models"; }
-    if (path.startsWith("/engines")) { return "engines"; }
-    if (path.startsWith("/gpus")) { return "gpus"; }
-    if (path.startsWith("/users")) { return "users"; }
+    if (path.startsWith("/compare/")) { return path.withoutPrefix("/compare/"); }
     if (path.startsWith("/advisor")) { return "advisor"; }
     if (path.startsWith("/methodology")) { return "methodology"; }
     if (path.startsWith("/submit") || path.startsWith("/auth/")) { return "submit"; }
     if (path.startsWith("/moderate")) { return "moderate"; }
-    if (path === "/" || path.startsWith("/llm") || path.startsWith("/runs")) { return "llm"; }
+    if (["/llm", "/runs", "/models", "/engines", "/gpus", "/users"].some(start => path.startsWith(start))) { return "llm"; }
     return "";
 }
 </script>
@@ -84,7 +80,7 @@ export function activeNavForPath(path: string): string {
                 </div>
             </div>
             <nav class="gb-links" aria-label="Primary navigation">
-                <a each={link of navLinks(isAdmin)} class={navClass(activeNav, link.key)} href={link.href}>{link.title}</a>
+                <a each={link of navLinks(isAdmin, compared)} class={navClass(activeNav, link.key)} href={link.href}>{link.title}</a>
             </nav>
             <div id="gb-mobile-menu" class="gb-mobile-drawer" popover="auto" aria-label="Navigation menu">
                 <div class="gb-drawer-head">
@@ -92,7 +88,7 @@ export function activeNavForPath(path: string): string {
                     <button type="button" class="gb-menu-close" popovertarget="gb-mobile-menu" popovertargetaction="hide" aria-label="Close menu">✕</button>
                 </div>
                 <nav class="gb-drawer-links" aria-label="Mobile navigation">
-                    <a each={link of navLinks(isAdmin)} class={navClass(activeNav, link.key)} href={link.href}>{link.title}</a>
+                    <a each={link of navLinks(isAdmin, compared)} class={navClass(activeNav, link.key)} href={link.href}>{link.title}</a>
                 </nav>
                 <div class="gb-drawer-ext">
                     <a href="https://vok.sh" target="_blank" rel="noopener">vok.sh — Vok Platform ↗</a>
@@ -108,7 +104,7 @@ export function activeNavForPath(path: string): string {
     <bench-analytics></bench-analytics>
     <footer class="gb-footer">
         <div class="gb-footer-in">
-            <div><strong>VokBench</strong> · Open source (Apache-2.0), run by the makers of <a href="https://vok.sh">Vok</a>, which is one of the engines measured here</div>
+            <div><strong>VokBench</strong> · Open source (Apache-2.0), run by the makers of <a href="https://vok.sh">Vok</a>, which is one of the products measured here</div>
             <div class="gb-footer-links">
                 <a href="https://vok.sh" target="_blank" rel="noopener">vok.sh ↗</a>
                 <a href="https://github.com/vok-sh/vok" target="_blank" rel="noopener">github.com/vok-sh/vok ↗</a>

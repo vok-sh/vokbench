@@ -229,13 +229,25 @@ export function advisorQueryFrom(q: Http.Params, defaultModel: string): AdvisorQ
     };
 }
 
+/** BATCH without the workload agents-N, which left the starts of its chats out of the time: its speed was too high. */
+function withoutAgents(batch: SubmitBatchWire): SubmitBatchWire throws string {
+    const old = (workload?: string): bool => (workload ?? "").trim().asciiLowerCase().startsWith("agents-");
+    const sent = batch.runs ?? [];
+    const kept = sent.filter(each => !old(each.workload));
+    if (sent.length > 0 ? kept.length === 0 : old(batch.workload)) {
+        throw "The speed of the workload agents-N was too high, so it is not taken any more. A newer vok measures mixed-N in its place.";
+    }
+    let rest = batch; rest.runs = kept;
+    return rest;
+}
+
 export function decodeBatch(raw: string): SubmitBatchWire throws string {
     const root = decodeSubmitBatchWire(raw);
     const document = root.document;
-    if (document === undefined) { return root; }
+    if (document === undefined) { return withoutAgents(root); }
     let batch = batchOf(document);
     batch.attestation = root.attestation;
-    return batch;
+    return withoutAgents(batch);
 }
 
 export function batchItems(root: SubmitBatchWire): Vec<SubmitRunWire> {
@@ -246,7 +258,7 @@ export function batchItems(root: SubmitBatchWire): Vec<SubmitRunWire> {
         prompt_tokens: root.prompt_tokens, cached_tokens: root.cached_tokens,
         output_tokens: root.output_tokens, context_len: root.context_len,
         decode_solo_tps: root.decode_solo_tps, c1_tps: root.c1_tps,
-        decode_agg_tps: root.decode_agg_tps, peak_tps: root.peak_tps,
+        decode_agg_tps: root.decode_agg_tps,
         prefill_tps: root.prefill_tps, ttft_ms: root.ttft_ms,
         decode_ms: root.decode_ms, wall_ms: root.wall_ms, chunk_count: root.chunk_count,
         watts: root.watts, tok_per_w: root.tok_per_w,
@@ -272,7 +284,7 @@ export function submitInputFromWire(
     user: Option<User>, attested: bool, exactOverride: i64
 ): Store.SubmitInput {
     let solo = item.decode_solo_tps ?? item.c1_tps ?? root.decode_solo_tps ?? root.c1_tps ?? 0.0;
-    let agg = item.decode_agg_tps ?? item.peak_tps ?? root.decode_agg_tps ?? root.peak_tps ?? 0.0;
+    let agg = item.decode_agg_tps ?? root.decode_agg_tps ?? 0.0;
     const prefill = item.prefill_tps ?? root.prefill_tps ?? 0.0;
     let ttft = item.ttft_ms ?? root.ttft_ms ?? 0;
     let slots = item.slots ?? item.peak_c ?? root.slots ?? root.peak_c ?? 1;
@@ -368,7 +380,7 @@ export function telemetryFromWire(root: SubmitBatchWire, item: SubmitRunWire): A
         ttftMs, decodeMs, wallMs,
         chunkCount: item.chunk_count ?? root.chunk_count ?? 1,
         decodeSoloTps: item.decode_solo_tps ?? item.c1_tps ?? root.decode_solo_tps ?? root.c1_tps ?? 0.0,
-        decodeAggTps: item.decode_agg_tps ?? item.peak_tps ?? root.decode_agg_tps ?? root.peak_tps ?? 0.0,
+        decodeAggTps: item.decode_agg_tps ?? root.decode_agg_tps ?? 0.0,
         prefillTps: item.prefill_tps ?? root.prefill_tps ?? 0.0
     };
 }

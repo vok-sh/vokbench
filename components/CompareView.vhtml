@@ -1,0 +1,83 @@
+<!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<script>
+// A comparison on its own page and on the first page. The order of a page: the question, what was compared and why that is fair, the
+// answer, the values, what they do not tell, and how to repeat them.
+import {Cell, ItemRow, Measured, ProductRow, Shown, View} from "../web/comparisons.vok";
+
+/** A table shows this many products, and the others open on a click. */
+const SHORT = 10;
+function valueClass(cell: Cell): string { return cell.place === 0 ? "num c-none" : (cell.place === 1 ? "num c-best" : "num"); }
+/** The sum of each product that has one, with its name and the unit. */
+function sums(names: Vec<string>, row: ItemRow): Vec<{ text: string; best: bool; }> {
+    return row.cells.flatMap((cell, i) => cell.place === 0 ? [] : [{ text: `${names[i]} ${cell.text} ${row.unit}`, best: cell.place === 1 }]);
+}
+function lineTitle(row: ItemRow): string { return row.unit === "" ? row.title : `${row.title}, ${row.unit}`; }
+</script>
+
+<template fn="values(t: Shown, bars: bool)">
+    <template const={rest = t.rows.slice(SHORT, t.rows.length)}/>
+    {rowsOf(t, t.rows.slice(0, SHORT), bars)}
+    <details if={rest.length > 0} class="c-kind"><summary><span class="c-name">{`${rest.length} more`}</span></summary>{rowsOf(t, rest, bars)}</details>
+</template>
+
+<template fn="rowsOf(t: Shown, some: Vec<ProductRow>, bars: bool)">
+    <div class="scrollx"><table class="b-table b-table-plain c-table">
+        <thead><tr><th scope="col">Product</th><th each={head of t.heads} scope="col" class="num">{head}</th></tr></thead>
+        <tbody>
+            <tr each={row of some}>
+                <th scope="row"><span class="c-name">{row.name}</span>
+                    <a if={row.link !== ""} class="c-version" href={row.link}>{row.version}</a><span if={row.link === "" && row.version !== ""} class="c-version">{row.version}</span></th>
+                <td each={cell of row.cells} class={valueClass(cell)}>{cell.text}<span if={bars && cell.place > 0} class="c-bar" aria-hidden="true"><i style={`--fill: ${cell.width}%`}></i></span></td>
+            </tr>
+        </tbody>
+    </table></div>
+</template>
+
+<template fn="source(m: Measured)">
+    <dl class="b-facts c-facts">
+        <div><dt>Who</dt><dd>{m.who}<template if={m.link !== ""}>{" · "}<a href={m.link}>the source</a></template></dd></div>
+        <div><dt>When</dt><dd>{m.date}</dd></div>
+        <div><dt>Machine</dt><dd>{m.machine}</dd></div>
+        <div if={m.runs !== ""}><dt>Runs</dt><dd>{m.runs}</dd></div>
+        <div if={m.command !== ""}><dt>Command</dt><dd><code>{m.command}</code></dd></div>
+    </dl>
+</template>
+
+<template fn="card(v: View)" export>
+    <a class="ui-card c-card" href={v.words.href}><div class="in">
+        <h2>{v.words.question}</h2>
+        <p class="c-about">{v.words.about}</p>
+        <p each={line of v.table.answer} class="c-answer">{line}</p>
+        <p class="c-when">{`${v.table.measured[0].who}, ${v.table.measured[0].date}`}</p>
+    </div></a>
+</template>
+
+<template fn="page(v: View)" export>
+    <div class="bench-hub c-page">
+        <section class="b-hero"><h1>{v.words.question}</h1><p class="b-lede">{v.words.compared}</p></section>
+        <section class="c-part"><h2>The answer</h2><p each={line of v.table.answer} class="c-answer">{line}</p>
+            {values(v.table, true)}
+            <p class="hint">Bold is the best value. Two products are level when they lie within 2%, or when the runs of one reach into the runs of the other.</p></section>
+        <section class="c-part"><h2>Why this is fair</h2><p>{v.words.fair}</p></section>
+        <section class="c-part"><h2>What this does not tell you</h2><ul><li each={limit of v.words.limits}>{limit}</li></ul></section>
+        <section if={v.kinds.length > 0} class="c-part"><h2>{v.words.kindsTitle}</h2><p class="hint">{v.words.kindsAbout}</p>
+            <details each={kind of v.kinds} class="c-kind" open={kind.total === undefined}>
+                <summary><span class="c-name">{kind.title}</span>
+                    <template if={kind.total !== undefined}><span each={each of sums(v.names, kind.total!)} class={each.best ? "c-sum c-best" : "c-sum"}>{each.text}</span></template></summary>
+                <div class="scrollx"><table class="b-table b-table-plain c-table">
+                    <thead><tr><th scope="col">What it does</th><th each={name of v.names} scope="col" class="num">{name}</th></tr></thead>
+                    <tbody><tr each={row of kind.items}><th scope="row">{lineTitle(row)}</th><td each={cell of row.cells} class={valueClass(cell)}>{cell.text}</td></tr></tbody>
+                </table></div>
+            </details></section>
+        <section class="c-part"><h2>How we measured, and how to repeat it</h2>
+            <template each={m of v.table.measured}><h3 if={v.table.measured.length > 1}>{m.title}</h3>{source(m)}</template>
+            <template if={v.words.repeat.length > 0}><p class="hint">Before the command:</p><pre class="ui-code c-code"><code>{v.words.repeat.join("\n")}</code></pre></template>
+            <p if={v.words.repeatNote !== undefined} class="hint">{v.words.repeatNote!}</p></section>
+        <section if={v.board !== undefined} class="c-part"><h2>{`The same, measured by ${v.words.board!.by}`}</h2><p>{v.words.board!.compared}</p>
+            <p each={line of v.board!.answer} class="c-answer">{line}</p>
+            {values(v.board!, false)}<template each={m of v.board!.measured}>{source(m)}</template>
+            <p each={limit of v.words.board!.limits} class="hint">{limit}</p></section>
+        <p if={v.words.more !== undefined}><a class="ui-button" href={v.words.more!.href}>{v.words.more!.title}</a></p>
+    </div>
+</template>

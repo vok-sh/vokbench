@@ -6,6 +6,8 @@ import * as Pages from "@vok/app/pages";
 import * as Table from "@vok/app/table";
 import * as Input from "../web/input.vok";
 import * as LlmHome from "../components/LlmHome.vhtml";
+import * as Comparisons from "../web/comparisons.vok";
+import * as CompareView from "../components/CompareView.vhtml";
 
 export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
 
@@ -16,7 +18,17 @@ function toRuns(c: Table.Context, asked: Http.Request): bool {
     return true;
 }
 const moved = toRuns(context, request);
-const h = LlmHome.load(context, request)!;
+const views = moved ? [] : Comparisons.load(context)!;
+// Until a comparison has its measurements, the first page is the one of the LLM runs.
+const h = !moved && views.length === 0 ? LlmHome.load(context, request)! : undefined;
 </script>
-<title>VokBench: how fast LLM engines run on your GPU</title>
-<template if={!moved}>{LlmHome.home(h)}</template>
+<title>{views.length > 0 ? "VokBench: measured comparisons of developer tools" : "VokBench: how fast LLM engines run on your GPU"}</title>
+<template if={h !== undefined}>{LlmHome.home(h!)}</template>
+<div if={views.length > 0} class="bench-hub c-home">
+    <section class="b-hero"><h1>Which one should I use?</h1>
+        <p class="b-lede">Each page answers one question with programs that we ran ourselves, and shows where every product wins and loses. The makers of <a href="https://vok.sh">Vok</a> run this site, and Vok is one of the products on it. Each page says how to repeat its measurement.</p></section>
+    <div class="c-cards"><template each={view of views}>{CompareView.card(view)}</template></div>
+    <section class="b-foot-strip ui-card"><div class="in"><h2>Looking for one model on your own GPU?</h2>
+        <p class="hint">Single runs of LLM engines, by us and by others, with filters for the model, the card and the engine.</p>
+        <p><a class="ui-button" href="/llm">Open the LLM runs</a></p></div></section>
+</div>

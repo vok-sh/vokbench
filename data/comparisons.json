@@ -1,0 +1,853 @@
+{
+  "comparisons": [
+    {
+      "key": "llm",
+      "menu": "LLM engines",
+      "href": "/compare/llm",
+      "suite": "ai/serving/questions",
+      "question": "Which engine should I run on my GPU?",
+      "about": "Qwen4-35B-A3B on one RTX 5090",
+      "compared": "Two servers answer the same 40 questions with the same model on the same card, one after the other.",
+      "fair": "Both hold 32 chats of 32,768 tokens, keep 8-bit keys and values, and guess ahead with the same small model. The model files differ: each engine has its own 4-bit form of the weights.",
+      "columns": [
+        {
+          "item": "code",
+          "title": "One user",
+          "unit": "tokens/s",
+          "digits": 0,
+          "lead": "For one user who asks for code, ",
+          "best": "is fastest",
+          "verb": "writes",
+          "worse": "slower"
+        },
+        {
+          "item": "c16",
+          "title": "16 users together",
+          "unit": "tokens/s",
+          "digits": 0,
+          "lead": "For 16 users at once, ",
+          "best": "is fastest",
+          "verb": "writes",
+          "worse": "slower"
+        }
+      ],
+      "limits": [
+        "One model on one card. Another model, or a card with other memory, can turn the order.",
+        "Each engine reads its own file of the model, packed in its own way. No quality test stands beside the speed, so a faster engine could give slightly different answers.",
+        "Short questions and short answers only. Long documents, long answers and pictures are not in it.",
+        "The first token comes quickly because the server had seen the question before. A new long prompt takes longer.",
+        "We make Vok and chose its settings. We took the other engine's settings from its documents, and its authors may know better ones."
+      ],
+      "repeat": [],
+      "more": {
+        "href": "/llm",
+        "title": "All LLM runs, with other models and cards"
+      },
+      "kindsTitle": "Every measurement",
+      "kindsAbout": "Tokens per second, more is better, and the wait for the first token, less is better.",
+      "kinds": [
+        {
+          "title": "One user",
+          "items": [
+            {
+              "item": "conv",
+              "title": "Conversation"
+            },
+            {
+              "item": "prose",
+              "title": "Prose"
+            },
+            {
+              "item": "code",
+              "title": "Code"
+            },
+            {
+              "item": "json",
+              "title": "JSON"
+            },
+            {
+              "item": "first",
+              "title": "Wait for the first token"
+            }
+          ]
+        },
+        {
+          "title": "Many users, all together",
+          "items": [
+            {
+              "item": "c4",
+              "title": "4 users"
+            },
+            {
+              "item": "c6",
+              "title": "6 users"
+            },
+            {
+              "item": "c8",
+              "title": "8 users"
+            },
+            {
+              "item": "c16",
+              "title": "16 users"
+            },
+            {
+              "item": "c32",
+              "title": "32 users"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "languages",
+      "menu": "Languages",
+      "href": "/compare/languages",
+      "suite": "compiler/langarena",
+      "question": "Which language gives me the fastest program, and what memory does it need?",
+      "about": "50 programs of LangArena",
+      "compared": "The same 50 small programs in each language: JSON, compression, sorting, graphs, matrices and more. We ran them one after another on one PC.",
+      "fair": "Every version of a program uses the same algorithm and must give the same answer. The languages take turns, and a different one goes first in each round. Only the run counts, not the build.",
+      "columns": [
+        {
+          "item": "seconds",
+          "title": "Time for all 50",
+          "unit": "s",
+          "digits": 1,
+          "best": "is fastest",
+          "verb": "needs",
+          "worse": "slower"
+        },
+        {
+          "item": "memory",
+          "title": "Memory, average peak",
+          "unit": "MiB",
+          "digits": 1,
+          "best": "needs the least memory",
+          "verb": "needs",
+          "worse": "more"
+        }
+      ],
+      "kindsTitle": "Where each language is strong and weak",
+      "kindsAbout": "Seconds for each kind of program, less is better. Open a line to see its programs.",
+      "kinds": [
+        {
+          "title": "Number crunching",
+          "sum": true,
+          "items": [
+            {
+              "item": "matmul-single",
+              "title": "Multiply matrices, 1 thread"
+            },
+            {
+              "item": "matmul-t4",
+              "title": "Multiply matrices, 4 threads"
+            },
+            {
+              "item": "matmul-t8",
+              "title": "Multiply matrices, 8 threads"
+            },
+            {
+              "item": "matmul-t16",
+              "title": "Multiply matrices, 16 threads"
+            },
+            {
+              "item": "etc-neuralnet",
+              "title": "Train a small neural network"
+            },
+            {
+              "item": "etc-textraytracer",
+              "title": "Ray tracer that draws with text"
+            },
+            {
+              "item": "clbg-mandelbrot",
+              "title": "Mandelbrot picture"
+            },
+            {
+              "item": "clbg-nbody",
+              "title": "Orbits of planets"
+            },
+            {
+              "item": "clbg-spectralnorm",
+              "title": "Spectral norm of a matrix"
+            }
+          ]
+        },
+        {
+          "title": "Interpreters",
+          "sum": true,
+          "items": [
+            {
+              "item": "brainfuck-array",
+              "title": "Brainfuck interpreter, flat code"
+            },
+            {
+              "item": "brainfuck-recursion",
+              "title": "Brainfuck interpreter, nested code"
+            },
+            {
+              "item": "calculator-ast",
+              "title": "Parse formulas into a tree"
+            },
+            {
+              "item": "calculator-interpreter",
+              "title": "Run the formulas"
+            }
+          ]
+        },
+        {
+          "title": "Many small objects",
+          "sum": true,
+          "items": [
+            {
+              "item": "binarytrees-obj",
+              "title": "Build and free trees, one object for each node"
+            },
+            {
+              "item": "binarytrees-arena",
+              "title": "Build trees inside one array"
+            }
+          ]
+        },
+        {
+          "title": "JSON, CSV, Base64",
+          "sum": true,
+          "items": [
+            {
+              "item": "json-generate",
+              "title": "Write JSON"
+            },
+            {
+              "item": "json-parsedom",
+              "title": "Read JSON into a tree"
+            },
+            {
+              "item": "json-parsemapping",
+              "title": "Read JSON into typed values"
+            },
+            {
+              "item": "csv-parse",
+              "title": "Read CSV"
+            },
+            {
+              "item": "base64-encode",
+              "title": "Write Base64"
+            },
+            {
+              "item": "base64-decode",
+              "title": "Read Base64"
+            }
+          ]
+        },
+        {
+          "title": "Text and patterns",
+          "sum": true,
+          "items": [
+            {
+              "item": "etc-words",
+              "title": "Count words"
+            },
+            {
+              "item": "etc-logparser",
+              "title": "Search a server log with patterns"
+            },
+            {
+              "item": "template-regex",
+              "title": "Fill a page template with a pattern"
+            },
+            {
+              "item": "template-parse",
+              "title": "Fill a page template with a parser"
+            },
+            {
+              "item": "distance-jaro",
+              "title": "Compare strings, Jaro distance"
+            },
+            {
+              "item": "distance-ngram",
+              "title": "Compare strings, by letter groups"
+            }
+          ]
+        },
+        {
+          "title": "Compression",
+          "sum": true,
+          "items": [
+            {
+              "item": "compress-bwtencode",
+              "title": "Burrows-Wheeler, pack"
+            },
+            {
+              "item": "compress-bwtdecode",
+              "title": "Burrows-Wheeler, unpack"
+            },
+            {
+              "item": "compress-huffencode",
+              "title": "Huffman, pack"
+            },
+            {
+              "item": "compress-huffdecode",
+              "title": "Huffman, unpack"
+            },
+            {
+              "item": "compress-arithencode",
+              "title": "Arithmetic coding, pack"
+            },
+            {
+              "item": "compress-arithdecode",
+              "title": "Arithmetic coding, unpack"
+            },
+            {
+              "item": "compress-lzwencode",
+              "title": "LZW, pack"
+            },
+            {
+              "item": "compress-lzwdecode",
+              "title": "LZW, unpack"
+            }
+          ]
+        },
+        {
+          "title": "Hashes",
+          "sum": true,
+          "items": [
+            {
+              "item": "hash-sha256",
+              "title": "SHA-256"
+            },
+            {
+              "item": "hash-crc32",
+              "title": "CRC-32"
+            }
+          ]
+        },
+        {
+          "title": "Sorting",
+          "sum": true,
+          "items": [
+            {
+              "item": "sort-quick",
+              "title": "Quicksort, written out"
+            },
+            {
+              "item": "sort-merge",
+              "title": "Merge sort, written out"
+            },
+            {
+              "item": "sort-self",
+              "title": "The language's own sort"
+            }
+          ]
+        },
+        {
+          "title": "Graphs and mazes",
+          "sum": true,
+          "items": [
+            {
+              "item": "graph-bfs",
+              "title": "Search a graph, breadth first"
+            },
+            {
+              "item": "graph-dfs",
+              "title": "Search a graph, depth first"
+            },
+            {
+              "item": "graph-astar",
+              "title": "Shortest path in a graph, A*"
+            },
+            {
+              "item": "maze-generator",
+              "title": "Make a maze"
+            },
+            {
+              "item": "maze-bfs",
+              "title": "Leave a maze, breadth first"
+            },
+            {
+              "item": "maze-astar",
+              "title": "Leave a maze, A*"
+            }
+          ]
+        },
+        {
+          "title": "Arrays and simulations",
+          "sum": true,
+          "items": [
+            {
+              "item": "etc-sieve",
+              "title": "Find primes with a sieve"
+            },
+            {
+              "item": "etc-cachesimulation",
+              "title": "A cache that drops the oldest entry"
+            },
+            {
+              "item": "etc-gameoflife",
+              "title": "Game of Life"
+            },
+            {
+              "item": "clbg-fannkuchredux",
+              "title": "Flip number sequences"
+            }
+          ]
+        }
+      ],
+      "limits": [
+        "Each language has one program for each task. We wrote the Vok programs; the others are those of the LangArena project. An expert could make many of them faster, in every language.",
+        "Some tasks compare libraries more than languages: JSON, Base64, CSV and patterns.",
+        "The total counts seconds, so a long program weighs more than ten short ones.",
+        "The programs are small. They say nothing about a large application, the time of a build, or how hard the code is to write."
+      ],
+      "repeat": [
+        "git clone https://github.com/vok-sh/vok && cd vok"
+      ],
+      "repeatNote": "The programs of the other languages come from the LangArena project; bench/compiler/langarena/README.md says how to build them.",
+      "board": {
+        "suite": "compiler/langarena/board",
+        "by": "the author of LangArena",
+        "compared": "The same 50 programs in many more languages, measured by the author of LangArena on another PC. Vok is not on this board.",
+        "columns": [
+          {
+            "item": "seconds",
+            "title": "Time for all 50",
+            "unit": "s",
+            "digits": 1,
+            "best": "is fastest",
+            "verb": "needs",
+            "worse": "slower"
+          },
+          {
+            "item": "compile-incremental",
+            "title": "Build after a change",
+            "unit": "s",
+            "digits": 2,
+            "best": "builds fastest after a change",
+            "verb": "needs",
+            "worse": "slower"
+          }
+        ],
+        "limits": [
+          "We did not measure these values. The machine differs from ours, so do not mix the two tables."
+        ]
+      }
+    },
+    {
+      "key": "databases",
+      "menu": "Databases",
+      "href": "/compare/databases",
+      "suite": "db/clickbench",
+      "question": "Which database answers analytic queries fastest on one machine?",
+      "about": "ClickBench and TPC-H",
+      "compared": "VokDB and DuckDB answer the same queries on the same PC: the 43 queries of ClickBench over ten million page views, and the 22 of TPC-H over a shop with 60 million order lines.",
+      "fair": "Both use the same 12 processors. The data is in memory, and the first run of each query does not count.",
+      "columns": [
+        {
+          "sum": "10m-Q",
+          "title": "43 page-view queries",
+          "unit": "s",
+          "per": 1000,
+          "digits": 2,
+          "lead": "On page views, ",
+          "best": "is fastest",
+          "verb": "needs",
+          "worse": "slower"
+        },
+        {
+          "suite": "db/tpch",
+          "sum": "sf10-Q",
+          "title": "22 shop queries",
+          "unit": "s",
+          "per": 1000,
+          "digits": 2,
+          "lead": "On the shop, ",
+          "best": "is fastest",
+          "verb": "needs",
+          "worse": "slower"
+        }
+      ],
+      "limits": [
+        "All data was in memory. A first read from the disk, and the time to load the data, are not in it.",
+        "The public ClickBench board uses ten times as many rows, where large groups no longer fit in memory the same way.",
+        "One query at a time. Many users at once, and changes during a query, are not in it.",
+        "We make VokDB and chose the test. ClickHouse and other fast systems are not in it."
+      ],
+      "repeat": [],
+      "kindsTitle": "Every query",
+      "kindsAbout": "Milliseconds, less is better. Open a line to see its queries.",
+      "kinds": [
+        {
+          "title": "Page views (ClickBench)",
+          "sum": true,
+          "items": [
+            {
+              "item": "10m-Q0",
+              "title": "Count all rows"
+            },
+            {
+              "item": "10m-Q1",
+              "title": "Count rows with an ad"
+            },
+            {
+              "item": "10m-Q2",
+              "title": "Sum, count and average of two columns"
+            },
+            {
+              "item": "10m-Q3",
+              "title": "Average of a large number column"
+            },
+            {
+              "item": "10m-Q4",
+              "title": "Count distinct users"
+            },
+            {
+              "item": "10m-Q5",
+              "title": "Count distinct search phrases"
+            },
+            {
+              "item": "10m-Q6",
+              "title": "First and last date"
+            },
+            {
+              "item": "10m-Q7",
+              "title": "Rows for each ad system"
+            },
+            {
+              "item": "10m-Q8",
+              "title": "Distinct users for each region, top 10"
+            },
+            {
+              "item": "10m-Q9",
+              "title": "Four totals for each region, top 10"
+            },
+            {
+              "item": "10m-Q10",
+              "title": "Distinct users for each phone model, top 10"
+            },
+            {
+              "item": "10m-Q11",
+              "title": "Distinct users for each phone and model, top 10"
+            },
+            {
+              "item": "10m-Q12",
+              "title": "Most common search phrases"
+            },
+            {
+              "item": "10m-Q13",
+              "title": "Search phrases with the most distinct users"
+            },
+            {
+              "item": "10m-Q14",
+              "title": "Most common pairs of search engine and phrase"
+            },
+            {
+              "item": "10m-Q15",
+              "title": "Users with the most rows"
+            },
+            {
+              "item": "10m-Q16",
+              "title": "Most common pairs of user and phrase"
+            },
+            {
+              "item": "10m-Q17",
+              "title": "Any ten pairs of user and phrase"
+            },
+            {
+              "item": "10m-Q18",
+              "title": "Most common user, minute and phrase"
+            },
+            {
+              "item": "10m-Q19",
+              "title": "Find the rows of one user"
+            },
+            {
+              "item": "10m-Q20",
+              "title": "Count URLs that contain a word"
+            },
+            {
+              "item": "10m-Q21",
+              "title": "Phrases whose URL contains a word"
+            },
+            {
+              "item": "10m-Q22",
+              "title": "Phrases whose title contains a word, with distinct users"
+            },
+            {
+              "item": "10m-Q23",
+              "title": "Whole rows whose URL contains a word, first 10 by time"
+            },
+            {
+              "item": "10m-Q24",
+              "title": "First 10 search phrases by time"
+            },
+            {
+              "item": "10m-Q25",
+              "title": "First 10 search phrases by alphabet"
+            },
+            {
+              "item": "10m-Q26",
+              "title": "First 10 search phrases by time, then alphabet"
+            },
+            {
+              "item": "10m-Q27",
+              "title": "Average URL length for each site"
+            },
+            {
+              "item": "10m-Q28",
+              "title": "Referrer domains cut out with a regular expression"
+            },
+            {
+              "item": "10m-Q29",
+              "title": "Ninety sums over one column"
+            },
+            {
+              "item": "10m-Q30",
+              "title": "Totals for each search engine and address, rows with a phrase"
+            },
+            {
+              "item": "10m-Q31",
+              "title": "Totals for each view and address, rows with a phrase"
+            },
+            {
+              "item": "10m-Q32",
+              "title": "Totals for each view and address, all rows"
+            },
+            {
+              "item": "10m-Q33",
+              "title": "Most common URLs"
+            },
+            {
+              "item": "10m-Q34",
+              "title": "Most common URLs, with a constant in the key"
+            },
+            {
+              "item": "10m-Q35",
+              "title": "Most common addresses, with three computed keys"
+            },
+            {
+              "item": "10m-Q36",
+              "title": "One site, one month: most viewed URLs"
+            },
+            {
+              "item": "10m-Q37",
+              "title": "One site, one month: most viewed titles"
+            },
+            {
+              "item": "10m-Q38",
+              "title": "One site, one month: most followed links, page 101"
+            },
+            {
+              "item": "10m-Q39",
+              "title": "One site, one month: traffic sources and targets, page 101"
+            },
+            {
+              "item": "10m-Q40",
+              "title": "One site, one month: views by URL hash and day"
+            },
+            {
+              "item": "10m-Q41",
+              "title": "One site, one month: window sizes for one URL"
+            },
+            {
+              "item": "10m-Q42",
+              "title": "One site, two days: views for each minute"
+            }
+          ]
+        },
+        {
+          "title": "Shop (TPC-H)",
+          "sum": true,
+          "suite": "db/tpch",
+          "items": [
+            {
+              "item": "sf10-Q1",
+              "title": "Price summary of shipped items"
+            },
+            {
+              "item": "sf10-Q2",
+              "title": "Cheapest supplier of a part in a region"
+            },
+            {
+              "item": "sf10-Q3",
+              "title": "Unshipped orders with the highest value"
+            },
+            {
+              "item": "sf10-Q4",
+              "title": "Orders with a late item, by priority"
+            },
+            {
+              "item": "sf10-Q5",
+              "title": "Revenue of local suppliers in a region"
+            },
+            {
+              "item": "sf10-Q6",
+              "title": "Revenue gained without small discounts"
+            },
+            {
+              "item": "sf10-Q7",
+              "title": "Trade between two nations, by year"
+            },
+            {
+              "item": "sf10-Q8",
+              "title": "Market share of a nation, by year"
+            },
+            {
+              "item": "sf10-Q9",
+              "title": "Profit by nation and year"
+            },
+            {
+              "item": "sf10-Q10",
+              "title": "Customers who returned the most"
+            },
+            {
+              "item": "sf10-Q11",
+              "title": "Most valuable stock in one nation"
+            },
+            {
+              "item": "sf10-Q12",
+              "title": "Late items by shipping mode"
+            },
+            {
+              "item": "sf10-Q13",
+              "title": "Customers by their number of orders"
+            },
+            {
+              "item": "sf10-Q14",
+              "title": "Share of revenue from promotions"
+            },
+            {
+              "item": "sf10-Q15",
+              "title": "Supplier with the most revenue"
+            },
+            {
+              "item": "sf10-Q16",
+              "title": "Suppliers for each kind of part"
+            },
+            {
+              "item": "sf10-Q17",
+              "title": "Revenue lost without small orders"
+            },
+            {
+              "item": "sf10-Q18",
+              "title": "Customers with very large orders"
+            },
+            {
+              "item": "sf10-Q19",
+              "title": "Revenue of three kinds of discounted parts"
+            },
+            {
+              "item": "sf10-Q20",
+              "title": "Suppliers with too much stock of a part"
+            },
+            {
+              "item": "sf10-Q21",
+              "title": "Suppliers who kept an order waiting"
+            },
+            {
+              "item": "sf10-Q22",
+              "title": "Customers without orders, by country code"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "agents",
+      "menu": "Agents",
+      "href": "/compare/agents",
+      "suite": "agent/terminal",
+      "question": "Does the agent program matter when the model is the same?",
+      "about": "89 tasks of Terminal-Bench 2.1",
+      "compared": "Two agent programs get the same model and the same 89 jobs in a terminal. Tests decide whether a job is done.",
+      "fair": "Same model, same effort setting, same containers and time limits.",
+      "columns": [
+        {
+          "item": "medium-pass",
+          "title": "Jobs solved",
+          "unit": "%",
+          "digits": 0,
+          "best": "solves the most jobs",
+          "verb": "solves",
+          "worse": "points fewer"
+        },
+        {
+          "item": "medium-cost",
+          "title": "Cost of all jobs",
+          "unit": "USD",
+          "digits": 2,
+          "best": "costs the least",
+          "verb": "costs",
+          "worse": "more"
+        },
+        {
+          "item": "medium-time",
+          "title": "Time, all jobs",
+          "unit": "min",
+          "digits": 0,
+          "best": "takes the least time",
+          "verb": "takes",
+          "worse": "longer"
+        }
+      ],
+      "limits": [
+        "The jobs are public, so the model may have seen some of them.",
+        "One model. Another one can suit the other program better.",
+        "Codex counts tokens only for turns that ended, so its cost is too low when a job ran out of time.",
+        "It does not measure work with a person: questions, reviews, or a large code base over days."
+      ],
+      "repeat": [],
+      "kindsTitle": "Every measurement",
+      "kindsAbout": "The same jobs with two settings of how long the model thinks.",
+      "kinds": [
+        {
+          "title": "Medium effort",
+          "items": [
+            {
+              "item": "medium-pass",
+              "title": "Jobs solved"
+            },
+            {
+              "item": "medium-time",
+              "title": "Time, all jobs"
+            },
+            {
+              "item": "medium-cost",
+              "title": "Cost of all jobs"
+            },
+            {
+              "item": "medium-input",
+              "title": "Text that the model read"
+            },
+            {
+              "item": "medium-output",
+              "title": "Text that the model wrote"
+            }
+          ]
+        },
+        {
+          "title": "Highest effort",
+          "items": [
+            {
+              "item": "xhigh-pass",
+              "title": "Jobs solved"
+            },
+            {
+              "item": "xhigh-time",
+              "title": "Time, all jobs"
+            },
+            {
+              "item": "xhigh-cost",
+              "title": "Cost of all jobs"
+            },
+            {
+              "item": "xhigh-input",
+              "title": "Text that the model read"
+            },
+            {
+              "item": "xhigh-output",
+              "title": "Text that the model wrote"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

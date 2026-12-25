@@ -118,7 +118,6 @@ export type SubmitRunWire = {
     decode_solo_tps?: f64;
     c1_tps?: f64;
     decode_agg_tps?: f64;
-    peak_tps?: f64;
     prefill_tps?: f64;
     ttft_ms?: i64;
     decode_ms?: i64;
@@ -180,7 +179,6 @@ export type SubmitBatchWire = {
     decode_solo_tps?: f64;
     c1_tps?: f64;
     decode_agg_tps?: f64;
-    peak_tps?: f64;
     prefill_tps?: f64;
     ttft_ms?: i64;
     decode_ms?: i64;

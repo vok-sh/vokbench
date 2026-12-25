@@ -183,7 +183,7 @@ function importOneRunRecord(db: Data.Db, r: Json, idx: i64): i64 throws string {
     const notes = cleanText(r.field("notes").text() !== "" ? r.field("notes").text() : r.field("note").text(), 600);
     const slots = Math.maxI64(1, Math.minI64(MAX_SLOTS, r.field("slots").integerOr(r.field("peak_c").integerOr(1))));
     const soloVal = r.field("decode_solo_tps").numberOr(r.field("c1_tps").numberOr(0.0));
-    const aggVal = r.field("decode_agg_tps").numberOr(r.field("peak_tps").numberOr(0.0));
+    const aggVal = r.field("decode_agg_tps").numberOr(0.0);
     const preVal = r.field("prefill_tps").numberOr(0.0);
     const soloX10 = soloVal > 0.0 ? toX10(soloVal) : (slots === 1 ? toX10(aggVal) : toX10(aggVal / f64(slots)));
     const aggX10 = aggVal > 0.0 ? toX10(aggVal) : soloX10;

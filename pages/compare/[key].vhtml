@@ -1,0 +1,23 @@
+<!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<script>
+import * as Pages from "@vok/app/pages";
+import * as Table from "@vok/app/table";
+import * as Comparisons from "../../web/comparisons.vok";
+import * as CompareView from "../../components/CompareView.vhtml";
+import * as EntityView from "../../components/EntityView.vhtml";
+
+export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
+
+const key = params.get("key");
+/** The comparison KEY; an address of none answers 404. */
+function at(c: Table.Context, wanted: string): Option<Comparisons.View> {
+    const found = Comparisons.load(c)!.find(each => each.words.key === wanted);
+    if (found === undefined) { Pages.notFound(c); }
+    return found;
+}
+const view = at(context, key);
+</script>
+<title>{view !== undefined ? `${view!.words.question} · VokBench` : "Not measured yet · VokBench"}</title>
+<template if={view !== undefined}>{CompareView.page(view!)}</template>
+<template if={view === undefined}>{EntityView.notFoundSection("Not published", "There is no such comparison now", "A comparison is on the site while each of its values has a machine, a day, a version and a command that repeats it.")}</template>
