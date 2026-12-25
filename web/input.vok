@@ -228,8 +228,20 @@ export function advisorQueryFrom(q: Http.Params, defaultModel: string): AdvisorQ
     };
 }
 
+/** BATCH without the workload agents-N, which left the starts of its chats out of the time: its speed was too high. */
+function withoutAgents(batch: SubmitBatchWire): SubmitBatchWire throws string {
+    const old = (workload?: string): bool => (workload ?? "").trim().asciiLowerCase().startsWith("agents-");
+    const sent = batch.runs ?? [];
+    const kept = sent.filter(each => !old(each.workload));
+    if (sent.length > 0 ? kept.length === 0 : old(batch.workload)) {
+        throw "The speed of the workload agents-N was too high, so it is not taken any more. A newer vok measures mixed-N in its place.";
+    }
+    let rest = batch; rest.runs = kept;
+    return rest;
+}
+
 export function decodeBatch(raw: string): SubmitBatchWire throws string {
-    return decodeSubmitBatchWire(raw);
+    return withoutAgents(decodeSubmitBatchWire(raw));
 }
 
 export function batchItems(root: SubmitBatchWire): Vec<SubmitRunWire> {

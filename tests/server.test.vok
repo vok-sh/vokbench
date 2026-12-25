@@ -15,6 +15,7 @@ import * as Data from "@vok/model/data";
 import * as Table from "@vok/app/table";
 import * as Pages from "@vok/app/pages";
 import {Auth as AppAuth} from "@vok/app";
+import * as Input from "../web/input.vok";
 import * as Store from "../web/store.vok";
 import * as Normalize from "../web/normalize.vok";
 import * as Catalog from "../web/catalog_query.vok";
@@ -1215,6 +1216,15 @@ test("records are published by an admin, kept as sent, and not shown while they 
     } finally { cleanupDb(dbPath); }
 });
 
+test("a submission loses the workload agents-N, whose speed was too high", () => {
+    const row = (workload: string): string => `{"workload":"${workload}","slots":32,"decode_agg_tps":6609.7}`;
+    const kept = Input.batchItems(Input.decodeBatch(`{"runs":[${row("parallel-32x")},${row("agents-32x")},${row("mixed-32x")}]}`)!);
+    expect(kept.map(each => each.workload ?? "").join(" ")).toBe("parallel-32x mixed-32x");
+    const refused = (text: string): bool => { try { void(Input.decodeBatch(text)); return false; } catch (why) { return why.includes("agents-N"); } };
+    expect(refused(`{"runs":[${row("agents-32x")}]}`)).toBe(true);
+    expect(refused(row("Agents-16x"))).toBe(true);
+    expect(refused(row("parallel-32x"))).toBe(false);
+});
 test("a run says who measured it, and one that nobody can repeat has no place", () => {
     const { ctx, dbPath } = freshContext("whose");
     try {
