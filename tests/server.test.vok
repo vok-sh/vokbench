@@ -1039,7 +1039,7 @@ function sendRun(ctx: WebServer.BenchApp, sent: Sent): BenchRun {
     const kind = sent.kind ?? "cli"; const who = sent.who ?? "@someone"; const tokens = sent.tokens ?? 256; const users = sent.users ?? 4;
     return Store.submit(ctx.db, {
         modelName: "Qwen4-35B-A3B", modelHfRepo: "", engineName: sent.engine, engineVersion: sent.version ?? "v1", quant: sent.quant ?? "NVFP4", kvFormat: "Q8", draftMethod: "none",
-        os: "Linux", osVersion: "", backend: "CUDA", gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 4080", gpuArch: "", gpuCount: 1, vramPerGpuMib: 16376, cpuModel: sent.cpu ?? "",
+        os: "Linux", osVersion: "", backend: "CUDA", gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 4080", gpuArch: "", gpuCount: 1, vramPerGpuMib: 16376, cpuModel: sent.cpu ?? "EPYC 9474F",
         hostRamMib: 0, topology: "", workload: `parallel-${users}x`, suiteVersion: "suite-v1", conditions: sent.conditions, promptTokens: tokens > 0 ? 64 : 0, cachedTokens: 0, outputTokens: tokens,
         contextLen: 32768, slots: users, decodeSolo: sent.agg / f64(users), decodeAgg: sent.agg, prefillTps: 0.0, ttftMs: 60, watts: sent.watts ?? 0, tokPerW: 0.0, exactPass: 1, vramUsedMib: sent.used ?? 0, ramUsedMib: 0,
         wallMs: sent.wall ?? 3000, command: sent.command ?? `${sent.engine} serve`, notes: "", submitter: who, submitterId: who === "" ? "" : `github:${who}`, submitterAvatar: "", sourceKind: kind,
@@ -1051,9 +1051,11 @@ const CARD = "nvidia-geforce-rtx-4080";
 test("a place needs a signed run that can be repeated and checked, and every other run says what it lacks", () => {
     const { ctx, dbPath } = freshContext("whose");
     try {
-        const maker = sendRun(ctx, { engine: "SGLang", who: "@Twenim", agg: 300.0, watts: 508, cpu: "EPYC 9474F" });
-        const close = sendRun(ctx, { engine: "MLX", agg: 297.0 });
-        const other = sendRun(ctx, { engine: "vLLM", agg: 200.0, watts: 410, cpu: "Xeon 676X" });
+        const maker = sendRun(ctx, { engine: "SGLang", who: "@Twenim", agg: 300.0 });
+        const close = sendRun(ctx, { engine: "MLX", who: "@Twenim", agg: 297.0 });
+        const other = sendRun(ctx, { engine: "vLLM", who: "@Twenim", agg: 200.0 });
+        // The fastest one ran on another computer: it stands below without a place, and gets no "times faster".
+        const far = sendRun(ctx, { engine: "Strata", who: "@far", agg: 900.0, cpu: "Xeon 676X" });
         const lacking = [
             { run: sendRun(ctx, { engine: "Basalt", who: "", kind: "internal", agg: 400.0 }), why: "not measured with the signed tool" },
             { run: sendRun(ctx, { engine: "llama.cpp", agg: 390.0, version: "" }), why: "the version of the engine" },
@@ -1067,26 +1069,25 @@ test("a place needs a signed run that can be repeated and checked, and every oth
         const parts = boardsFor(Catalog.loadCatalog(tableCtx(ctx))!, Catalog.entityFilter("gpu", CARD));
         // Within 2% two engines share a place, and the next one is third.
         expect(parts.boards.map(board => board.entries.map(each => `${each.view.run.id} ${each.place}`))).toEqual([[`${maker.id} 1`, `${close.id} 1`, `${other.id} 3`]]);
-        expect(parts.boards[0].ours).toBe(1);
+        expect(parts.boards[0].ours).toBe(3);
         // The other engines stand below, the fastest first and none with a place: a reader sees that they were faster.
-        expect(parts.boards[0].others.map(each => `${each.view.run.id} ${each.place}`)).toEqual([0, 5, 4, 3, 2, 1].map(i => `${lacking[i].run.id} 0`));
+        expect(parts.boards[0].others.map(each => `${each.view.run.id} ${each.place}`)).toEqual([`${far.id} 0`, ...[0, 5, 4, 3, 2, 1].map(i => `${lacking[i].run.id} 0`)]);
         expect(parts.rest.length).toBe(0);
         // A filter hides rows and moves nobody up: the third engine is third on its own page and on its sender's.
         for (const f of [{ ...Catalog.entityFilter("gpu", CARD), engine: "vllm" }, { ...Catalog.entityFilter("gpu", CARD), q: "vllm" }]) {
             const one = boardsFor(Catalog.loadCatalog(tableCtx(ctx))!, f).boards[0];
-            expect(`${one.entries.length} ${one.entries[0].place} ${one.whole} ${one.ours}`).toBe("1 3 3 1");
+            expect(`${one.entries.length} ${one.entries[0].place} ${one.whole} ${one.ours}`).toBe("1 3 3 3");
         }
         const page = string(ctx.answer(Request("GET", `/llm?gpu=${CARD}`, [], b"")).body);
-        for (const words of ["3 runs are ranked, 1 of them sent by the makers of Vok.", "4 × 256 tokens in 3.0 s", "Faster than every ranked run, but not ranked. We did not measure this one.", "Faster than every ranked run, but not ranked. It does not say the command of the engine",
-            "SGLang drew 508 W and vLLM 410 W. The runs may come from different cards"]) { expect(page).toContain(words); }
+        for (const words of ["3 runs of one computer are ranked, all sent by the makers of Vok.", "4 × 256 tokens in 3.0 s", "Faster than every ranked run, but not ranked. We did not measure this one.", "Faster than every ranked run, but not ranked. It does not say the command of the engine", "It ran on another computer than the ranked runs."]) { expect(page).toContain(words); }
         for (const words of ["Vendor Run", "suite-v1", "Restricted", "C=4", "Cited"]) { expect(`${words} ${page.includes(words)}`).toBe(`${words} false`); }
         expect(string(ctx.answer(Request("GET", `/runs/${lacking[3].run.id}`, [], b"")).body)).toContain("It does not say the command of the engine");
         // Two computers with one kind of GPU: each run names its own processor.
-        for (const [run, cpu] of [[maker, "EPYC 9474F"], [other, "Xeon 676X"]]) { expect(string(ctx.answer(Request("GET", `/runs/${run.id}`, [], b"")).body)).toContain(cpu); }
+        for (const [run, cpu] of [[maker, "EPYC 9474F"], [far, "Xeon 676X"]]) { expect(string(ctx.answer(Request("GET", `/runs/${run.id}`, [], b"")).body)).toContain(cpu); }
         const wire = JsonMod.parseBytes(ctx.answer(Request("GET", `/api/v1/runs/${maker.id}`, [], b"")).body)!;
         expect(`${wire.field("source_label").text()} ${wire.field("wall_ms").integer()} [${wire.field("not_ranked").text()}]`).toBe("Measured by the makers of Vok 3000 []");
         // Without a choice the page opens where engines have a place, and an old link to a view that is gone does too.
-        for (const path of ["/llm", "/llm?view=matrix"]) { expect(string(ctx.answer(Request("GET", path, [], b"")).body)).toContain("3 runs are ranked, 1 of them sent by the makers of Vok."); }
+        for (const path of ["/llm", "/llm?view=matrix"]) { expect(string(ctx.answer(Request("GET", path, [], b"")).body)).toContain("3 runs of one computer are ranked, all sent by the makers of Vok."); }
     } finally { cleanupDb(dbPath); }
 });
 test("an older signed run keeps its place, and the page says that its time was not kept", () => {
@@ -1109,7 +1110,7 @@ test("a page answers what fits a memory, how the speed changes with users, and t
         const get = (f: Catalog.Filter): Answers.Shown => Answers.shown(tableCtx(ctx), cat, f, "/llm", "");
         // The curve: each engine is a line over the numbers of users that it was measured with.
         const curves = get(asked).curves!;
-        expect(curves.charts[0].lines.every(line => line.ranked)).toBe(true);
+        expect(curves.charts[0].lines.every(line => line.gap === "")).toBe(true);
         expect(curves.charts[0].lines.map(line => `${line.engine} ${line.dots.map(dot => `${dot.users}:${dot.value / 10}`).join(" ")}`).toSorted()).toEqual(["SGLang 4:300 8:500 16:700", "vLLM 4:150 8:500"]);
         expect(curves.charts[0].up[4].text).toBe("800");
         // A faster run of another set-up is not on the line, so the page names it.
@@ -1140,11 +1141,11 @@ test("one engine alone in a table has no place, and a run that somebody reports 
     try {
         const first = sendRun(ctx, { engine: "SGLang", agg: 300.0 });
         const seen = (): Ranking.Boards => boardsFor(Catalog.loadCatalog(tableCtx(ctx))!, Catalog.entityFilter("gpu", CARD));
-        expect(seen().boards[0].entries[0].place).toBe(0);
+        expect([seen().boards[0].entries.length, seen().boards[0].others[0].place]).toEqual([0, 0]);
         sendRun(ctx, { engine: "vLLM", agg: 200.0 });
         expect(seen().boards[0].entries.map(each => each.place)).toEqual([1, 2]);
         void(Store.moderateRun(ctx.db.trusted(), first.id, "flag", "", "@maintainer", sys.time())!);
-        expect(seen().boards[0].entries.map(each => each.view.engine.slug)).toEqual(["vllm"]);
+        expect(seen().boards[0].others.map(each => each.view.engine.slug)).toEqual(["vllm"]);
         expect(seen().rest[0].entries[0].view.run.id).toBe(first.id);
     } finally { cleanupDb(dbPath); }
 });

@@ -1,0 +1,27 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Which computer made a run. Two cards of one kind differ in power limit, cooling and processor, so a ranking takes only runs of one computer.
+import {BenchRun} from "./schema.vok";
+
+type Known = { model: string; engine: string; version: string; day: string; computer: string; };
+/** The computers of runs from before a run kept its own, from the log of the people who measured them. A run that is not here is not known. */
+const KNOWN: Vec<Known> = [
+    { model: "muse-glimmer-1.5-30b", engine: "vok", version: "0.4.11", day: "2026-12-21", computer: "A" },
+    { model: "muse-glimmer-1.5-30b", engine: "basalt", version: "0.10.0", day: "2026-12-21", computer: "A" },
+    { model: "muse-glimmer-1.5-30b", engine: "vok", version: "0.4.13", day: "2026-12-21", computer: "B" },
+    { model: "muse-glimmer-1.5-30b", engine: "vok", version: "0.4.14", day: "2026-12-21", computer: "C" }
+];
+
+/** The computer of R, or "" when nobody recorded it. Two runs with the same answer came from one computer. */
+export function computerOf(r: BenchRun): string {
+    if (r.cpuModel !== "") { return [r.submitter, r.measuredDay, r.hardwareSlug, r.cpuModel, `${r.hostRamMib}`, r.topology].join("|"); }
+    const known = KNOWN.find(each => each.model === r.modelSlug && each.engine === r.engineSlug && each.version === r.engineVersion && each.day === r.measuredDay);
+    return known === undefined || !r.attested ? "" : known!.computer;
+}
+
+/** The reasoning effort that the command of R sets, or "". */
+export function effortOf(r: BenchRun): string {
+    const mark = "REASONING_EFFORT="; const at = r.command.indexOf(mark);
+    return at < 0 ? "" : r.command.slice(at + mark.length).split(" ")[0];
+}

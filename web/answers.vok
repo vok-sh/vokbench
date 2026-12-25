@@ -6,9 +6,10 @@
 import * as Pages from "@vok/app/pages";
 import * as Table from "@vok/app/table";
 import * as Model from "@vok/model/model";
-import {estimateWeightMib, isRanked, workloadLabel, workloads} from "./schema.vok";
+import {BenchRun, estimateWeightMib, isRanked, workloadLabel, workloads} from "./schema.vok";
 import {Catalog, CatalogMeta, EntityPage, Filter, RunView, catalogMeta, entityHref, entityPage, filterRuns, fmtTpsShort, gpuShortLabel, gpuSlug, loadCatalog} from "./catalog_query.vok";
-import {Boards, Measure, boards, better, level, measureOf, valueOf} from "./ranking.vok";
+import {computerOf, effortOf} from "./computers.vok";
+import {Boards, Measure, boards, better, comparable, computerFor, gapTo, level, measureOf, valueOf} from "./ranking.vok";
 import {filterHref} from "./format.vok";
 
 /** One model of a GPU, or one GPU of a model: the fastest run for one user and for many. */
@@ -17,15 +18,16 @@ export type Choice = { name: string; href: string; memory: string; used: i64; on
     larger: bool; };
 /** One engine in the two charts of users. */
 export type Dot = { x: i64; y: i64; users: i64; value: i64; view: RunView; };
-export type Line = { engine: string; setup: string; ranked: bool; slot: i64; path: string; dots: Vec<Dot>; labelX: i64; labelY: i64; };
+/** `gap`: why the line does not compare with the solid ones, or "". */
+export type Line = { engine: string; setup: string; gap: string; slot: i64; path: string; dots: Vec<Dot>; labelX: i64; labelY: i64; };
 export type Tick = { at: i64; text: string; };
 export type Chart = { title: string; lines: Vec<Line>; across: Vec<Tick>; up: Vec<Tick>; };
 /** The charts of a model on a machine. */
 export type Curves = { charts: Vec<Chart>; names: Vec<Line>;
     /** The fastest run of each engine that lies above its line, at a number of users that the chart shows. */
-    above: Vec<RunView>; };
+    above: Vec<RunView>; computer: string; };
 /** One kind of work that both engines did. `times` 0: they are level. */
-export type Match = { work: string; model: string; machine: string; measure: Measure; a: RunView; b: RunView; first: string; times: f64; fair: bool; };
+export type Match = { work: string; model: string; machine: string; measure: Measure; a: RunView; b: RunView; first: string; times: f64; fair: bool; gaps: Vec<string>; };
 export type Shown = { rows: i64; boards: Boards; choices: Vec<Choice>; by: string; curves: Option<Curves>; matches: Vec<Match>; link: string; };
 
 export const WIDTH: i64 = 460;
@@ -41,11 +43,11 @@ const COLORED = ["vok", "vllm", "sglang", "llama.cpp", "strata", "basalt", "exll
 
 /** Everything the page at BASE shows of CAT for F. ORIGIN is the site's address, for the link to share. */
 export function shown(context: Table.Context, cat: Catalog, f: Filter, base: string, lock: string): Shown {
-    const rows = filterRuns(cat, f); const by = f.model === "" ? "model" : f.gpu === "" ? "gpu" : "";
+    const rows = filterRuns(cat, f); const wide = comparable(cat, f); const by = f.model === "" ? "model" : f.gpu === "" ? "gpu" : "";
     return {
-        rows: rows.length, boards: boards(cat, f, rows), by, choices: by !== "" ? [...choices(rows, by, f, base, lock), ...(by === "model" && f.vramMaxGb > 0 ? fitting(cat, f, rows, base, lock) : [])] : [],
-        curves: f.model !== "" && f.gpu !== "" ? curves(rows) : undefined,
-        matches: f.engine !== "" && f.versus !== "" ? matches(rows, f.engine, f.versus) : [],
+        rows: rows.length, boards: boards(cat, f, wide), by, choices: by !== "" ? [...choices(rows, by, f, base, lock), ...(by === "model" && f.vramMaxGb > 0 ? fitting(cat, f, rows, base, lock) : [])] : [],
+        curves: f.model !== "" && f.gpu !== "" ? curves(wide) : undefined,
+        matches: f.engine !== "" && f.versus !== "" ? matches(wide, f.engine, f.versus) : [],
         link: `${context.origin ?? ""}${filterHref({ f, base, lock })}`
     };
 }
@@ -102,13 +104,13 @@ export function roof(value: f64): f64 {
 }
 function curves(rows: Vec<RunView>): Option<Curves> {
     const some = rows.filter(v => v.run.slots > 1 && v.run.workload === `parallel-${v.run.slots}x` && v.run.decodeAggX10 > 0 && v.run.status !== "flagged");
-    const engines = setups(some);
+    const computer = computerFor(some); const engines = setups(some, computer); const effort = some.some(v => effortOf(v.run) !== "");
     // The axis has only the numbers of users that a line shows.
     const counts = [...new Set<i64>([...engines.values()].flatMap(own => [...own.keys()]))].toSorted((a, b) => a < b);
     if (counts.length < 2) { return undefined; }
-    const together = chart("All users together, tokens/s", engines, counts, v => v.run.decodeAggX10);
-    const each = chart("Each user, tokens/s", engines, counts, v => v.run.decodeSoloX10);
-    return { charts: [together, each].filter(c => c.lines.length > 0), names: together.lines, above: above(some, engines, counts) };
+    const together = chart("All users together, tokens/s", engines, counts, computer, effort, v => v.run.decodeAggX10);
+    const each = chart("Each user, tokens/s", engines, counts, computer, effort, v => v.run.decodeSoloX10);
+    return { charts: [together, each].filter(c => c.lines.length > 0), names: together.lines, above: above(some, engines, counts), computer };
 }
 function above(rows: Vec<RunView>, engines: Map<string, Map<i64, RunView>>, counts: Vec<i64>): Vec<RunView> {
     let best = new Map<string, RunView>();
@@ -119,10 +121,14 @@ function above(rows: Vec<RunView>, engines: Map<string, Map<i64, RunView>>, coun
     }
     return [...best.values()].toSorted((a, b) => a.run.decodeAggX10 > b.run.decodeAggX10);
 }
+/** The reasoning effort of R in words. SOME: another run beside it sets one, so a run that does not must say so. */
+export function effortWords(r: BenchRun, some: bool): string {
+    const effort = effortOf(r); return effort !== "" ? `${effort} reasoning effort` : !some ? "" : r.command === "" ? "reasoning effort not given" : "reasoning effort not set";
+}
 /** What a line holds still while the number of users grows. */
-function setupOf(v: RunView): string { return [v.run.engineVersion, v.run.quant, v.run.draftMethod, v.run.submitter, isRanked(v.run) ? "ranked" : "other"].join("|"); }
-/** The set-up that stands for each engine, by its number of users: a ranked set-up before another, then the one with the most numbers of users, then the fastest. */
-function setups(rows: Vec<RunView>): Map<string, Map<i64, RunView>> {
+function setupOf(v: RunView): string { return [v.run.engineVersion, v.run.quant, v.run.draftMethod, v.run.submitter, computerOf(v.run), effortOf(v.run), isRanked(v.run) ? "ranked" : "other"].join("|"); }
+/** The set-up that stands for each engine, by its number of users: one that ran on COMPUTER before another, then the one with the most numbers of users, then the fastest. */
+function setups(rows: Vec<RunView>, computer: string): Map<string, Map<i64, RunView>> {
     let all = new Map<string, Map<i64, RunView>>();
     for (const v of rows) {
         const key = `${v.engine.slug}|${setupOf(v)}`; let own = all.get(key) ?? new Map<i64, RunView>(); const held = own.get(v.run.slots);
@@ -134,13 +140,13 @@ function setups(rows: Vec<RunView>): Map<string, Map<i64, RunView>> {
     for (const own of all.values()) {
         const slug = [...own.values()][0].engine.slug; const held = engines.get(slug);
         if (held === undefined) { engines.set(slug, own); continue; }
-        const mine = isRanked([...own.values()][0].run); const theirs = isRanked([...held!.values()][0].run);
+        const mine = gapTo([...own.values()][0], computer) === ""; const theirs = gapTo([...held!.values()][0], computer) === "";
         if (mine !== theirs ? mine : own.size() !== held!.size() ? own.size() > held!.size() : total(own) > total(held!)) { engines.set(slug, own); }
     }
     return engines;
 }
 /** One line for each of ENGINES. */
-function chart(title: string, engines: Map<string, Map<i64, RunView>>, counts: Vec<i64>, value: (v: RunView) => i64): Chart {
+function chart(title: string, engines: Map<string, Map<i64, RunView>>, counts: Vec<i64>, computer: string, effort: bool, value: (v: RunView) => i64): Chart {
     const lo = Math.log2(f64(counts[0])); const hi = Math.log2(f64(counts[counts.length - 1]));
     const x = (users: i64): i64 => LEFT + 8 + i64(Math.round((Math.log2(f64(users)) - lo) / (hi - lo) * f64(RIGHT - LEFT - 16)));
     const top = roof([...engines.values()].flatMap(own => [...own.values()]).reduce((most, v) => Math.max(most, f64(value(v)) / 10.0), 1.0));
@@ -150,7 +156,7 @@ function chart(title: string, engines: Map<string, Map<i64, RunView>>, counts: V
         const dots = [...own.values()].filter(v => value(v) > 0).map((v): Dot => ({ x: x(v.run.slots), y: y(f64(value(v)) / 10.0), users: v.run.slots, value: value(v), view: v })).toSorted((a, b) => a.users < b.users);
         if (dots.length === 0) { continue; }
         const run = dots[0].view.run;
-        lines.push({ engine: dots[0].view.engine.name, setup: [run.engineVersion, run.quant, ["", "none", "auto"].includes(run.draftMethod.toLowerCase()) ? "" : run.draftMethod].filter(word => word !== "").join(", "), ranked: isRanked(run), slot: COLORED.indexOf(slug) + 1, path: dots.map((d, i) => `${i === 0 ? "M" : "L"}${d.x} ${d.y}`).join(" "), dots, labelX: dots[dots.length - 1].x + 10, labelY: dots[dots.length - 1].y });
+        lines.push({ engine: dots[0].view.engine.name, setup: [run.engineVersion, run.quant, ["", "none", "auto"].includes(run.draftMethod.toLowerCase()) ? "" : run.draftMethod.replace("DFlash2", "DFlash 2"), effortWords(run, effort)].filter(word => word !== "").join(", "), gap: gapTo(dots[0].view, computer), slot: COLORED.indexOf(slug) + 1, path: dots.map((d, i) => `${i === 0 ? "M" : "L"}${d.x} ${d.y}`).join(" "), dots, labelX: dots[dots.length - 1].x + 10, labelY: dots[dots.length - 1].y });
     }
     lines.sort((a: Line, b: Line): bool => a.dots.length !== b.dots.length ? a.dots.length > b.dots.length : a.engine < b.engine);
     lines = lines.slice(0, MOST_LINES).toSorted((a, b) => a.labelY < b.labelY);
@@ -165,24 +171,24 @@ function chart(title: string, engines: Map<string, Map<i64, RunView>>, counts: V
 
 /** The work that the engines A and B both did on one machine with one model, each with its best run. */
 function matches(rows: Vec<RunView>, a: string, b: string): Vec<Match> {
-    let own = new Map<string, RunView>(); let keys: Vec<string> = [];
+    let groups = new Map<string, Vec<RunView>>();
     for (const v of rows) {
-        const measure = measureOf(v); if (valueOf(v, measure) <= 0) { continue; }
-        const key = `${v.model.slug}|${v.hw.slug}|${v.run.workload}|${v.run.slots}`; const held = own.get(`${v.engine.slug} ${key}`);
-        if (!keys.includes(key)) { keys.push(key); }
-        const wins = held === undefined || (isRanked(v.run) !== isRanked(held!.run) ? isRanked(v.run) : better(valueOf(v, measure), valueOf(held!, measure), measure));
-        if (wins) { own.set(`${v.engine.slug} ${key}`, v); }
+        if (v.run.status === "flagged" || valueOf(v, measureOf(v)) <= 0) { continue; }
+        const key = `${v.model.slug}|${v.hw.slug}|${v.run.workload}|${v.run.slots}`; let some = groups.get(key) ?? []; some.push(v); groups.set(key, some);
     }
     let out: Vec<Match> = [];
-    for (const key of keys) {
-        const left = own.get(`${a} ${key}`); const right = own.get(`${b} ${key}`);
+    for (const some of groups.values()) {
+        // Runs of one computer first: only they say how many times faster an engine is.
+        const measure = measureOf(some[0]); const two = some.filter(v => v.engine.slug === a || v.engine.slug === b); const computer = computerFor(two);
+        const best = (engine: string): Option<RunView> => two.filter(v => v.engine.slug === engine && (computer === "" || gapTo(v, computer) === "")).toSorted((p, q) => better(valueOf(p, measure), valueOf(q, measure), measure)).at(0);
+        const left = best(a); const right = best(b);
         if (left === undefined || right === undefined) { continue; }
-        const measure = measureOf(left!); const x = valueOf(left!, measure); const y = valueOf(right!, measure);
+        const x = valueOf(left!, measure); const y = valueOf(right!, measure);
         const wins = better(x, y, measure); const even = level(x, y);
         out.push({
             work: workloadLabel(left!.run.workload), model: left!.model.name, machine: gpuShortLabel(left!.hw), measure, a: left!, b: right!,
             first: even ? "" : wins ? left!.engine.name : right!.engine.name, times: even ? 0.0 : f64(Math.maxI64(x, y)) / f64(Math.minI64(x, y)),
-            fair: isRanked(left!.run) && isRanked(right!.run)
+            fair: computer !== "", gaps: computer !== "" ? [] : [left!, right!].filter(v => gapTo(v, "") !== "").map(v => `${v.engine.name}: ${gapTo(v, "")}`)
         });
     }
     const order = workloads().map(each => each.id);
