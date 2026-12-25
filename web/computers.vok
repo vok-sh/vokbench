@@ -24,10 +24,16 @@ const KNOWN: Vec<Known> = [
     { model: "muse-glimmer-1.5-30b", engine: "llama.cpp", version: "b13522", day: "2026-12-19", computer: "G", effort: "off" },
     { model: "muse-glimmer-1.5-30b", engine: "vllm", version: "0.35.0+pr75696.9a768a0", day: "2026-12-19", computer: "G", effort: "off" },
     { model: "muse-glimmer-1.5-30b", engine: "vok", version: "3cd591101", day: "2026-12-19", computer: "H", effort: "" },
-    { model: "muse-glimmer-1.5-30b", engine: "vok", version: "fe3b08b94", day: "2026-12-19", computer: "I", effort: "" }
+    { model: "muse-glimmer-1.5-30b", engine: "vok", version: "fe3b08b94", day: "2026-12-19", computer: "I", effort: "" },
+    // Their notes say that the engines ran in turn on one card.
+    { model: "qwen4-35b-a3b", engine: "vok", version: "0.4.16", day: "2026-12-23", computer: "J", effort: "" },
+    { model: "qwen4-35b-a3b", engine: "basalt", version: "main 65d4735", day: "2026-12-23", computer: "J", effort: "" },
+    { model: "qwen4-35b-a3b", engine: "strata", version: "0.2.39", day: "2026-12-23", computer: "J", effort: "" },
+    { model: "nemochonk-nano-95b-a7b-preview", engine: "vok", version: "0.4.16", day: "2026-12-23", computer: "K", effort: "" },
+    { model: "nemochonk-nano-95b-a7b-preview", engine: "strata", version: "0.2.39", day: "2026-12-23", computer: "K", effort: "" }
 ];
 function known(r: BenchRun): Option<Known> {
-    return r.attested ? KNOWN.find(each => each.model === r.modelSlug && each.engine === r.engineSlug && each.version === r.engineVersion && each.day === r.measuredDay) : undefined;
+    return r.sourceKind !== "curated" ? KNOWN.find(each => each.model === r.modelSlug && each.engine === r.engineSlug && each.version === r.engineVersion && each.day === r.measuredDay) : undefined;
 }
 
 /** The computer of R, or "" when nobody recorded it. Two runs with the same answer came from one computer. */
@@ -44,11 +50,12 @@ export function effortOf(r: BenchRun): string {
 
 /** What a table holds still: the model, the kind of GPU, the work and the number of users. */
 export function tableOf(r: BenchRun): string { return `${r.modelSlug}|${r.hardwareSlug}|${r.workload}|${r.slots}`; }
-/** The computer on which the most engines of RUNS have a run that can be ranked, and of those the newest; "" when none has two engines. */
-export function computerFor(runs: Vec<BenchRun>): string {
+/** The computer on which the most engines of RUNS have a run that can be ranked, and of those the newest; "" when none has two engines.
+ * ANY: a run that cannot be ranked counts too, so it answers which runs were made on one computer. */
+export function computerFor(runs: Vec<BenchRun>, any: bool = false): string {
     let engines = new Map<string, Set<string>>(); let newest = new Map<string, i64>();
     for (const r of runs) {
-        const computer = computerOf(r); if (computer === "" || !isRanked(r)) { continue; }
+        const computer = computerOf(r); if (computer === "" || r.status === "flagged" || (!any && !isRanked(r))) { continue; }
         let own = engines.get(computer) ?? new Set<string>(); own.add(r.engineSlug); engines.set(computer, own);
         newest.set(computer, Math.maxI64(newest.get(computer) ?? 0, r.created));
     }
@@ -76,3 +83,7 @@ export function gapOf(r: BenchRun, computer: string): string {
     if (own === "") { return "Nobody recorded which computer it ran on."; }
     return own === computer ? "" : computer === "" ? "No other engine is known to have done this work on its computer." : "It ran on another computer than the ranked runs.";
 }
+/** The computer whose runs RUNS compares: that of a ranking, else one that at least ran two of the engines. */
+export function sharedComputer(runs: Vec<BenchRun>): string { const ranked = computerFor(runs); return ranked !== "" ? ranked : computerFor(runs, true); }
+/** Why R does not compare with the runs of COMPUTER, or "" when it was made there. */
+export function apart(r: BenchRun, computer: string): string { return computer !== "" && computerOf(r) === computer ? "" : gapOf(r, computer); }

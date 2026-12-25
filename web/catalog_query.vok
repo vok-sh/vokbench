@@ -333,7 +333,8 @@ export function catalogMeta(context: Table.Context, catOpt: Option<Catalog> = un
 
     let active: Vec<RunView> = [];
     for (const r of cat.runs) { if (r.status !== "removed") { active.push(hydrate(cat, r)); } }
-    let gpus = facets(active, "gpu");
+    // Those with a page: a GPU whose runs are all replaced or under review has none.
+    let gpus = facets(filterRuns(cat, entityFilter("", "")), "gpu");
     gpus.sort((a, b) => a.label < b.label);
     const contributors = facets(active, "user").length;
     return { models, engines, allEngines, gpus, contributors, quants, totalRuns, makersRuns, verifiedRuns, labRuns, attestedRuns, citedRuns, exactRuns, communityRuns, flaggedRuns };

@@ -164,5 +164,5 @@ export function indexLede(kind: string): string {
     if (kind === "model") { return "Open a model to see how fast each engine runs it."; }
     if (kind === "engine") { return "Open an engine to see its runs, and what it is good and bad at."; }
     if (kind === "gpu") { return "Open a GPU to see which engine is fastest on it."; }
-    return "The people who sent a run, and the people whose published numbers we quote.";
+    return "The people who sent a run, and the people whose published numbers we quote. The counts leave out runs that a newer version replaced.";
 }

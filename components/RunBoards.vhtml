@@ -5,7 +5,7 @@
 import * as Text from "vok/text";
 import {workloads, workloadLabel, measuredByUs, conditionLabel, parseConditions} from "../web/schema.vok";
 import {RunView, CatalogMeta, entityHref, fmtTpsShort, userHandle} from "../web/catalog_query.vok";
-import {computerOf, effortOf, gapOf} from "../web/computers.vok";
+import {apart, computerOf, effortOf} from "../web/computers.vok";
 import {Board, Boards, Entry, better, level, valueOf} from "../web/ranking.vok";
 import {Asked, osOptions, backendOptions, displaySourceText, filterHref, hasActiveFilters, hiddenChoices, memorySizes, plural, runHref} from "../web/format.vok";
 import {Choice, Curves, Match, Shown, WIDTH, HEIGHT, LEFT, RIGHT, BOTTOM, effortWords} from "../web/answers.vok";
@@ -147,9 +147,9 @@ function keptWords(v: RunView): string {
 </template>
 
 <template fn="charts(c: Curves)">
-    <p class="hint">{c.computer !== "" ? "Solid lines ran on one computer: compare those. A dashed line does not compare with them." : "No two of these engines are known to have run on one computer, so every line is dashed."}</p>
+    <p class="hint">{c.computer !== "" ? "Solid lines ran on one computer: compare those. A dashed line does not compare with them." : "No two of these engines are known to have run on one computer, so every line is dashed."}{c.unranked.length > 0 ? " The solid lines are not ranked all the same: " + c.unranked.map(why => small(why)).join(" ") : ""}</p>
     <p each={why of dashed(c)} class="hint">{"Dashed: " + why}</p>
-    <p if={c.above.length > 0} class="hint">Faster in another set-up than the line shows: <template each={v, i of c.above}>{i > 0 ? "; " : ""}<a href={runHref(v.run)}>{`${v.engine.name} ${v.run.engineVersion} ${fmtTpsShort(v.run.decodeAggX10)} with ${v.run.slots} users`}</a>{gapOf(v.run, c.computer) === "" ? "" : ` (${small(gapOf(v.run, c.computer)).replace(".", "")})`}</template>.</p>
+    <p if={c.above.length > 0} class="hint">Faster in another set-up than the line shows: <template each={v, i of c.above}>{i > 0 ? "; " : ""}<a href={runHref(v.run)}>{`${v.engine.name} ${v.run.engineVersion} ${fmtTpsShort(v.run.decodeAggX10)} with ${v.run.slots} users`}</a>{apart(v.run, c.computer) === "" ? "" : ` (${small(apart(v.run, c.computer).split(". ")[0].withoutSuffix("."))})`}</template>.</p>
     <div class="c-charts"><figure each={g of c.charts}>
         <figcaption>{g.title}</figcaption>
         <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} role="img" aria-label={g.title + " by number of users. The tables below hold the same numbers."}>
