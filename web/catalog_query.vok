@@ -33,6 +33,8 @@ export type Filter = {
     q: string;
     model: string;
     engine: string;
+    /** A second engine, to set beside `engine`. */
+    versus: string;
     gpu: string;
     gpuCountMin: i64;
     vramMinGb: i64;
@@ -141,16 +143,6 @@ export function fmtMib(mib: i64): string {
         return `${tenths / 10}.${tenths % 10} GiB`;
     }
     return `${mib} MiB`;
-}
-
-export function fmtCtxShort(tokens: i64): string {
-    if (tokens <= 0) { return ""; }
-    if (tokens >= 1000000) {
-        const m = (tokens + 524288) / 1048576;
-        return `${Math.maxI64(1, m)}M`;
-    }
-    if (tokens >= 1024) { return `${(tokens + 512) / 1024}K`; }
-    return `${tokens}`;
 }
 
 export function engineBaseName(cat: Catalog, e: BenchEngine): string {
@@ -374,7 +366,7 @@ export function summarize(rows: Vec<RunView>): EntityStats {
 
 export function entityFilter(kind: string, key: string): Filter {
     return {
-        q: "", model: kind === "model" ? key : "", engine: kind === "engine" ? key : "",
+        q: "", model: kind === "model" ? key : "", engine: kind === "engine" ? key : "", versus: "",
         gpu: kind === "gpu" ? key : "", gpuCountMin: 0, vramMinGb: 0, vramMaxGb: 0,
         os: "", backend: "", quant: "", workload: "", source: "", user: kind === "user" ? key : "",
         verifiedOnly: false, exactOnly: false, allVersions: false, scope: "", track: "", engineKind: "", sort: ""
@@ -542,7 +534,7 @@ export function filterRuns(cat: Catalog, f: Filter): Vec<RunView> {
         if (trackLo === "standard" && !isStandardRankTrack(rTrack)) { continue; }
         if ((trackLo === "suite" || trackLo === "serving" || trackLo === "kernel" || trackLo === "custom") && rTrack !== trackLo) { continue; }
         if (f.model !== "" && r.modelSlug !== f.model) { continue; }
-        if (f.engine !== "" && r.engineSlug !== f.engine) { continue; }
+        if (f.engine !== "" && r.engineSlug !== f.engine && (f.versus === "" || r.engineSlug !== f.versus)) { continue; }
         if (f.workload !== "" && r.workload !== f.workload) { continue; }
         if (f.source !== "" && r.sourceKind !== f.source) { continue; }
         if (userLo !== "" && userHandle(r).toLowerCase() !== userLo) { continue; }

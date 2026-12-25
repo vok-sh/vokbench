@@ -4,17 +4,17 @@
 import * as Http from "vok/http";
 import * as Pages from "@vok/app/pages";
 import * as Input from "../../../web/input.vok";
-import * as Ranking from "../../../web/ranking.vok";
+import * as Answers from "../../../web/answers.vok";
 import * as EntityView from "../../../components/EntityView.vhtml";
 
 export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
 
 const key = params.get("key");
-const data = Ranking.loadEntity(
+const data = Answers.loadEntity(
     context, "engine", key,
     Input.filterFromQuery(Http.queryOf(request), context.scoped!)
 );
 </script>
 <title>{data !== undefined ? data!.entity.title + " · VokBench" : "Engine not found · VokBench"}</title>
-<template if={data !== undefined}>{EntityView.entityBody(data!.meta, data!.entity, data!.f, data!.rows, data!.boards)}</template>
+<template if={data !== undefined}>{EntityView.entityBody(data!.meta, data!.entity, data!.f, data!.shown)}</template>
 <template if={data === undefined}>{EntityView.notFoundSection("404 · Not Found", "Engine not found", `No engine named "${key}" has benchmark runs on VokBench.`)}</template>

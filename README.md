@@ -5,24 +5,18 @@
 
 # VokBench
 
-**VokBench** ([bench.vok.sh](https://bench.vok.sh)) compares programs that run language models. The makers of [Vok](https://github.com/vok-sh/vok) run it, and Vok is one of the engines. The records of other areas (`vok.bench.v1`, `/api/v1/records`) are kept and served as they are; their comparison pages are off the site until every number and word in them is checked.
+**VokBench** ([bench.vok.sh](https://bench.vok.sh)) answers which LLM engine, language, database or agent to choose, from measurements that anybody can repeat. The makers of [Vok](https://github.com/vok-sh/vok) run it, and Vok is one of the products on it.
 
-Anyone measures a server with `vok bench` and sends the result in.
+The site is one program, written in Vok.
 
-Written end-to-end in [Vok](https://github.com/vok-sh/vok) (Apache-2.0) as a single native binary with zero Python dependencies.
+## What is on it
 
-## Features
+- **Comparisons** (`/compare/...`): each is one run of `vok bench` on one machine, at least three times for each product, with the day, the machine, the versions and the command. What nobody measured says "not measured", never 0. A comparison without such a run is not on the site.
+- **LLM runs** (`/llm`): choose a model and a GPU. An engine has a place only among runs of the same model, machine, work and number of users, and only when the signed tool measured it and it says its version, its number format and its command. The same page shows what runs in a given memory, how the speed changes with the number of users, and two engines side by side. The other runs stand below, each with the reason. Each table says how many of its runs the makers of Vok sent.
+- **Pages** for each model, engine, GPU and sender, and one for each run.
+- **Sending a run** (`/submit`): sign in with GitHub and use `vok bench`. Nobody types a number. The site asks the model new questions and checks that tokens, times and speeds agree.
 
-- **Attested Official-Tool Submissions**: No manual raw-number web form. Every submission to the public leaderboard requires **GitHub authentication** (`read:user`, zero repository access) and a **4-layer live challenge attestation** (`POST /api/v1/challenge` single-use HMAC nonce, server wall-clock elapsed check, dynamic arithmetic/JSON/NIAH correctness gates, and SSE telemetry coherence), paired with **3× outlier auto-quarantine** and moderation review.
-- **Automatic Config Deduplication & Version History**: Re-running the same configuration on the same `engine_version` updates the existing row in place (slot-key upsert). Upgrading to a new `engine_version` creates a distinct row, while the default leaderboard shows the latest version per config with an optional `"Show older versions"` view.
-- **Explicit Provenance**: Official-tool runs display the authenticated GitHub `@username` and avatar; curated internet benchmarks (Reddit, GitHub, vendor reports) require an explicit source label and clickable source URL.
-- **Public Leaderboard & Engine Advisor (`vokbench serve`)**:
-  - Zero-reload SPA morphing UI powered by `@vok/app` with fixed table geometry (zero scroll jump, zero column jitter)
-  - One run explorer (**Runs Table** + **Hardware × Engine Matrix**) on the leaderboard and on every entity page
-  - Entity pages with an index each: `/models/<slug>`, `/engines/<slug>`, `/gpus/<slug>`, and contributor pages `/users/<github-login>` (with the GitHub link)
-  - One link rule: an entity name opens its page, a metric opens its run (`/runs/<id>`), an attribute (quant, workload, OS, backend, source) filters the current list
-  - **Engine Advisor** (`/advisor`), **Methodology & API** (`/methodology`), and the official-tool **Submit** hub (`/submit`)
-  - **Zero-Deploy DB Catalog Sync** (`vokbench sync <catalog.json>` / `/api/v1/admin/catalog`) so models, engines, hardware, and curated runs update live in SQLite without rebuilding or restarting the server
+[How we measure](https://bench.vok.sh/methodology) says all of this in full.
 
 ## Quick Start
 
@@ -54,7 +48,7 @@ All `/api/*` endpoints include `Access-Control-Allow-Origin: *`:
 
 | Method & Route | Description |
 | --- | --- |
-| `GET /api/v1/runs` | Filterable, sortable JSON leaderboard (`model`, `engine`, `gpu`, `user`, `os`, `backend`, `workload`, `verified`, `exact`, `versions`, `sort`); `model`, `engine`, `gpu`, and `user` take the keys of the entity page URLs |
+| `GET /api/v1/runs` | The runs (`model`, `engine`, `gpu`, `user`, `os`, `backend`, `quant`, `workload`, `scope`, `versions`, `sort`); `not_ranked` says why a run has no place; `model`, `engine`, `gpu`, and `user` take the keys of the entity page URLs |
 | `GET /api/v1/runs/ID/document` | One run in the format of `vok bench` (`vok.bench.v1`) |
 | `POST /api/v1/challenge` | Issue a single-use HMAC live attestation challenge (nonce + dynamic correctness gates) |
 | `POST /api/v1/runs` | Submit a run of `vok bench` as its document (requires `Authorization: Bearer t....` + live challenge proof) |
@@ -64,9 +58,8 @@ All `/api/*` endpoints include `Access-Control-Allow-Origin: *`:
 | `DELETE /api/v1/admin/records/SUITE` | Admin: take a suite off the pages; its records stay in the database |
 | `GET /api/v1/admin/catalog` | Admin-only live DB catalog snapshot (models, engines, hardware, runs) |
 | `POST /api/v1/admin/catalog` | Admin-only declarative DB catalog upsert/removal (`vokbench sync <catalog.json>`) with zero redeploy |
-| `GET /api/v1/meta` | Canonical models, engines, workloads, and aggregate counts |
-| `GET /api/v1/advisor?model=qwen4-35b-a3b` | Ranked engine recommendations with relative throughput and launch commands |
-| `GET /api/v1/summary` | Compact hardware summary grouped by GPU/engine/model |
+| `GET /api/v1/meta` | The models, the engines, the kinds of work and the counts |
+| `GET /api/v1/summary` | One row for each machine, model and engine |
 | `POST /api/v1/auth/github-token` | Exchange a GitHub OAuth / `gh` access token for a revocable VokBench `t.*` API token |
 | `POST /api/v1/auth/cli/start` | Start the sign-in of an older client; `vok bench login` uses `/oauth/device_authorization` |
 | `POST /api/v1/runs/{id}/flag` | Submit an accuracy or abuse report |
@@ -89,9 +82,11 @@ vokbench/
 │   ├── _layout.vhtml      # Shared VokBench chrome & navigation wrapper
 │   ├── _error.vhtml       # Custom 500 error page
 │   ├── 404.vhtml          # Custom 404 page
-│   ├── index.vhtml        # Leaderboard home page (/)
-│   ├── advisor.vhtml      # Engine Advisor (/advisor)
-│   ├── methodology.vhtml  # Suite methodology & REST API docs (/methodology)
+│   ├── index.vhtml        # The first page: the first comparison that has measurements, else the LLM runs
+│   ├── compare/           # The comparisons (/compare/KEY)
+│   ├── llm.vhtml          # The LLM runs (/llm)
+│   ├── advisor.vok        # The old address of the advisor: a redirect to /llm
+│   ├── methodology.vhtml  # How we measure, and the API (/methodology)
 │   ├── (entities)/        # Entity index & detail pages (/models, /engines, /gpus, /users)
 │   ├── runs/[id].vhtml    # Run detail, flagging & moderation (/runs/{id})
 │   ├── submit/            # Authenticated CLI token management (/submit)
@@ -99,7 +94,7 @@ vokbench/
 │   ├── auth/              # GitHub login, CLI device flow & /monitor token handoff
 │   ├── health.vok         # Health endpoint (/health)
 │   └── api/v1/            # REST API endpoints (/api/v1/*)
-├── components/            # Shared VHTML UI components (BenchChrome, Conditions, EntityView, Explorer)
+├── components/            # Shared VHTML UI components (BenchChrome, CompareView, RunBoards, EntityView, Conditions)
 ├── public/                # Static installer script (install.sh) & SVG brand assets
 ├── web/
 │   ├── schema.vok         # Normalized VokModel @Table definitions & physics-based run classification
@@ -111,7 +106,10 @@ vokbench/
 │   ├── normalize.vok      # Canonical slug normalization, slot-key hashing & DB-aware run classification
 │   ├── catalog.vok        # Declarative JSON catalog sync & round-trip exporter (/api/v1/admin/catalog)
 │   ├── catalog_query.vok  # Typed catalog loading, filtering & entity URL helpers
-│   ├── analytics.vok      # Hardware × Engine matrix, Pareto frontier, peer runs & Engine Advisor ranking
+│   ├── answers.vok        # What fits a memory, the speed by number of users, two engines side by side
+│   ├── ranking.vok        # The tables of LLM runs: who has a place, and why the others have none
+│   ├── comparisons.vok    # The comparisons, made from the records of `vok bench`
+│   ├── records.vok        # The records of `vok bench` that an admin publishes
 │   ├── seed.vok           # Compile-time loader applying data/engines.json + data/catalog.json via applyCatalog
 │   ├── store.vok          # Bootstrap, JSON/JSONL import, slot-key upsert, outlier flagging, moderation
 │   ├── ingest.vok         # Shared transactional attested submission & telemetry validation helper
@@ -121,7 +119,7 @@ vokbench/
 │   ├── theme.vok          # Design tokens & leaderboard CSS theme layer
 │   └── server.vok         # VokApp Pages.appOn composition root, CORS/throttling, OAuth & hosted entrypoint
 ├── tests/                 # The site, a run sent by `vok bench` itself, and real Chrome CDP browser E2E tests
-└── docs/                  # Suite methodology and self-hosting guide
+└── docs/                  # Self-hosting guide
 ```
 
 ## Testing

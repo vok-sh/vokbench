@@ -1,0 +1,178 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// What a list of LLM runs answers beside its rankings: what runs on this GPU or in this memory, how the speed changes with
+// the number of users, and two engines side by side.
+import * as Pages from "@vok/app/pages";
+import * as Table from "@vok/app/table";
+import * as Model from "@vok/model/model";
+import {isRanked, workloadLabel, workloads} from "./schema.vok";
+import {Catalog, CatalogMeta, EntityPage, Filter, RunView, catalogMeta, entityHref, entityPage, filterRuns, fmtTpsShort, gpuShortLabel, gpuSlug, loadCatalog} from "./catalog_query.vok";
+import {Boards, Measure, boards, better, level, measureOf, valueOf} from "./ranking.vok";
+import {filterHref} from "./format.vok";
+
+/** One model of a GPU, or one GPU of a model: the fastest run for one user and for many. */
+export type Choice = { name: string; href: string; memory: string; used: i64; one: Option<RunView>; many: Option<RunView>; size: i64; };
+/** One engine in the two charts of users. */
+export type Dot = { x: i64; y: i64; users: i64; value: i64; view: RunView; };
+export type Line = { engine: string; slot: i64; path: string; dots: Vec<Dot>; labelX: i64; labelY: i64; };
+export type Tick = { at: i64; text: string; };
+export type Chart = { title: string; lines: Vec<Line>; across: Vec<Tick>; up: Vec<Tick>; };
+/** The charts of a model on a machine. `ours`: made from runs with a place, else from numbers without one. */
+export type Curves = { charts: Vec<Chart>; ours: bool; names: Vec<Line>; };
+/** One kind of work that both engines did. `times` 0: they are level. */
+export type Match = { work: string; model: string; machine: string; measure: Measure; a: RunView; b: RunView; first: string; times: f64; fair: bool; };
+export type Shown = { rows: i64; boards: Boards; choices: Vec<Choice>; by: string; curves: Option<Curves>; matches: Vec<Match>; link: string; };
+
+export const WIDTH: i64 = 460;
+export const HEIGHT: i64 = 270;
+export const LEFT: i64 = 52;
+export const RIGHT: i64 = 356;
+export const TOP: i64 = 14;
+export const BOTTOM: i64 = 226;
+/** A chart with more lines than this cannot be read; the tables hold every engine. */
+const MOST_LINES = 6;
+/** The engines that have a color of their own, in the order of the palette: a filter never gives an engine another color. */
+const COLORED = ["vok", "vllm", "sglang", "llama.cpp", "strata", "basalt", "exllamav3", "tensorfold"];
+
+/** Everything the page at BASE shows of CAT for F. ORIGIN is the site's address, for the link to share. */
+export function shown(context: Table.Context, cat: Catalog, f: Filter, base: string, lock: string): Shown {
+    const rows = filterRuns(cat, f); const by = f.model === "" ? "model" : f.gpu === "" ? "gpu" : "";
+    return {
+        rows: rows.length, boards: boards(cat, f, rows), by, choices: by !== "" ? choices(rows, by, f, base, lock) : [],
+        curves: f.model !== "" && f.gpu !== "" ? curves(rows) : undefined,
+        matches: f.engine !== "" && f.versus !== "" ? matches(rows, f.engine, f.versus) : [],
+        link: `${context.origin ?? ""}${filterHref({ f, base, lock })}`
+    };
+}
+
+/** Whether A answers "what is fastest" before B: a run with a place, then plain text before text that is easy to guess, then the speed. */
+function before(a: RunView, b: RunView, measure: Measure): bool {
+    if (isRanked(a.run) !== isRanked(b.run)) { return isRanked(a.run); }
+    if (plain(a) !== plain(b)) { return plain(a); }
+    return valueOf(a, measure) > valueOf(b, measure);
+}
+function plain(v: RunView): bool { return ["solo-conv", "solo-prose", `parallel-${v.run.slots}x`].includes(v.run.workload); }
+function choices(rows: Vec<RunView>, by: string, f: Filter, base: string, lock: string): Vec<Choice> {
+    let groups = new Map<string, Vec<RunView>>();
+    for (const v of rows) {
+        const key = by === "model" ? v.model.slug : gpuSlug(v.hw.gpuModel);
+        let some = groups.get(key) ?? []; some.push(v); groups.set(key, some);
+    }
+    let out: Vec<Choice> = [];
+    for (const [key, some] of groups.entries()) {
+        let one: Option<RunView> = undefined; let many: Option<RunView> = undefined; let used: i64 = 0; let least = some[0].hw.vramTotalMib; let most = least;
+        for (const v of some) {
+            const m = measureOf(v);
+            if (m === "one" && v.run.decodeSoloX10 > 0 && (one === undefined || before(v, one!, m))) { one = v; }
+            if (m === "all" && v.run.decodeAggX10 > 0 && (many === undefined || before(v, many!, m))) { many = v; }
+            if (v.run.vramUsedMib > 0 && (used === 0 || v.run.vramUsedMib < used)) { used = v.run.vramUsedMib; }
+            least = Math.minI64(least, v.hw.vramTotalMib); most = Math.maxI64(most, v.hw.vramTotalMib);
+        }
+        const gb = (mib: i64): string => mib > 0 ? `${(mib + 512) / 1024} GB` : "not given";
+        out.push({
+            name: by === "model" ? some[0].model.name : some[0].hw.gpuModel,
+            href: filterHref({ f: by === "model" ? { ...f, model: key } : { ...f, gpu: key }, base, lock }),
+            memory: gb(least) === gb(most) ? gb(least) : `${gb(least)} to ${gb(most)}`, used, one, many,
+            size: by === "model" ? some[0].model.paramsTotalM : most
+        });
+    }
+    out.sort((a, b) => a.size !== b.size ? a.size > b.size : a.name < b.name);
+    return out;
+}
+
+/** A round number at or above VALUE for the top of an axis. */
+export function roof(value: f64): f64 {
+    const step = Math.pow(10.0, Math.floor(Math.log10(Math.max(1.0, value))));
+    for (const m of [1.0, 2.0, 4.0, 5.0, 8.0]) { if (value <= m * step) { return m * step; } }
+    return 10.0 * step;
+}
+function curves(rows: Vec<RunView>): Option<Curves> {
+    const loaded = rows.filter(v => v.run.slots > 1 && v.run.workload === `parallel-${v.run.slots}x` && v.run.decodeAggX10 > 0);
+    const placed = loaded.filter(v => isRanked(v.run));
+    for (const some of [placed, loaded]) {
+        const counts = [...new Set<i64>(some.map(v => v.run.slots))].toSorted((a, b) => a < b);
+        if (counts.length < 2) { continue; }
+        const together = chart("All users together, tokens/s", some, counts, v => v.run.decodeAggX10);
+        const each = chart("Each user, tokens/s", some, counts, v => v.run.decodeSoloX10);
+        return { charts: [together, each].filter(c => c.lines.length > 0), ours: placed.length > 0 && some.length === placed.length, names: together.lines };
+    }
+    return undefined;
+}
+/** The fastest run of each engine at each number of users, as lines. */
+function chart(title: string, rows: Vec<RunView>, counts: Vec<i64>, value: (v: RunView) => i64): Chart {
+    let engines = new Map<string, Map<i64, RunView>>();
+    for (const v of rows) {
+        if (value(v) <= 0) { continue; }
+        let own = engines.get(v.engine.slug) ?? new Map<i64, RunView>(); const held = own.get(v.run.slots);
+        if (held === undefined || value(v) > value(held!)) { own.set(v.run.slots, v); }
+        engines.set(v.engine.slug, own);
+    }
+    const lo = Math.log2(f64(counts[0])); const hi = Math.log2(f64(counts[counts.length - 1]));
+    const x = (users: i64): i64 => LEFT + 8 + i64(Math.round((Math.log2(f64(users)) - lo) / (hi - lo) * f64(RIGHT - LEFT - 16)));
+    const top = roof(rows.reduce((most, v) => Math.max(most, f64(value(v)) / 10.0), 1.0));
+    const y = (v: f64): i64 => BOTTOM - i64(Math.round(v / top * f64(BOTTOM - TOP)));
+    let lines: Vec<Line> = [];
+    for (const [slug, own] of engines.entries()) {
+        const dots = [...own.values()].map((v): Dot => ({ x: x(v.run.slots), y: y(f64(value(v)) / 10.0), users: v.run.slots, value: value(v), view: v })).toSorted((a, b) => a.users < b.users);
+        lines.push({ engine: dots[0].view.engine.name, slot: COLORED.indexOf(slug) + 1, path: dots.map((d, i) => `${i === 0 ? "M" : "L"}${d.x} ${d.y}`).join(" "), dots, labelX: dots[dots.length - 1].x + 10, labelY: dots[dots.length - 1].y });
+    }
+    lines.sort((a: Line, b: Line): bool => a.dots.length !== b.dots.length ? a.dots.length > b.dots.length : a.engine < b.engine);
+    lines = lines.slice(0, MOST_LINES).toSorted((a, b) => a.labelY < b.labelY);
+    // Names at the ends of the lines keep a line of text between them.
+    for (const i of range(1, lines.length)) {
+        for (const j of range(0, i)) { if (Math.absI64(lines[i].labelX - lines[j].labelX) < 70 && lines[i].labelY < lines[j].labelY + 14) { lines[i].labelY = lines[j].labelY + 14; } }
+    }
+    let up: Vec<Tick> = [];
+    for (const i of range(0, 5)) { const v = top * f64(i) / 4.0; up.push({ at: y(v), text: i === 0 ? "0" : fmtTpsShort(i64(Math.round(v * 10.0))) }); }
+    return { title, lines, up, across: counts.map((n): Tick => ({ at: x(n), text: `${n}` })) };
+}
+
+/** The work that the engines A and B both did on one machine with one model, each with its best run. */
+function matches(rows: Vec<RunView>, a: string, b: string): Vec<Match> {
+    let own = new Map<string, RunView>(); let keys: Vec<string> = [];
+    for (const v of rows) {
+        const measure = measureOf(v); if (valueOf(v, measure) <= 0) { continue; }
+        const key = `${v.model.slug}|${v.hw.slug}|${v.run.workload}|${v.run.slots}`; const held = own.get(`${v.engine.slug} ${key}`);
+        if (!keys.includes(key)) { keys.push(key); }
+        const wins = held === undefined || (isRanked(v.run) !== isRanked(held!.run) ? isRanked(v.run) : better(valueOf(v, measure), valueOf(held!, measure), measure));
+        if (wins) { own.set(`${v.engine.slug} ${key}`, v); }
+    }
+    let out: Vec<Match> = [];
+    for (const key of keys) {
+        const left = own.get(`${a} ${key}`); const right = own.get(`${b} ${key}`);
+        if (left === undefined || right === undefined) { continue; }
+        const measure = measureOf(left!); const x = valueOf(left!, measure); const y = valueOf(right!, measure);
+        const wins = better(x, y, measure); const even = level(x, y);
+        out.push({
+            work: workloadLabel(left!.run.workload), model: left!.model.name, machine: gpuShortLabel(left!.hw), measure, a: left!, b: right!,
+            first: even ? "" : wins ? left!.engine.name : right!.engine.name, times: even ? 0.0 : f64(Math.maxI64(x, y)) / f64(Math.minI64(x, y)),
+            fair: isRanked(left!.run) && isRanked(right!.run)
+        });
+    }
+    const order = workloads().map(each => each.id);
+    out.sort((p, q) => p.fair !== q.fair ? p.fair : `${p.model}|${p.machine}` !== `${q.model}|${q.machine}` ? `${p.model}|${p.machine}` < `${q.model}|${q.machine}` : order.indexOf(p.a.run.workload) < order.indexOf(q.a.run.workload));
+    return out;
+}
+
+export type EntityData = { meta: CatalogMeta; entity: EntityPage; f: Filter; shown: Shown; };
+
+/** What the page of a model, an engine, a GPU or a person shows. */
+export function loadEntity(context: Table.Context, kind: string, key: string, asked: Filter): Option<EntityData> {
+    // A fault of the database answers the page with its own status (not 404, as an entity that does not exist).
+    try { return entityData(context, kind, key, asked); } catch (fault) { context.meter.fault.store(fault); return undefined; }
+}
+function entityData(context: Table.Context, kind: string, key: string, asked: Filter): Option<EntityData> throws Model.Rejection {
+    const cat = loadCatalog(context); const entity = entityPage(cat, kind, key);
+    if (entity === undefined) { Pages.notFound(context); return undefined; }
+    let f = { ...asked };
+    if (kind === "model") { f.model = entity!.key; }
+    else if (kind === "engine") {
+        // The page is one engine's: an engine that the address names is the one to set beside it.
+        if (f.versus === "" && f.engine !== entity!.key) { f.versus = f.engine; }
+        f.engine = entity!.key;
+    }
+    else if (kind === "gpu") { f.gpu = entity!.key; }
+    else { f.user = entity!.key; }
+    return { meta: catalogMeta(context, cat), entity: entity!, f, shown: shown(context, cat, f, entityHref(kind, entity!.key), kind) };
+}

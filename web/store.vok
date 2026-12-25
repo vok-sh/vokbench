@@ -83,28 +83,6 @@ export type SubmitResult = {
     totalRuns: i64;
 };
 
-/** Opens (or creates) a SQLite database at `dbPath` and installs/migrates all VokBench tables. */
-export function openDatabase(dbPath: string): Data.Db throws string {
-    try {
-        const db = Data.open(dbPath);
-        db.install([
-            Model.shape<BenchModel>(),
-            Model.shape<BenchEngine>(),
-            Model.shape<BenchHardware>(),
-            Model.shape<BenchRun>(),
-            Model.shape<BenchFlag>(),
-            Model.shape<BenchChallenge>(),
-            Model.shape<BenchProfile>(),
-            Model.shape<BenchRecord>(),
-            Model.shape<BenchSubmission>(),
-            Model.shape<BenchMeta>()
-        ]);
-        return db;
-    } catch (e) {
-        throw `failed to open benchmark database at ${dbPath}: ${e.message}`;
-    }
-}
-
 /** DB-first bootstrap: seeds the built-in catalog once per SEED_VERSION without clobbering live DB edits on later restarts. */
 export function bootstrap(db: Data.Db, importPath: string = ""): i64 throws string {
     try {

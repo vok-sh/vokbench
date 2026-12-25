@@ -10,7 +10,6 @@
 //   4. Per-workload streaming telemetry coherence (tokens/wall/ttft/decode_ms/chunk_count match claimed tok/s)
 import * as Security from "vok/security";
 import * as Text from "vok/text";
-import {Json} from "vok/json";
 import * as Data from "@vok/model/data";
 import {BenchChallenge} from "./schema.vok";
 import {checkAnswer} from "vok/bench";

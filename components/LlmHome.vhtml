@@ -8,12 +8,13 @@ import * as Model from "@vok/model/model";
 import * as Table from "@vok/app/table";
 import * as Catalog from "../web/catalog_query.vok";
 import * as Ranking from "../web/ranking.vok";
+import * as Answers from "../web/answers.vok";
 import * as Input from "../web/input.vok";
 import {hasActiveFilters} from "../web/format.vok";
 import * as RunBoards from "./RunBoards.vhtml";
 
 export type Home = {
-    meta: Catalog.CatalogMeta; f: Catalog.Filter; rows: i64; boards: Ranking.Boards; notice: string;
+    meta: Catalog.CatalogMeta; f: Catalog.Filter; shown: Answers.Shown; notice: string;
 };
 
 /** What the visitor asks for. Without any filter the page opens on one model and one GPU: other machines have no common order. */
@@ -22,8 +23,7 @@ export function load(context: Table.Context, request: Http.Request): Home throws
     let f = Input.filterFromQuery(q, context.scoped!);
     if (!hasActiveFilters({ f, base: "/llm", lock: "" }) && !Input.hasQueryKey(q, "model") && !Input.hasQueryKey(q, "gpu")) { const pair = Ranking.widestPair(cat); f.model = pair.model; f.gpu = pair.gpu; }
     f.user = "";
-    const rows = Catalog.filterRuns(cat, f);
-    return { meta: Catalog.catalogMeta(context, cat), f, rows: rows.length, boards: Ranking.boards(cat, f, rows), notice: Input.authNoticeMessage(q.get("auth_notice").trim()) };
+    return { meta: Catalog.catalogMeta(context, cat), f, shown: Answers.shown(context, cat, f, "/llm", ""), notice: Input.authNoticeMessage(q.get("auth_notice").trim()) };
 }
 </script>
 
@@ -47,7 +47,7 @@ export function load(context: Table.Context, request: Http.Request): Home throws
                 <a class="b-kpi b-kpi-link" href="/users"><strong>{Text.grouped(meta.contributors)}</strong><span>People →</span></a>
             </div>
         </section>
-        {RunBoards.runs(meta, { f: h.f, base: "/llm", lock: "" }, h.rows, h.boards)}
+        {RunBoards.runs(meta, { f: h.f, base: "/llm", lock: "" }, h.shown)}
         <section class="b-foot-strip ui-card"><div class="in">
             <h3>Add your engine or GPU</h3>
             <p class="hint">Sign in with GitHub and measure your own server, with {Catalog.engineNamesSummary(meta.allEngines, "or")}: <code>vok bench login &amp;&amp; vok bench run ai/endpoint -- --url http://127.0.0.1:8000 --submit</code>.</p>

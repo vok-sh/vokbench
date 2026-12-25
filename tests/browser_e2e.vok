@@ -93,6 +93,17 @@ function verifyDesktop(b: mut Browser): void throws string {
     b.require("document.documentElement.scrollWidth <= window.innerWidth + 2");
     console.log("engine and run pages ok");
 
+    // What the older pages could do: models for a memory, two engines side by side, the speed by number of users, the command.
+    b.goto(`http://${HOST}/llm`);
+    b.until("!!document.querySelector('select[name=\"vram_max\"]')", 10000);
+    void(b.eval("window.__spaAlive = 42; const s = document.querySelector('select[name=\"model\"]'); s.value = ''; document.querySelector('select[name=\"gpu\"]').value = ''; const m = document.querySelector('select[name=\"vram_max\"]'); m.value = '24'; m.dispatchEvent(new Event('change', { bubbles: true }));"));
+    b.until("location.search.includes('vram_max=24') && document.body.innerText.includes('Which models ran in 24 GB or less')", 10000);
+    b.goto(`http://${HOST}/llm?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-5090&engine=vok&versus=llama.cpp`);
+    b.until("document.body.innerText.includes('Side by side') && document.querySelectorAll('.c-charts svg .c-dot').length > 2", 10000);
+    b.require("document.querySelector('.c-link').textContent.includes('versus=llama.cpp')");
+    b.require("document.documentElement.scrollWidth <= window.innerWidth + 2");
+    console.log("memory, side by side and curve ok");
+
     // No link of the header lies under the buttons beside it.
     b.require(`(() => { const right = document.querySelector('.gb-nav-right').getBoundingClientRect();
         return [...document.querySelectorAll('.gb-links .gb-link')].every(a => { const r = a.getBoundingClientRect(); return r.right <= right.left || r.top >= right.bottom || r.bottom <= right.top; }); })()`);

@@ -9,7 +9,7 @@ import {
 } from "../web/catalog_query.vok";
 import {lines, plural, coverage, indexLede} from "../web/format.vok";
 import * as Conditions from "./Conditions.vhtml";
-import {Boards} from "../web/ranking.vok";
+import {Shown} from "../web/answers.vok";
 import * as RunBoards from "./RunBoards.vhtml";
 </script>
 
@@ -26,7 +26,7 @@ import * as RunBoards from "./RunBoards.vhtml";
     </section>
 </template>
 
-<template fn="entityBody(meta: CatalogMeta, e: EntityPage, f: Filter, rows: i64, boards: Boards)" export>
+<template fn="entityBody(meta: CatalogMeta, e: EntityPage, f: Filter, answers: Shown)" export>
     <template const={s = e.stats}/>
     <template const={eng = e.engine}/>
     <div class="bench-hub">
@@ -80,7 +80,7 @@ import * as RunBoards from "./RunBoards.vhtml";
             </div>
         </section>
 
-        {RunBoards.runs(meta, { f, base: entityHref(e.kind, e.key), lock: e.kind }, rows, boards)}
+        {RunBoards.runs(meta, { f, base: entityHref(e.kind, e.key), lock: e.kind }, answers)}
     </div>
 </template>
 

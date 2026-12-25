@@ -209,14 +209,6 @@ export type SubmitBatchWire = {
     runs?: Vec<SubmitRunWire>;
 };
 
-export function decodeReportWire(raw: string): ReportWire throws string {
-    try {
-        return JsonMod.decode<ReportWire>(raw);
-    } catch (e) {
-        throw `Invalid report JSON: ${e.message}`;
-    }
-}
-
 export function decodeSubmitBatchWire(raw: string): SubmitBatchWire throws string {
     try {
         return JsonMod.decode<SubmitBatchWire>(raw);

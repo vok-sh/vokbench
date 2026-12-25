@@ -2,13 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Shared formatting, badge, and typed filter-URL helpers (`Pages.href`) for VokBench views.
-import * as Http from "vok/http";
 import * as Text from "vok/text";
 import * as Pages from "@vok/app/pages";
 import {
     BenchRun, BenchFlag,
     parseConditions, conditionLabel, conditionSummary,
-    sourceLabel, statusLabel, measuredByUs, MEASURED_BY_US
+    sourceLabel, statusLabel, workloadLabel, trackLabel, engineKindLabel, measuredByUs, MEASURED_BY_US
 } from "./schema.vok";
 import {
     RunView, Filter, CatalogMeta, EntityStats,
@@ -43,13 +42,6 @@ export function modelHref(v: RunView): string { return entityHref("model", v.mod
 export function engineHref(v: RunView): string { return entityHref("engine", v.engine.slug); }
 export function gpuHref(v: RunView): string { return entityHref("gpu", gpuSlug(v.hw.gpuModel)); }
 
-export function trackBadgeClass(track: string): string {
-    if (track === "suite") { return "b-pill b-track-suite"; }
-    if (track === "custom") { return "b-pill b-track-custom"; }
-    if (track === "kernel") { return "b-pill b-track-kernel"; }
-    return "b-pill b-track-serving";
-}
-
 export function conditionTooltip(raw: string): string {
     const cs = parseConditions(raw);
     if (cs.length === 0) { return ""; }
@@ -75,10 +67,42 @@ export function revsHref(r: RunView): string {
     return Pages.href(modelHref(r), { engine: r.engine.slug, gpu: gpuSlug(r.hw.gpuModel), versions: "all" });
 }
 
+type FilterLink = {
+    q?: string; model?: string; engine?: string; versus?: string; gpu?: string; multi?: i64; vram_min?: i64; vram_max?: i64; os?: string; backend?: string;
+    quant?: string; workload?: string; source?: string; engine_kind?: string; verified?: i64; exact?: i64; versions?: string; scope?: string; track?: string; sort?: string;
+};
+/** The address of X: what it asks for beyond what its page fixes. */
+export function filterHref(x: Asked): string {
+    const f = x.f; const given = (text: string): Option<string> => text !== "" ? text : undefined; const more = (n: i64, least: i64): Option<i64> => n > least ? n : undefined;
+    const q: FilterLink = {
+        q: given(f.q), model: x.lock !== "model" ? given(f.model) : undefined, engine: x.lock !== "engine" ? given(f.engine) : undefined, versus: given(f.versus),
+        gpu: x.lock !== "gpu" ? given(f.gpu) : undefined, multi: more(f.gpuCountMin, 1), vram_min: more(f.vramMinGb, 0), vram_max: more(f.vramMaxGb, 0),
+        os: given(f.os), backend: given(f.backend), quant: given(f.quant), workload: given(f.workload), source: given(f.source), engine_kind: given(f.engineKind),
+        verified: f.verifiedOnly ? 1 : undefined, exact: f.exactOnly ? 1 : undefined, versions: f.allVersions ? "all" : undefined,
+        scope: given(f.scope), track: given(f.track), sort: given(f.sort)
+    };
+    return Pages.href(x.base, q);
+}
+/** The choices of F that the form of the page has no field for, as NAME, VALUE and words. */
+export type Hidden = { name: string; value: string; words: string; };
+export function hiddenChoices(f: Filter): Vec<Hidden> {
+    const all: Vec<Hidden> = [
+        { name: "os", value: f.os, words: f.os }, { name: "backend", value: f.backend, words: f.backend }, { name: "quant", value: f.quant, words: f.quant },
+        { name: "workload", value: f.workload, words: workloadLabel(f.workload) }, { name: "source", value: f.source, words: sourceLabel(f.source) },
+        { name: "track", value: f.track, words: trackLabel(f.track) }, { name: "engine_kind", value: f.engineKind, words: engineKindLabel(f.engineKind) },
+        { name: "multi", value: f.gpuCountMin > 1 ? `${f.gpuCountMin}` : "", words: `${f.gpuCountMin} GPUs or more` },
+        { name: "vram_min", value: f.vramMinGb > 0 ? `${f.vramMinGb}` : "", words: `${f.vramMinGb} GB or more` },
+        { name: "verified", value: f.verifiedOnly ? "1" : "", words: "verified runs" }, { name: "exact", value: f.exactOnly ? "1" : "", words: "all answers right" }
+    ];
+    return all.filter(each => each.value !== "");
+}
+/** The sizes of GPU memory that the form offers, in GB. */
+export function memorySizes(): Vec<i64> { return [8, 12, 16, 24, 32, 48, 96, 128]; }
+
 /** Whether X asks for more than its page shows by itself. */
 export function hasActiveFilters(x: Asked): bool {
     const f = x.f;
-    return f.q !== "" || (f.model !== "" && x.lock !== "model") || (f.engine !== "" && x.lock !== "engine") || (f.gpu !== "" && x.lock !== "gpu")
+    return f.q !== "" || (f.model !== "" && x.lock !== "model") || (f.engine !== "" && x.lock !== "engine") || f.versus !== "" || (f.gpu !== "" && x.lock !== "gpu")
         || f.gpuCountMin > 1 || f.vramMinGb > 0 || f.vramMaxGb > 0 || f.os !== "" || f.backend !== "" || f.quant !== "" || f.workload !== ""
         || f.source !== "" || f.verifiedOnly || f.exactOnly || f.allVersions || f.scope !== "" || f.track !== "" || f.engineKind !== "";
 }

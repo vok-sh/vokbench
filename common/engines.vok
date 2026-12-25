@@ -99,12 +99,6 @@ export function engineSpecBySlug(slug: string): Option<EngineSpec> {
     return undefined;
 }
 
-/** Returns the canonical display name for a registered engine slug (or `slug` if unregistered). */
-export function engineDisplayName(slug: string): string {
-    const spec = engineSpecBySlug(slug);
-    return spec !== undefined ? spec!.name : slug;
-}
-
 /** Matches free-form engine text (`Server` header, `owned_by`, `--engine` flag) and optional model ID to a registered EngineSpec. */
 export function matchEngineSpec(raw: string, modelId: string = ""): Option<EngineSpec> {
     const lo = raw.trim().toLowerCase();

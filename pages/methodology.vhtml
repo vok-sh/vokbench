@@ -26,7 +26,7 @@ export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
         <ul>
             <li>The signed tool measured it, so nobody typed the numbers.</li>
             <li>It says its engine version, its number format and the command that started the engine.</li>
-            <li>It says how many tokens it made and how long that took.</li>
+            <li>The site checked that its tokens, its time and its speed agree when it came in. Runs from before 2027 say "time not kept": the site checked the time then, but did not store it.</li>
             <li>It ran without a limit that the others do not have, such as a short context.</li>
             <li>Nobody has reported it, and it is not more than three times faster than all the others.</li>
         </ul>

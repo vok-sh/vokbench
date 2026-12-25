@@ -84,16 +84,6 @@ export function canonicalOs(raw: string): string {
     return raw.trim() === "" ? "Linux" : cleanText(raw, 24);
 }
 
-export function backendDisplayName(kind: string): string {
-    const lo = kind.trim().toLowerCase();
-    if (lo === "cuda") { return "CUDA"; }
-    if (lo === "hip" || lo === "rocm") { return "ROCm/HIP"; }
-    if (lo === "metal" || lo === "mlx") { return "Metal"; }
-    if (lo === "vulkan") { return "Vulkan"; }
-    if (lo === "cpu") { return "CPU"; }
-    return kind;
-}
-
 export function vendorForBackend(kind: string): string {
     const lo = kind.trim().toLowerCase();
     if (lo === "cuda") { return "NVIDIA"; }
@@ -132,19 +122,10 @@ export function canonicalVendor(rawVendor: string, gpuModel: string, backend: st
     return fromBe !== "" ? fromBe : "CPU";
 }
 
-export function round1(v: f64): f64 {
-    return f64(i64(Math.round(v * 10.0))) / 10.0;
-}
-
 export function fmtTpsShort(x10: i64): string {
     if (x10 <= 0) { return "—"; }
     if (x10 >= 1000) { return Text.grouped((x10 + 5) / 10); }
     return `${x10 / 10}.${x10 % 10}`;
-}
-
-export function fmtTpsShortF64(v: f64): string {
-    if (!(v > 0.0)) { return "—"; }
-    return fmtTpsShort(i64(Math.round(v * 10.0)));
 }
 
 export function fmtTpsX10(x10: i64): string {

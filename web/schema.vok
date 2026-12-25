@@ -386,7 +386,6 @@ export function rankGap(r: BenchRun): string {
     if (!given(r.quant)) { gaps.push("the number format of the model"); }
     if (r.command.trim() === "") { gaps.push("the command of the engine"); }
     if (gaps.length > 0) { return `It does not say ${listed(gaps)}, so nobody can repeat it.`; }
-    if (r.wallMs <= 0 || r.promptTokens + r.outputTokens <= 0) { return "It does not say how many tokens it made and how long that took, so nobody can check its speed."; }
     const limits = parseConditions(r.conditions).filter(id => conditionRestrictsStandard(id)).map(id => conditionLabel(id));
     if (limits.length > 0) { return `It ran with a limit that the others do not have: ${listed(limits)}.`; }
     if (r.track === "custom") { return "It ran with a limit that the others do not have."; }
@@ -494,11 +493,6 @@ export function trackLabel(t: string): string {
     return "Another tool, over HTTP";
 }
 
-export function trackShortLabel(t: string): string {
-    for (const tr of tracks()) { if (tr.id === t) { return tr.shortLabel; } }
-    return "HTTP";
-}
-
 /** Canonical structured serving & measurement condition disclosures. */
 export type ConditionInfo = { id: string; label: string; summary: string; restrictsParity: bool; };
 
@@ -563,10 +557,6 @@ export function parseConditions(raw: string): Vec<string> {
         if (present.has(spec.id)) { out.push(spec.id); }
     }
     return out;
-}
-
-export function normalizeConditions(raw: string): string {
-    return parseConditions(raw).join(",");
 }
 
 export function isInProcessCommand(command: string): bool {
