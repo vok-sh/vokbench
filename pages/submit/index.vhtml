@@ -139,6 +139,7 @@ const shownNotice = notice !== "" ? notice : initialNotice;
             <section class="ui-card b-section">
                 <div class="in">
                     <h3>3. Measure your server</h3>
+                    <div class="b-callout warn" role="note"><p>With the newest released Vok this step fails on Linux: the build of the measuring program ends with a link error, "attempted static link of dynamic object". The fault is ours. The next version of Vok repairs it.</p></div>
                     <p class="hint"><code>vok bench</code> finds the engine, its version, the model, the number format, the machine and the power use by itself. Add <code>--suite full</code> to measure up to 32 users and long prompts too.</p>
                     <div class="b-engine-grid">
                         <div class="b-engine-box">
