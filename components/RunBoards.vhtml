@@ -47,7 +47,7 @@ function titleOf(board: Board, short: bool): string { return short ? board.work 
 /** Who sent the runs of a ranking: the makers of one of the engines must be easy to see. */
 function sentBy(board: Board): string {
     const n = board.whole; const shown = board.entries.length < n ? ` The page shows ${board.entries.length} of them.` : "";
-    if (n === 0) { return "No ranking: no two engines are known to have done this work on one computer."; }
+    if (n === 0) { return "No ranking: it needs runs of two engines that can be ranked and come from one computer. Each row says what is missing."; }
     const who = board.ours === 0 ? "none of them sent by the makers of Vok" : board.ours === n ? "all sent by the makers of Vok" : `${board.ours} of them sent by the makers of Vok`;
     return `${n} runs of one computer are ranked, ${who}.${shown}`;
 }
@@ -147,7 +147,7 @@ function keptWords(v: RunView): string {
 </template>
 
 <template fn="charts(c: Curves)">
-    <p class="hint">{c.computer !== "" ? "Solid lines ran on one computer: compare those. A dashed line does not compare with them." : "No two of these engines are known to have run on one computer, so every line is dashed."}{c.unranked.length > 0 ? " The solid lines are not ranked all the same: " + c.unranked.map(why => small(why)).join(" ") : ""}</p>
+    <p class="hint">{c.computer !== "" ? "Solid lines ran on one computer: compare those. A dashed line does not compare with them." : "No two of these engines are known to have run on one computer, so every line is dashed."}{c.unranked.length > 0 ? " The runs of the solid lines have no place in a ranking. " + c.unranked.join(" ") : ""}</p>
     <p each={why of dashed(c)} class="hint">{"Dashed: " + why}</p>
     <p if={c.above.length > 0} class="hint">Faster in another set-up than the line shows: <template each={v, i of c.above}>{i > 0 ? "; " : ""}<a href={runHref(v.run)}>{`${v.engine.name} ${v.run.engineVersion} ${fmtTpsShort(v.run.decodeAggX10)} with ${v.run.slots} users`}</a>{apart(v.run, c.computer) === "" ? "" : ` (${small(apart(v.run, c.computer).split(". ")[0].withoutSuffix("."))})`}</template>.</p>
     <div class="c-charts"><figure each={g of c.charts}>

@@ -47,7 +47,8 @@ export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
     <section class="c-part" id="known"><h2>Known faults of the runs</h2>
         <ul>
             <li><strong>Different cards.</strong> A table compares one kind of GPU, not one card. The runs of muse-glimmer-1.5-30b on the RTX 5090 from 2026-12-21 come from three rented computers. Basalt 0.10.0 and Vok 0.4.11 ran on the same one, and drew up to 415 W. Vok 0.4.13 and 0.4.14 ran on two others, and drew up to 562 W and 508 W. Nobody recorded the power limits. So the tables rank Vok 0.4.11 against Basalt, and show the newer versions of Vok below them without a place. The runs of NemoChonk from that day come from the first computer too.</li>
-            <li><strong>Different settings.</strong> In those runs Vok 0.4.11 and 0.4.14 used low reasoning effort, and Basalt used its default. The text that they wrote can differ, and so can the speed.</li>
+            <li><strong>Different hours.</strong> The runs on the RTX 5090 from 2026-12-23 come from one rented computer with a limit of 400 W, which other people used at the same time. Vok ran in turn with Basalt, and in turn with Strata for one user. Basalt and Strata ran at least three hours apart, and so did not meet the same load. Do not read a small difference between those two.</li>
+            <li><strong>Different settings.</strong> In the runs of muse-glimmer-1.5-30b from 2026-12-21 Vok 0.4.11 and 0.4.14 used low reasoning effort, and Basalt used its default. The text that they wrote can differ, and so can the speed.</li>
             <li><strong>The computer around the GPU.</strong> This site used to show one processor and one power limit for every computer with the same GPU. That was wrong, and those lines are gone from the older runs. New runs keep their own.</li>
         </ul></section>
 
