@@ -1,0 +1,63 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// The sign-in of a program at this site, by the standard device grant (RFC 8628): `vok bench login` uses it through the SDK's
+// vok/signin. The person allows the program on /auth/cli, and the program gets a personal API token, the same kind that the
+// site has always given: it has no end, and `/oauth/revoke` ends it.
+import * as Http from "vok/http";
+import * as Security from "vok/security";
+import * as Pages from "@vok/app/pages";
+import {Auth} from "@vok/app";
+import {runtimeFor, noStoreJson} from "./api_util.vok";
+
+/** The one program that signs in here. */
+export const CLIENT = "vok-bench";
+const GRANT = "urn:ietf:params:oauth:grant-type:device_code";
+/** What the answer says of a token without an end: ten years. */
+const LONG: i64 = 315360000;
+
+function refused(error: string, status: i64 = Http.STATUS_BAD_REQUEST): Http.Response { return noStoreJson({ error }, status); }
+
+/** The address of the site: the pages work only on a runtime that `buildApplication` made. */
+function originOf(props: Pages.Props): string { return runtimeFor(props.context)!.auth.origin; }
+/** The fields of the posted form; none when the body is no form. */
+function fields(props: Pages.Props): Http.Params { return Http.formBody(props.request).valueOr(Http.Params([], [])); }
+
+/** What the site at the address AT offers a program that signs in (RFC 8414): /.well-known/oauth-authorization-server. */
+export function described(at: string): string {
+    return JSON.stringify({
+        issuer: at, device_authorization_endpoint: `${at}/oauth/device_authorization`, token_endpoint: `${at}/oauth/token`,
+        revocation_endpoint: `${at}/oauth/revoke`, grant_types_supported: [GRANT], token_endpoint_auth_methods_supported: ["none"]
+    });
+}
+export function started(props: Pages.Props): Http.Response {
+    const at = originOf(props);
+    if (fields(props).get("client_id") !== CLIENT) { return refused("invalid_client"); }
+    try {
+        const db = props.context.scoped!.trusted().inSchema("auth");
+        return Http.json(Http.STATUS_OK, utf8(Auth.Oidc.deviceStartJson(Auth.startDevice(db, `${at}/auth/cli`, sys.time(), CLIENT))));
+    } catch (why) { return refused(why.message, Http.STATUS_INTERNAL_ERROR); }
+}
+export function granted(props: Pages.Props): Http.Response {
+    const form = fields(props);
+    if (form.get("client_id") !== CLIENT) { return refused("invalid_client"); }
+    if (form.get("grant_type") !== GRANT) { return refused("unsupported_grant_type"); }
+    try {
+        const db = props.context.scoped!.trusted().inSchema("auth");
+        const made = Auth.claimDevice(db, form.get("device_code"), "vok bench", 0, sys.time(), CLIENT);
+        return noStoreJson({ access_token: made.token, token_type: "Bearer", expires_in: LONG });
+    } catch (why) {
+        const waiting = [Auth.Oidc.DEVICE_PENDING, Auth.Oidc.DEVICE_SLOW_DOWN, Auth.Oidc.DEVICE_EXPIRED];
+        return refused(waiting.includes(why.message) ? why.message : "invalid_grant");
+    }
+}
+/** Ends the token of the form. The answer is the same for a token that the site does not know (RFC 7009). */
+export function revoked(props: Pages.Props): Http.Response {
+    const digest = Security.digest(utf8(fields(props).get("token")));
+    try {
+        const db = props.context.scoped!.trusted().inSchema("auth");
+        const held = Auth.apiTokenBy(db, digest, sys.time());
+        if (held !== undefined) { Auth.revokeApiToken(db, held.person, digest, sys.time()); }
+        return noStoreJson({ ok: true });
+    } catch (why) { return refused(why.message, Http.STATUS_INTERNAL_ERROR); }
+}

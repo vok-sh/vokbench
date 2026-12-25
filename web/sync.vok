@@ -1,0 +1,47 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// The catalog of a running site, read and changed by an administrator (`vokbench sync`).
+import * as JsonMod from "vok/json";
+import {trimTrailingSlash} from "../common/format.vok";
+import {requestJson} from "../common/http_client.vok";
+
+export type CatalogSyncReceipt = {
+    models: i64;
+    engines: i64;
+    hardware: i64;
+    runsCreated: i64;
+    runsUpdated: i64;
+    runsRemoved: i64;
+};
+
+/** Pushes a JSON catalog patch to `POST ${endpoint}/api/v1/admin/catalog` (zero-deploy DB update). */
+export function syncCatalog(endpoint: string, token: string, payloadJson: string): CatalogSyncReceipt throws string {
+    const targetUrl = `${trimTrailingSlash(endpoint)}/api/v1/admin/catalog`;
+    const rep = requestJson("POST", targetUrl, token.trim(), utf8(payloadJson), 262144);
+    const doc = rep.json;
+    if (rep.status < 200 || rep.status >= 300 || doc === undefined) {
+        const msg = doc !== undefined && doc!.field("error").text() !== "" ? doc!.field("error").text() : `HTTP ${rep.status}`;
+        throw `Catalog sync failed: ${msg}`;
+    }
+    return {
+        models: doc!.field("models").integerOr(0),
+        engines: doc!.field("engines").integerOr(0),
+        hardware: doc!.field("hardware").integerOr(0),
+        runsCreated: doc!.field("runs_created").integerOr(0),
+        runsUpdated: doc!.field("runs_updated").integerOr(0),
+        runsRemoved: doc!.field("runs_removed").integerOr(0)
+    };
+}
+
+/** Pulls the live DB catalog from `GET ${endpoint}/api/v1/admin/catalog` (admin-only). */
+export function pullCatalog(endpoint: string, token: string, includeAll: bool = false): string throws string {
+    const targetUrl = `${trimTrailingSlash(endpoint)}/api/v1/admin/catalog${includeAll ? "?all=1" : ""}`;
+    const rep = requestJson("GET", targetUrl, token.trim(), b"", 4194304);
+    const doc = rep.json;
+    if (rep.status < 200 || rep.status >= 300 || doc === undefined) {
+        const msg = doc !== undefined && doc!.field("error").text() !== "" ? doc!.field("error").text() : `HTTP ${rep.status}`;
+        throw `Catalog pull failed: ${msg}`;
+    }
+    return JsonMod.stringifyIndented(doc!, 2);
+}

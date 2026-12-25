@@ -13,7 +13,7 @@ import * as Text from "vok/text";
 import {Json} from "vok/json";
 import * as Data from "@vok/model/data";
 import {BenchChallenge} from "./schema.vok";
-import {verifyGateAnswer} from "../common/gates.vok";
+import {checkAnswer} from "vok/bench";
 import {AttestationWire} from "../common/wire.vok";
 
 const CHALLENGE_PURPOSE = "vokbench live challenge v1";
@@ -143,9 +143,9 @@ function verifyDynamicGates(claims: ChallengeClaims, ans: GateAnswers): { arithO
     const a = claims.a;
     const b = claims.b;
     const c = claims.c;
-    const arithOk = a > 0 && verifyGateAnswer("arithmetic", ans.arithOutput, `${a * b + c}`, 0).passed;
-    const jsonOk = claims.jn > 0 && verifyGateAnswer("json-schema", ans.jsonOutput, "", claims.jn).passed;
-    const niahOk = claims.nd.trim() !== "" && verifyGateAnswer("niah", ans.niahOutput, claims.nd, 0).passed;
+    const arithOk = a > 0 && checkAnswer("arithmetic", ans.arithOutput, `${a * b + c}`, 0).passed;
+    const jsonOk = claims.jn > 0 && checkAnswer("json-schema", ans.jsonOutput, "", claims.jn).passed;
+    const niahOk = claims.nd.trim() !== "" && checkAnswer("niah", ans.niahOutput, claims.nd, 0).passed;
     return { arithOk, jsonOk, niahOk };
 }
 
@@ -227,15 +227,15 @@ export function verifyAndConsume(
     allowFastTest: bool = false
 ): VerifiedAttestation throws string {
     if (attestOpt === undefined) {
-        throw "Official tool attestation is required. Run `vokbench run --url <server> --submit` or submit from Vok /monitor.";
+        throw "Official tool attestation is required. Run `vok bench run ai/endpoint -- --url <server> --submit` or submit from Vok /monitor.";
     }
     const attest = attestOpt!;
     const token = attest.challenge_token.trim();
     const clientTool = attest.tool.trim().toLowerCase();
     const clientVersion = (attest.version ?? "").trim();
     // rename: keep (tool ids that the Vok /monitor client sends)
-    if (clientTool !== "vokbench-cli" && clientTool !== "gizstack-monitor" && clientTool !== "gizinfer-monitor") {
-        throw "Unrecognized attestation client tool. Use the official vokbench CLI or Vok /monitor.";
+    if (clientTool !== "vok-bench" && clientTool !== "vokbench-cli" && clientTool !== "gizstack-monitor" && clientTool !== "gizinfer-monitor") {
+        throw "Unrecognized attestation client tool. Use vok bench or Vok /monitor.";
     }
     const claims = openChallenge(db, secret, token, now);
     const issuedAt = claims.iat;

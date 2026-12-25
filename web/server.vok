@@ -13,6 +13,7 @@ import * as Pages from "@vok/app/pages";
 import {tables} from "../.tables";
 import {site} from "../pages/.routes";
 import {AuthConfig, peopleConfig} from "./auth.vok";
+import * as Device from "./device.vok";
 import * as Store from "./store.vok";
 import {benchThemeCss} from "./theme.vok";
 import {BenchRuntime, registerRuntime, trustedProxies} from "./api_util.vok";
@@ -33,14 +34,15 @@ function embeddedAsset(path: string, contentType: string, text: string, cacheCon
     return { asset: Http.assetAt(path, contentType, body), cacheControl, etag };
 }
 
-function embeddedStaticMount(): Pages.Mounting {
+function embeddedStaticMount(origin: string): Pages.Mounting {
     const items: Vec<EmbeddedAsset> = [
         embeddedAsset("/assets/logo-light.svg", "image/svg+xml; charset=utf-8", LOGO_LIGHT_SVG, "public, max-age=3600"),
         embeddedAsset("/assets/logo-dark.svg", "image/svg+xml; charset=utf-8", LOGO_DARK_SVG, "public, max-age=3600"),
         embeddedAsset("/assets/mark.svg", "image/svg+xml; charset=utf-8", MARK_SVG, "public, max-age=3600"),
         embeddedAsset("/favicon.ico", "image/svg+xml; charset=utf-8", MARK_SVG, "public, max-age=86400"),
         embeddedAsset("/favicon.svg", "image/svg+xml; charset=utf-8", MARK_SVG, "public, max-age=86400"),
-        embeddedAsset("/install.sh", "text/x-shellscript; charset=utf-8", INSTALL_SH, "public, max-age=300")
+        embeddedAsset("/install.sh", "text/x-shellscript; charset=utf-8", INSTALL_SH, "public, max-age=300"),
+        embeddedAsset("/.well-known/oauth-authorization-server", "application/json", Device.described(origin), "public, max-age=300")
     ];
     return (_context, _shell): Pages.Mount => {
         return {
@@ -152,10 +154,11 @@ export function buildApplication(
         .origin(authCfg.origin)
         .signIn(peopleConfig(authCfg))
         .public("")
-        .mount(embeddedStaticMount())
+        .mount(embeddedStaticMount(authCfg.origin))
         .security({ csp: "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://avatars.githubusercontent.com; font-src 'self' data:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'" })
         .cors("/api/v1", { origin: "*", methods: "GET, POST, OPTIONS", headers: "content-type, authorization" })
         .throttle("/api/v1/auth/cli/start", 30, 3600000, proxies)
+        .throttle("/oauth/device_authorization", 30, 3600000, proxies)
         .throttle("/api/v1/auth/github-token", 30, 3600000, proxies)
         .throttle("/api/v1/challenge", 60, 3600000, proxies)
         .throttle("/api/v1/ingest/monitor", 60, 3600000, proxies)

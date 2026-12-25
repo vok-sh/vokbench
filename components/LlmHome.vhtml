@@ -57,7 +57,7 @@ export function load(context: Table.Context, request: Http.Request): Home throws
         {Explorer.explorer(meta, { f: h.f, base: "/llm", lock: "" }, h.rows, h.matrix, h.pareto)}
         <section class="b-foot-strip ui-card"><div class="in">
             <h3>Add your engine or GPU</h3>
-            <p class="hint">Sign in with GitHub and measure your own server, with {Catalog.engineNamesSummary(meta.allEngines, "or")}: <code>vokbench login &amp;&amp; vokbench run --url http://127.0.0.1:8000 --submit</code>.</p>
+            <p class="hint">Sign in with GitHub and measure your own server, with {Catalog.engineNamesSummary(meta.allEngines, "or")}: <code>vok bench login &amp;&amp; vok bench run ai/endpoint -- --url http://127.0.0.1:8000 --submit</code>.</p>
             <p class="small muted"><a href="/submit">How to send a run →</a>{" · "}<a href="/methodology">How runs are measured and checked</a></p>
         </div></section>
     </div>

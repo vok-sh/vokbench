@@ -41,7 +41,7 @@ function verifyDesktop(b: mut Browser): void throws string {
     b.until("!!document.querySelector('h1')", 20000);
     b.require("!document.querySelector('input[name=\"decode_solo\"]')");
     b.require("document.body.innerText.includes('Sign in with GitHub')");
-    b.require("document.body.innerText.includes('vokbench run')");
+    b.require("document.body.innerText.includes('vok bench run ai/endpoint')");
 
     // 3. Verify VokApp SPA navigation: ZERO full page reload, ZERO scroll jump, ZERO table column width jitter!
     b.goto(`http://${HOST}/llm`);

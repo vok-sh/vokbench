@@ -91,7 +91,7 @@ export function handleAttestedSubmission(props: Pages.Props, defaultSource: stri
     const user = Auth.resolveContextUser(props.context, rt.auth);
     const adminBearerOnly = Auth.isAdminBearer(rt.auth, props.request) && user === undefined;
     if (user === undefined && !adminBearerOnly) {
-        return errJson(Http.STATUS_UNAUTHORIZED, "GitHub authentication is required to submit benchmarks. Run `vokbench login` or sign in with GitHub on bench.vok.sh.");
+        return errJson(Http.STATUS_UNAUTHORIZED, "GitHub authentication is required to submit benchmarks. Run `vok bench login` or sign in with GitHub on bench.vok.sh.");
     }
     const clientKey = user !== undefined ? user!.sub : "admin";
     if (!throttle(rt, props.request, "sub", 60, 1200, clientKey)) {

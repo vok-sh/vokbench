@@ -1,0 +1,43 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Proves on a COPY of the database that each run comes back from its document with every column the same:
+//   vok run tools/prove_documents.vok COPY.db
+// The row that receives the document starts empty in every measured column, so a column that the document does not hold is seen.
+import * as Bench from "vok/bench";
+import * as Auth from "../web/auth.vok";
+import * as WebServer from "../web/server.vok";
+import * as Sql from "vok/sql";
+import {BenchHardware, BenchRun} from "../web/schema.vok";
+import * as Document from "../web/document.vok";
+
+function emptied(run: BenchRun): BenchRun {
+    return {
+        ...run, modelSlug: "", engineSlug: "", hardwareSlug: "", engineVersion: "", quant: "", kvFormat: "", draftMethod: "",
+        workload: "", suiteVersion: "", track: "", conditions: "", promptTokens: 0, cachedTokens: 0, outputTokens: 0,
+        contextLen: 0, slots: 0, decodeSoloX10: 0, decodeAggX10: 0, prefillX10: 0, ttftMs: 0, watts: 0, tokPerWX10: 0,
+        exactPass: 0, vramUsedMib: 0, ramUsedMib: 0, command: "", notes: "", measuredDay: ""
+    };
+}
+
+function main(): i64 throws string {
+    const built = WebServer.buildApplication(Sql.open(sys.arguments()[0]), "data", "", Auth.loadConfig("http://127.0.0.1"));
+    const db = built.app.db.trusted();
+    const machines = db.from<BenchHardware>().rows();
+    const runs = db.from<BenchRun>().rows();
+    let same = 0; let wrong = 0; let bytes = 0;
+    for (const run of runs) {
+        const machine = machines.find(each => each.slug === run.hardwareSlug);
+        if (machine === undefined) { console.log(`${run.id}: no hardware ${run.hardwareSlug}`); wrong += 1; continue; }
+        const text = Bench.encode(Document.documentOf(run, machine));
+        bytes += text.byteLength;
+        try {
+            const back = Document.withDocument(emptied(run), Bench.decode(text));
+            if (JSON.stringify(back) === JSON.stringify(run)) { same += 1; continue; }
+            console.log(`${run.id}: differs\n  ${JSON.stringify(run)}\n  ${JSON.stringify(back)}`);
+        } catch (why) { console.log(`${run.id}: ${why}`); }
+        wrong += 1;
+    }
+    console.log(`${runs.length} runs: ${same} the same, ${wrong} not; ${bytes / Math.maxI64(1, runs.length)} bytes a document`);
+    return wrong === 0 ? 0 : 1;
+}

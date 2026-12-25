@@ -146,6 +146,8 @@ export type SubmitRunWire = {
 };
 
 export type SubmitBatchWire = {
+    /** The run as `vok bench` wrote it (vok.bench.v1); its fields then stand in place of the ones below. */
+    document?: string;
     attestation?: AttestationWire;
     model?: string;
     hf_repo?: string;

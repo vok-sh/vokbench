@@ -23,7 +23,7 @@ be able to write there.
 | `VOKBENCH_IMPORT_FILE` | *(empty)* | Optional JSON or NDJSON file imported idempotently on startup (`VOKBENCH_IMPORT` also accepted) |
 | `VOKBENCH_SECRET` | *(ephemeral random)* | Secret string hashed via SHA-256 to sign sessions, OAuth state, and live challenge nonces |
 | `VOKBENCH_TRUSTED_PROXIES` | `127.0.0.1,::1` | Comma-separated reverse-proxy IPs trusted for `X-Forwarded-For` rate limiting (`none` to disable) |
-| `VOKBENCH_GITHUB_CLIENT_ID` | *(empty)* | GitHub OAuth App Client ID (enables browser `"Sign in with GitHub"` and `vokbench login`) |
+| `VOKBENCH_GITHUB_CLIENT_ID` | *(empty)* | GitHub OAuth App Client ID (enables browser `"Sign in with GitHub"` and `vok bench login`) |
 | `VOKBENCH_GITHUB_CLIENT_SECRET` | *(empty)* | GitHub OAuth App Client Secret |
 | `VOKBENCH_GITHUB_AUTHORIZE_URL` | `https://github.com/login/oauth/authorize` | Override GitHub OAuth authorization endpoint (for GitHub Enterprise or testing) |
 | `VOKBENCH_GITHUB_TOKEN_URL` | `https://github.com/login/oauth/access_token` | Override GitHub OAuth token exchange endpoint |
@@ -39,9 +39,9 @@ Create a standard **GitHub OAuth App** with:
 - **Homepage URL**: `${VOKBENCH_ORIGIN}` (e.g. `https://bench.vok.sh`)
 - **Authorization callback URL**: `${VOKBENCH_ORIGIN}/auth/callback`
 
-VokBench requests only the minimal `read:user` scope (zero repository access). It verifies the GitHub profile server-side via `@vok/app` `OAuth.github`, sets an `HttpOnly; SameSite=Lax` session cookie, and issues revocable personal `t.*` API tokens for `vokbench` CLI and local `/monitor` submissions.
+VokBench requests only the minimal `read:user` scope (zero repository access). It verifies the GitHub profile server-side via `@vok/app` `OAuth.github`, sets an `HttpOnly; SameSite=Lax` session cookie, and issues revocable personal `t.*` API tokens for `vok bench` and local `/monitor` submissions.
 
-Even before browser OAuth credentials are configured, CLI users can authenticate via `vokbench login --gh` (which verifies their existing GitHub CLI token directly against `https://api.github.com/user` server-side).
+To sign in and send results to your own site, set its address: `VOK_BENCH_SITE=https://bench.example.org vok bench login`.
 
 ## 4. Systemd & Reverse Proxy Example
 
