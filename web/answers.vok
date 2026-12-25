@@ -98,30 +98,36 @@ export function roof(value: f64): f64 {
 }
 function curves(rows: Vec<RunView>): Option<Curves> {
     const some = rows.filter(v => v.run.slots > 1 && v.run.workload === `parallel-${v.run.slots}x` && v.run.decodeAggX10 > 0 && v.run.status !== "flagged");
-    const counts = [...new Set<i64>(some.map(v => v.run.slots))].toSorted((a, b) => a < b);
+    const engines = setups(some);
+    // The axis has only the numbers of users that a line shows.
+    const counts = [...new Set<i64>([...engines.values()].flatMap(own => [...own.keys()]))].toSorted((a, b) => a < b);
     if (counts.length < 2) { return undefined; }
-    const together = chart("All users together, tokens/s", some, counts, v => v.run.decodeAggX10);
-    const each = chart("Each user, tokens/s", some, counts, v => v.run.decodeSoloX10);
+    const together = chart("All users together, tokens/s", engines, counts, v => v.run.decodeAggX10);
+    const each = chart("Each user, tokens/s", engines, counts, v => v.run.decodeSoloX10);
     return { charts: [together, each].filter(c => c.lines.length > 0), names: together.lines };
 }
 /** What a line holds still while the number of users grows. */
 function setupOf(v: RunView): string { return [v.run.engineVersion, v.run.quant, v.run.draftMethod, v.run.submitter, isRanked(v.run) ? "ranked" : "other"].join("|"); }
-/** One line for each engine: a ranked set-up before another, then the one with the most numbers of users, then the fastest. */
-function chart(title: string, rows: Vec<RunView>, counts: Vec<i64>, value: (v: RunView) => i64): Chart {
-    let setups = new Map<string, Map<i64, RunView>>();
+/** The set-up that stands for each engine, by its number of users: a ranked set-up before another, then the one with the most numbers of users, then the fastest. */
+function setups(rows: Vec<RunView>): Map<string, Map<i64, RunView>> {
+    let all = new Map<string, Map<i64, RunView>>();
     for (const v of rows) {
-        const key = `${v.engine.slug}|${setupOf(v)}`; let own = setups.get(key) ?? new Map<i64, RunView>(); const held = own.get(v.run.slots);
+        const key = `${v.engine.slug}|${setupOf(v)}`; let own = all.get(key) ?? new Map<i64, RunView>(); const held = own.get(v.run.slots);
         if (held === undefined || v.run.decodeAggX10 > held!.run.decodeAggX10) { own.set(v.run.slots, v); }
-        setups.set(key, own);
+        all.set(key, own);
     }
     const total = (own: Map<i64, RunView>): i64 => [...own.values()].reduce((sum, v) => sum + v.run.decodeAggX10, 0);
     let engines = new Map<string, Map<i64, RunView>>();
-    for (const own of setups.values()) {
+    for (const own of all.values()) {
         const slug = [...own.values()][0].engine.slug; const held = engines.get(slug);
         if (held === undefined) { engines.set(slug, own); continue; }
         const mine = isRanked([...own.values()][0].run); const theirs = isRanked([...held!.values()][0].run);
         if (mine !== theirs ? mine : own.size() !== held!.size() ? own.size() > held!.size() : total(own) > total(held!)) { engines.set(slug, own); }
     }
+    return engines;
+}
+/** One line for each of ENGINES. */
+function chart(title: string, engines: Map<string, Map<i64, RunView>>, counts: Vec<i64>, value: (v: RunView) => i64): Chart {
     const lo = Math.log2(f64(counts[0])); const hi = Math.log2(f64(counts[counts.length - 1]));
     const x = (users: i64): i64 => LEFT + 8 + i64(Math.round((Math.log2(f64(users)) - lo) / (hi - lo) * f64(RIGHT - LEFT - 16)));
     const top = roof([...engines.values()].flatMap(own => [...own.values()]).reduce((most, v) => Math.max(most, f64(value(v)) / 10.0), 1.0));

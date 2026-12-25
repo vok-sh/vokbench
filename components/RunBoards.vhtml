@@ -52,6 +52,10 @@ function sentBy(board: Board): string {
 }
 function pick(v: Option<RunView>, many: bool): string { return v === undefined ? "not measured" : `${fmtTpsShort(many ? v!.run.decodeAggX10 : v!.run.decodeSoloX10)}`; }
 function pickNote(v: RunView): string { return `${v.engine.name}, ${v.run.workload.startsWith("solo-") ? workloadLabel(v.run.workload).replace("One user, ", "") : workloadLabel(v.run.workload)}${v.run.sourceKind === "curated" ? ", quoted" : isRanked(v.run) ? "" : ", not ranked"}${v.run.conditions.includes("ram-offload") ? ", partly in the computer's memory" : ""}`; }
+/** Why runs of LIST are not ranked, each reason of an engine once. */
+function reasons(list: Vec<Match>): Vec<string> {
+    return [...new Set<string>(list.flatMap(m => [m.a, m.b]).filter(v => !isRanked(v.run)).map(v => `${v.engine.name} is not ranked in some of these. ${rankGap(v.run)}`))];
+}
 function unitOf(m: Match): string { return m.measure === "first" ? "first word after" : m.measure === "read" ? "reading" : m.measure === "all" ? "all users together" : ""; }
 function valued(m: Match, v: RunView): string { return m.measure === "first" ? `${valueOf(v, m.measure)} ms` : `${fmtTpsShort(valueOf(v, m.measure))} tokens/s`; }
 function outcome(m: Match): string { return m.first === "" ? "level" : `${m.first}, ${Text.fixed(m.times, m.times < 1.1 ? 2 : m.times < 10.0 ? 1 : 0)} times`; }
@@ -114,7 +118,8 @@ function extras(v: RunView): string {
             <th scope="row">{m.work}<span class="c-version">{[short ? "" : m.model, short ? "" : m.machine, unitOf(m)].filter(word => word !== "").join(", ")}</span></th>
             <td class={m.first === m.a.engine.name ? "num c-best" : "num"}><a href={runHref(m.a.run)}>{valued(m, m.a)}</a><span class="c-version">{m.a.run.quant}</span></td>
             <td class={m.first === m.b.engine.name ? "num c-best" : "num"}><a href={runHref(m.b.run)}>{valued(m, m.b)}</a><span class="c-version">{m.b.run.quant}</span></td>
-            <td>{outcome(m)}<span if={!m.fair} class="c-version">{"not ranked: " + (isRanked(m.a.run) ? m.b.engine.name : m.a.engine.name) + " lacks something"}</span></td></tr></tbody></table></div>
+            <td>{outcome(m)}<span if={!m.fair} class="c-version">{[m.a, m.b].filter(v => !isRanked(v.run)).map(v => v.engine.name).join(" and ") + " not ranked"}</span></td></tr></tbody></table></div>
+    <p each={why of reasons(list)} class="hint">{why}</p>
 </template>
 
 <template fn="choiceTable(list: Vec<Choice>, by: string)">

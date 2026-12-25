@@ -87,7 +87,7 @@ function verifyDesktop(b: mut Browser): void throws string {
     b.until("location.pathname.startsWith('/engines/') && !!document.querySelector('.b-facets')", 10000);
     void(b.eval("const s = document.querySelector('select[name=\"scope\"]'); s.value = 'solo'; s.dispatchEvent(new Event('change', { bubbles: true }));"));
     b.until("location.pathname.startsWith('/engines/') && location.search.includes('scope=solo')", 10000);
-    b.tap(".c-board .c-day a");
+    b.tap(".c-board td .c-day a");
     b.until("location.pathname.startsWith('/runs/') && !!document.querySelector('.b-detail-kpis')", 10000);
     b.require("window.__spaAlive === 42");
     b.require("document.documentElement.scrollWidth <= window.innerWidth + 2");
