@@ -14,8 +14,8 @@ prop compared: Vec<NavLink>;
 /** The links of the header and of the menu on a phone. */
 function navLinks(admin: bool, compared: Vec<NavLink>): Vec<NavLink> {
     // The models, engines, cards and people are reached from the page of the LLM runs.
-    let links: Vec<NavLink> = [...compared, { key: "llm", href: "/llm", title: "LLM runs" }, { key: "advisor", href: "/advisor", title: "Pick an engine" },
-        { key: "methodology", href: "/methodology", title: "Method" }, { key: "submit", href: "/submit", title: "Send a run" }];
+    let links: Vec<NavLink> = [...compared, { key: "runs", href: "/llm", title: "Runs by GPU" },
+        { key: "methodology", href: "/methodology", title: "How we measure" }, { key: "submit", href: "/submit", title: "Send a run" }];
     if (admin) { links.push({ key: "moderate", href: "/moderate", title: "Moderate" }); }
     return links;
 }
@@ -33,11 +33,10 @@ function formatStars(n: i64): string {
 
 export function activeNavForPath(path: string): string {
     if (path.startsWith("/compare/")) { return path.withoutPrefix("/compare/"); }
-    if (path.startsWith("/advisor")) { return "advisor"; }
     if (path.startsWith("/methodology")) { return "methodology"; }
     if (path.startsWith("/submit") || path.startsWith("/auth/")) { return "submit"; }
     if (path.startsWith("/moderate")) { return "moderate"; }
-    if (["/llm", "/runs", "/models", "/engines", "/gpus", "/users"].some(start => path.startsWith(start))) { return "llm"; }
+    if (["/llm", "/runs", "/models", "/engines", "/gpus", "/users"].some(start => path.startsWith(start))) { return "runs"; }
     return "";
 }
 </script>
@@ -108,8 +107,8 @@ export function activeNavForPath(path: string): string {
             <div class="gb-footer-links">
                 <a href="https://vok.sh" target="_blank" rel="noopener">vok.sh ↗</a>
                 <a href="https://github.com/vok-sh/vok" target="_blank" rel="noopener">github.com/vok-sh/vok ↗</a>
-                <a href="/methodology#api">REST API</a>
-                <a href="/methodology">Methodology</a>
+                <a href="/methodology#api">Data for programs</a>
+                <a href="/methodology">How we measure</a>
                 <a href="https://github.com/vok-sh/vokbench" target="_blank" rel="noopener">github.com/vok-sh/vokbench</a>
             </div>
         </div>

@@ -61,6 +61,7 @@ export type SubmitInput = {
     exactPass: i64;
     vramUsedMib: i64;
     ramUsedMib: i64;
+    wallMs?: i64;
     command: string;
     notes: string;
     submitter: string;
@@ -246,6 +247,7 @@ function importOneRunRecord(db: Data.Db, r: Json, idx: i64): i64 throws string {
             watts, tokPerWX10, exactPass,
             vramUsedMib: r.field("vram_used_mib").integerOr(0),
             ramUsedMib: r.field("ram_used_mib").integerOr(0),
+            wallMs: r.field("wall_ms").integerOr(0),
             command, notes: notes === "" ? "Imported benchmark run." : notes,
             submitter: cleanText(r.field("submitter").text(), 60),
             submitterId: cleanText(r.field("submitter_id").text(), 120),
@@ -482,6 +484,7 @@ export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bo
                 exactPass,
                 vramUsedMib: raw.vramUsedMib,
                 ramUsedMib: raw.ramUsedMib,
+                wallMs: raw.wallMs ?? 0,
                 command: command !== "" ? command : prev.command,
                 notes: notes !== "" ? notes : prev.notes,
                 submitter: submitter !== "" ? submitter : prev.submitter,
@@ -510,7 +513,7 @@ export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bo
         outputTokens: raw.outputTokens, contextLen: raw.contextLen, slots: raw.slots,
         decodeSoloX10: soloX10, decodeAggX10: aggX10, prefillX10, ttftMs: raw.ttftMs,
         watts: raw.watts, tokPerWX10, exactPass,
-        vramUsedMib: raw.vramUsedMib, ramUsedMib: raw.ramUsedMib,
+        vramUsedMib: raw.vramUsedMib, ramUsedMib: raw.ramUsedMib, wallMs: raw.wallMs ?? 0,
         command, notes, submitter, submitterId, submitterAvatar,
         sourceKind: srcKind, sourceLabel: sourceLabelStr, sourceUrl: checked.sourceUrl,
         attested: raw.attested, status, flagCount: 0,

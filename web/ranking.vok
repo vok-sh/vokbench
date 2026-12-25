@@ -1,0 +1,137 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// The rankings of the LLM runs. A ranking is one model on one machine doing one kind of work for one number of users: only
+// there does a higher number mean a faster engine. A run gets a place only when `rankGap` (schema.vok) finds nothing missing.
+// The runs that others published, and those that wait to be measured again, stand in parts of their own, without a place.
+import * as Pages from "@vok/app/pages";
+import * as Table from "@vok/app/table";
+import * as Model from "@vok/model/model";
+import {EVEN, isRanked, measuredByUs, workloads, workloadLabel} from "./schema.vok";
+import {
+    Catalog, CatalogMeta, EntityPage, Filter, RunView, catalogMeta, entityFilter, entityPage, filterRuns, gpuShortLabel, gpuSlug, hydrate, loadCatalog
+} from "./catalog_query.vok";
+
+/** What a ranking orders by: the speed of all its users together, of one user alone, of reading the prompt, or the first word. */
+export type Measure = "all" | "one" | "read" | "first";
+/** One run in its ranking. `place` 0: it has none. `width` is its share of the largest value, in percent. */
+export type Entry = { view: RunView; place: i64; width: i64; };
+export type Board = {
+    key: string; work: string; users: i64; model: string; machine: string; measure: Measure; entries: Vec<Entry>;
+    /** How many runs the whole ranking has, and how many of them the makers of Vok sent; a page can show fewer. */
+    whole: i64; ours: i64;
+};
+export type Boards = { ranked: Vec<Board>; quoted: Vec<Board>; waiting: Vec<Board>; };
+
+function measureOf(v: RunView): Measure {
+    if (v.run.workload.startsWith("prefill-")) { return "read"; }
+    if (v.run.workload === "prefix-cache") { return "first"; }
+    return v.run.slots > 1 ? "all" : "one";
+}
+/** The value of V that MEASURE orders by, 0 when the run does not have it. */
+export function valueOf(v: RunView, measure: Measure): i64 {
+    if (measure === "all") { return v.run.decodeAggX10; }
+    if (measure === "read") { return v.run.prefillX10; }
+    return measure === "first" ? v.run.ttftMs : v.run.decodeSoloX10;
+}
+function better(a: i64, b: i64, measure: Measure): bool {
+    if (a <= 0 || b <= 0) { return a > b; }
+    return measure === "first" ? a < b : a > b;
+}
+function level(a: i64, b: i64): bool {
+    const low = f64(Math.minI64(a, b)); const high = f64(Math.maxI64(a, b));
+    return low > 0.0 && high / low <= 1.0 + EVEN;
+}
+
+/** ROWS as one table for each model, machine, kind of work and number of users. PLACED gives places where two engines or more can have one. */
+function boardsOf(rows: Vec<RunView>, placed: bool): Vec<Board> {
+    let groups = new Map<string, Vec<RunView>>();
+    for (const v of rows) {
+        const key = `${v.model.slug}|${v.hw.slug}|${v.run.workload}|${v.run.slots}`;
+        let some = groups.get(key) ?? []; some.push(v); groups.set(key, some);
+    }
+    let out: Vec<Board> = [];
+    for (const [key, group] of groups.entries()) {
+        const measure = measureOf(group[0]); let some: Vec<RunView> = [...group];
+        some.sort((a: RunView, b: RunView): bool => better(valueOf(a, measure), valueOf(b, measure), measure));
+        const most = some.reduce((top, v) => Math.maxI64(top, valueOf(v, measure)), 1);
+        const several = placed && some.some(v => v.engine.slug !== some[0].engine.slug);
+        let head = 0; let entries: Vec<Entry> = [];
+        for (const i of range(0, some.length)) {
+            const value = valueOf(some[i], measure);
+            if (i > 0 && !level(valueOf(some[head], measure), value)) { head = i; }
+            entries.push({ view: some[i], place: several && value > 0 ? head + 1 : 0, width: value * 100 / most });
+        }
+        const first = group[0];
+        out.push({
+            key, work: workloadLabel(first.run.workload), users: first.run.slots, model: first.model.name, machine: gpuShortLabel(first.hw),
+            measure, entries, whole: some.length, ours: some.filter(v => measuredByUs(v.run)).length
+        });
+    }
+    const order = workloads().map(each => each.id);
+    const at = (board: Board): i64 => { const i = order.indexOf(board.entries[0].view.run.workload); return i < 0 ? order.length : i; };
+    out.sort((a, b) => {
+        // The tables with the most engines answer the most.
+        const x = engines(a); const y = engines(b);
+        if (x !== y) { return x > y; }
+        if (at(a) !== at(b)) { return at(a) < at(b); }
+        return a.key < b.key;
+    });
+    return out;
+}
+function engines(board: Board): i64 {
+    let seen = new Set<string>();
+    for (const each of board.entries) { seen.add(each.view.engine.slug); }
+    return seen.size();
+}
+
+/** The tables of ROWS, the runs of CAT that F lets through. A place is always the one among all runs of the set-up: a filter hides rows and
+ * moves nobody up. */
+export function boards(cat: Catalog, f: Filter, rows: Vec<RunView>): Boards {
+    let shown = new Set<string>();
+    for (const v of rows) { shown.add(v.run.id); }
+    const all = filterRuns(cat, { ...entityFilter("", ""), model: f.model, gpu: f.gpu, allVersions: f.allVersions });
+    const ranked = boardsOf(all.filter(v => isRanked(v.run)), true)
+        .map((board): Board => ({ ...board, entries: board.entries.filter(each => shown.has(each.view.run.id)) })).filter(board => board.entries.length > 0);
+    return {
+        ranked, quoted: boardsOf(rows.filter(v => v.run.sourceKind === "curated"), false),
+        waiting: boardsOf(rows.filter(v => !isRanked(v.run) && v.run.sourceKind !== "curated"), false)
+    };
+}
+
+export type Pair = { model: string; gpu: string; };
+
+/** The model and the single GPU that a page opens on: where the most engines have a place, and before there is any place, a run. */
+export function widestPair(cat: Catalog): Pair {
+    let engines = new Map<string, Set<string>>(); let score = new Map<string, i64>(); let pairs = new Map<string, Pair>();
+    for (const r of cat.runs) {
+        const v = hydrate(cat, r);
+        if (r.status === "removed" || v.hw.gpuCount !== 1) { continue; }
+        const key = `${r.modelSlug}|${r.hardwareSlug}`; let own = engines.get(key) ?? new Set<string>();
+        const named = `${isRanked(r) ? "ranked" : "other"} ${r.engineSlug}`; let more: i64 = 1;
+        if (!own.has(named)) { own.add(named); more += isRanked(r) ? 100000000 : 10000; }
+        engines.set(key, own); score.set(key, (score.get(key) ?? 0) + more); pairs.set(key, { model: r.modelSlug, gpu: gpuSlug(v.hw.gpuModel) });
+    }
+    let best: Pair = { model: "", gpu: "" }; let most: i64 = 0;
+    for (const [key, own] of score.entries()) { if (own > most) { most = own; best = pairs.get(key)!; } }
+    return best;
+}
+
+export type EntityData = { meta: CatalogMeta; entity: EntityPage; f: Filter; rows: i64; boards: Boards; };
+
+/** What the page of a model, an engine, a GPU or a person shows. */
+export function loadEntity(context: Table.Context, kind: string, key: string, asked: Filter): Option<EntityData> {
+    // A fault of the database answers the page with its own status (not 404, as an entity that does not exist).
+    try { return entityData(context, kind, key, asked); } catch (fault) { context.meter.fault.store(fault); return undefined; }
+}
+function entityData(context: Table.Context, kind: string, key: string, asked: Filter): Option<EntityData> throws Model.Rejection {
+    const cat = loadCatalog(context); const entity = entityPage(cat, kind, key);
+    if (entity === undefined) { Pages.notFound(context); return undefined; }
+    let f = { ...asked };
+    if (kind === "model") { f.model = entity!.key; }
+    else if (kind === "engine") { f.engine = entity!.key; }
+    else if (kind === "gpu") { f.gpu = entity!.key; }
+    else { f.user = entity!.key; }
+    const rows = filterRuns(cat, f);
+    return { meta: catalogMeta(context, cat), entity: entity!, f, rows: rows.length, boards: boards(cat, f, rows) };
+}

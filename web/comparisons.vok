@@ -12,8 +12,8 @@ import * as Model from "@vok/model/model";
 import * as Table from "@vok/app/table";
 import * as Text from "vok/text";
 import * as Records from "./records.vok";
-import {EVEN} from "./results.vok";
-import {safeLink} from "./subjects.vok";
+import {EVEN} from "./schema.vok";
+import {safeLink} from "../common/format.vok";
 import {text as WORDS_JSON} from "../data/comparisons.json";
 
 // ---- The words

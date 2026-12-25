@@ -149,7 +149,7 @@ export function fmtTpsShortF64(v: f64): string {
 
 export function fmtTpsX10(x10: i64): string {
     if (x10 <= 0) { return "—"; }
-    return `${fmtTpsShort(x10)} tok/s`;
+    return `${fmtTpsShort(x10)} tokens/s`;
 }
 
 export function mibToGbRounded(mib: i64): i64 {
@@ -162,3 +162,6 @@ export function fmtVram(perMib: i64, count: i64): string {
     const gb = mibToGbRounded(perMib);
     return count > 1 ? `${count}× ${gb} GB` : `${gb} GB`;
 }
+
+/** LINK when it is safe to follow from a page, else "". */
+export function safeLink(link: string): string { return link.startsWith("https://") && !link.includes(" ") ? link : ""; }

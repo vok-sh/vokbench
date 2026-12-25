@@ -3,7 +3,7 @@
 
 // The benchmark records of every area: the documents that `vok bench` writes (`vok.bench.v1`, SDK module vok/bench),
 // kept as they were sent. The SDK reads and writes the format, so a file of the repository, the body of a publish and a
-// row of this database are the same bytes; nothing here copies a number by hand. `results.vok` makes the lines of the pages.
+// row of this database are the same bytes; nothing here copies a number by hand. `comparisons.vok` makes the pages.
 //
 // A row with several products comes from one run of `vok bench` on one machine, or is `cited`: one source measured them
 // together, and the row links to it. `publish` refuses a new row that somebody put together by hand: on 2026-12-24 values of
@@ -16,45 +16,10 @@ import * as Model from "@vok/model/model";
 import * as Table from "@vok/app/table";
 import {Json, parse} from "vok/json";
 import {BenchRecord} from "./schema.vok";
-import {Line, EVEN} from "./results.vok";
-import {safeLink} from "./subjects.vok";
-
-// ---- What the records API has always said about Vok
-
-/** Vok's own products among the subjects of the suites. */
-const OWN = ["vok", "vokdb", "vokdb-memory", "vokdb-disk", "native"];
-
-/** How often Vok is ahead, even and behind. */
-export type Tally = { ahead: i64; even: i64; behind: i64; };
-
-/** The part of a subject's id that says where it keeps its data ("-memory", "-disk"): those are compared alike. */
-function store(subject: string): string { return subject.endsWith("-memory") ? "-memory" : subject.endsWith("-disk") ? "-disk" : ""; }
+import {safeLink} from "../common/format.vok";
 
 /** What an address of a comparison answers while it is off the site. */
 export const CHECKING = "We are checking these comparisons again before we publish them. The LLM runs are open.";
-
-/** How often Vok's value in the LINES of one record is better than the best of the others. The pages do not use it. */
-export function tallyOf(lines: Vec<Line>): Tally {
-    let sum: Tally = { ahead: 0, even: 0, behind: 0 };
-    for (const line of lines) {
-        if (line.mean || line.origin !== "measured") { continue; }
-        for (const kept of ["", "-memory", "-disk"]) {
-            const some = line.entries.filter(each => store(each.subject) === kept && each.place > 0);
-            const mine = OWN.flatMap(id => some.filter(each => each.subject === id));
-            const rival = some.find(each => !OWN.includes(each.subject));
-            if (mine.length === 0 || rival === undefined) { continue; }
-            const own = mine[0].value; const best = rival!.value;
-            const better = line.better === "lower" ? best / own : own / best;
-            if (own === best || (better <= 1.0 + EVEN && better >= 1.0 / (1.0 + EVEN))) { sum.even += 1; }
-            else if (line.better === "lower" ? own < best : own > best) { sum.ahead += 1; }
-            else { sum.behind += 1; }
-        }
-    }
-    return sum;
-}
-
-/** The newest day of LINES. */
-export function lastDay(lines: Vec<Line>): string { return lines.reduce((day, line) => line.date > day ? line.date : day, ""); }
 
 // ---- The store
 

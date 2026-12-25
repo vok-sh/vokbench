@@ -67,6 +67,7 @@ export function seedRuns(): Vec<BenchRun> {
             exactPass: item.field("exact_pass").integerOr(0),
             vramUsedMib: item.field("vram_used_mib").integerOr(0),
             ramUsedMib: item.field("ram_used_mib").integerOr(0),
+            wallMs: item.field("wall_ms").integerOr(0),
             command: item.field("command").text(),
             notes: item.field("notes").text(),
             submitter: item.field("submitter").text(),

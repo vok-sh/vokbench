@@ -40,7 +40,7 @@ export function documentOf(run: BenchRun, machine: BenchHardware): Bench.Publish
         fact("slots", `${run.slots}`), fact("prompt_tokens", `${run.promptTokens}`), fact("cached_tokens", `${run.cachedTokens}`),
         fact("output_tokens", `${run.outputTokens}`), fact("answers_right", `${run.exactPass > 0}`), fact("watts", `${run.watts}`),
         fact("tokens_per_watt", `${tenths(run.tokPerWX10)}`), fact("gpu_mib_used", `${run.vramUsedMib}`),
-        fact("ram_mib_used", `${run.ramUsedMib}`)
+        fact("ram_mib_used", `${run.ramUsedMib}`), fact("wall_ms", `${run.wallMs}`)
     ];
     let rows: Vec<Bench.Row> = [];
     for (const metric of METRICS) {
@@ -91,7 +91,7 @@ export function withDocument(row: BenchRun, document: Bench.Published): BenchRun
         decodeSoloX10: x10("solo"), decodeAggX10: x10("all"), prefillX10: x10("prefill"), ttftMs: whole("first"),
         watts: count("watts"),
         tokPerWX10: i64(Math.round(parse(Bench.fact(conditions, "tokens_per_watt")).valueOr(Json.null()).numberOr(0.0) * 10.0)),
-        vramUsedMib: count("gpu_mib_used"), ramUsedMib: count("ram_mib_used")
+        vramUsedMib: count("gpu_mib_used"), ramUsedMib: count("ram_mib_used"), wallMs: count("wall_ms")
     };
 }
 

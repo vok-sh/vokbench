@@ -13,7 +13,7 @@ import * as Text from "vok/text";
 import {
     BenchModel, BenchEngine, BenchHardware, BenchRun, BenchFlag,
     workloadLabel, sourceLabel, statusLabel, exactLabel, trackLabel,
-    isComparableTrack, isStandardRankTrack, parseConditions, isRanked, measuredByUs, MEASURED_BY_US,
+    isComparableTrack, isStandardRankTrack, parseConditions, isRanked, rankGap, measuredByUs, MEASURED_BY_US,
     engineKindLabel, engineLineageShort, canonicalEngineKind
 } from "./schema.vok";
 import {fmtTpsX10, fmtTpsShort, fmtVram, mibToGbRounded} from "../common/format.vok";
@@ -48,20 +48,15 @@ export type Filter = {
     allVersions: bool;
     scope: string;
     track: string;
-    bestMode: string;
     engineKind: string;
     sort: string;
-    view: string;
 };
 
 export type Facet = { kind: string; key: string; label: string; count: i64; };
 
 export type EntityStats = {
     runs: i64;
-    verified: i64;
-    bestSoloX10: i64;
-    bestAggX10: i64;
-    bestPrefillX10: i64;
+    ranked: i64;
     firstDay: string;
     lastDay: string;
     models: Vec<Facet>;
@@ -136,7 +131,7 @@ export function entityHref(kind: string, key: string): string {
 
 export function fmtTokPerW(x10: i64): string {
     if (x10 <= 0) { return "—"; }
-    return `${x10 / 10}.${x10 % 10} tok/s/W`;
+    return `${x10 / 10}.${x10 % 10} tokens/s per watt`;
 }
 
 export function fmtMib(mib: i64): string {
@@ -364,19 +359,13 @@ export function facets(rows: Vec<RunView>, kind: string): Vec<Facet> {
 
 export function summarize(rows: Vec<RunView>): EntityStats {
     let s: EntityStats = {
-        runs: rows.length, verified: 0, bestSoloX10: 0, bestAggX10: 0, bestPrefillX10: 0,
+        runs: rows.length, ranked: 0,
         firstDay: "", lastDay: "",
         models: facets(rows, "model"), engines: facets(rows, "engine"), gpus: facets(rows, "gpu"), users: facets(rows, "user")
     };
     for (const v of rows) {
         const r = v.run;
-        if (r.status === "verified") { s.verified += 1; }
-        if (isRanked(r)) {
-            // The speed of one user alone: one stream among many is another thing.
-            if (r.slots === 1 && r.decodeSoloX10 > s.bestSoloX10) { s.bestSoloX10 = r.decodeSoloX10; }
-            if (r.decodeAggX10 > s.bestAggX10) { s.bestAggX10 = r.decodeAggX10; }
-            if (r.prefillX10 > s.bestPrefillX10) { s.bestPrefillX10 = r.prefillX10; }
-        }
+        if (isRanked(r)) { s.ranked += 1; }
         if (r.measuredDay !== "" && (s.firstDay === "" || r.measuredDay < s.firstDay)) { s.firstDay = r.measuredDay; }
         if (r.measuredDay > s.lastDay) { s.lastDay = r.measuredDay; }
     }
@@ -388,7 +377,7 @@ export function entityFilter(kind: string, key: string): Filter {
         q: "", model: kind === "model" ? key : "", engine: kind === "engine" ? key : "",
         gpu: kind === "gpu" ? key : "", gpuCountMin: 0, vramMinGb: 0, vramMaxGb: 0,
         os: "", backend: "", quant: "", workload: "", source: "", user: kind === "user" ? key : "",
-        verifiedOnly: false, exactOnly: false, allVersions: false, scope: "", track: "", bestMode: "", engineKind: "", sort: "", view: "table"
+        verifiedOnly: false, exactOnly: false, allVersions: false, scope: "", track: "", engineKind: "", sort: ""
     };
 }
 
@@ -738,7 +727,9 @@ export type RunWire = {
     workload: string; workload_label: string; suite_version: string; track: string; track_label: string; conditions: Vec<string>;
     prompt_tokens: i64; cached_tokens: i64; output_tokens: i64; context_len: i64; slots: i64;
     decode_solo_tps: f64; decode_agg_tps: f64; prefill_tps: f64; ttft_ms: i64; watts: i64; tok_per_w: f64;
-    exact_pass: i64; exact_label: string; vram_used_mib: i64; ram_used_mib: i64;
+    exact_pass: i64; exact_label: string; vram_used_mib: i64; ram_used_mib: i64; wall_ms: i64;
+    /** Why the run has no place in a ranking, or "". */
+    not_ranked: string;
     command: string; notes: string; submitter: string; submitter_avatar: string;
     source_kind: string; source_label: string; source_url: string; attested: bool;
     status: string; status_label: string; flag_count: i64; moderation_note: string;
@@ -763,7 +754,7 @@ export function runWire(v: RunView): RunWire {
         decode_solo_tps: f64(r.decodeSoloX10) / 10.0, decode_agg_tps: f64(r.decodeAggX10) / 10.0,
         prefill_tps: f64(r.prefillX10) / 10.0, ttft_ms: r.ttftMs,
         watts: r.watts, tok_per_w: f64(r.tokPerWX10) / 10.0, exact_pass: r.exactPass, exact_label: exactLabel(r.exactPass),
-        vram_used_mib: r.vramUsedMib, ram_used_mib: r.ramUsedMib,
+        vram_used_mib: r.vramUsedMib, ram_used_mib: r.ramUsedMib, wall_ms: r.wallMs, not_ranked: rankGap(r),
         command: r.command, notes: r.notes, submitter: r.submitter, submitter_avatar: r.submitterAvatar,
         source_kind: r.sourceKind, source_label: srcLbl, source_url: r.sourceUrl, attested: r.attested,
         status: r.status, status_label: statusLabel(r.status), flag_count: r.flagCount,

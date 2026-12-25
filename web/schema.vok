@@ -150,6 +150,9 @@ export type BenchRun = {
     vramUsedMib: i64;
     @Column("ram_used_mib")
     ramUsedMib: i64;
+    /** How long the measured work took, from the first request to the last token, in milliseconds; 0 when the run does not say it. */
+    @Column("wall_ms")
+    wallMs: i64;
     command: string;
     notes: string;
     submitter: string;
@@ -288,34 +291,34 @@ export type BenchMeta = {
     updated: i64;
 };
 
-/** Standard workload identifiers and human-readable labels. */
+/** The kinds of work, in words for a reader. */
 export type WorkloadInfo = { id: string; label: string; summary: string; };
 
 export function workloads(): Vec<WorkloadInfo> {
     return [
-        { id: "solo-conv", label: "1× Chat", summary: "Single-stream multi-turn assistant conversation." },
-        { id: "solo-prose", label: "1× Prose", summary: "Single-stream open-ended conversation or prose generation." },
-        { id: "solo-code", label: "1× Code", summary: "Single-stream code generation, refactoring, or file editing." },
-        { id: "solo-json", label: "1× JSON", summary: "Single-stream structured JSON / JSONL schema output." },
-        { id: "solo-jsonl", label: "1× JSONL", summary: "Single-stream high-throughput JSONL benchmark." },
-        { id: "solo-ar", label: "1× Baseline", summary: "Single-stream decode baseline without speculative drafting." },
-        { id: "prefill-1k", label: "Prefill 1K", summary: "Prompt processing speed on ~1,024-token inputs." },
-        { id: "prefill-2k", label: "Prefill 2K", summary: "Prompt processing speed on ~2,048-token inputs." },
-        { id: "prefill-16k", label: "Prefill 8K–26K", summary: "Medium/long-context prompt processing throughput." },
-        { id: "prefill-40k", label: "Prefill 40K+", summary: "Long-context prompt processing (40K–167K tokens)." },
-        { id: "parallel-4x", label: "4× Parallel", summary: "4 concurrent distinct streams running simultaneously." },
-        { id: "parallel-8x", label: "8× Parallel", summary: "8 concurrent distinct streams running simultaneously." },
-        { id: "parallel-16x", label: "16× Parallel", summary: "16 concurrent distinct streams running simultaneously." },
-        { id: "parallel-16x-shared", label: "16× JSON", summary: "16 concurrent structured JSON streams (matched comparison)." },
-        { id: "parallel-32x", label: "32× Parallel", summary: "32 concurrent distinct-prompt streams running simultaneously." },
-        { id: "parallel-32x-jsonl", label: "32× JSONL", summary: "32 concurrent structured JSONL agent streams." },
-        { id: "parallel-32x-prose", label: "32× Prose", summary: "32 concurrent mixed prose decode streams." },
-        { id: "parallel-32x-h2h", label: "32× JSON (1K)", summary: "Matched 32× 1,024-token JSON benchmark on identical hardware and prompts." },
-        { id: "parallel-64x", label: "64× Parallel", summary: "64 concurrent high-density serving streams." },
-        { id: "parallel-128x", label: "128× Parallel", summary: "128 concurrent high-density agent streams." },
-        { id: "parallel-256x", label: "256× Parallel", summary: "256 concurrent unique agent streams on a single node." },
-        { id: "prefix-cache", label: "Prefix Cache", summary: "Warm KV prefix cache retrieval and TTFT measurement." },
-        { id: "custom", label: "Custom", summary: "User-defined prompt/output or mixed benchmark suite." }
+        { id: "solo-conv", label: "One user, chat", summary: "One conversation of several turns." },
+        { id: "solo-prose", label: "One user, prose", summary: "One answer in plain language." },
+        { id: "solo-code", label: "One user, code", summary: "One answer that writes or changes code." },
+        { id: "solo-json", label: "One user, JSON", summary: "One answer in JSON." },
+        { id: "solo-jsonl", label: "One user, lines of JSON", summary: "One long answer of JSON lines. They repeat, so an engine that guesses ahead is fast here." },
+        { id: "solo-ar", label: "One user, no guessing ahead", summary: "One answer with the draft model off." },
+        { id: "prefill-1k", label: "Reading 1,000 tokens", summary: "How fast the engine reads a prompt of about 1,000 tokens." },
+        { id: "prefill-2k", label: "Reading 2,000 tokens", summary: "How fast the engine reads a prompt of about 2,000 tokens." },
+        { id: "prefill-16k", label: "Reading 8,000 to 26,000 tokens", summary: "How fast the engine reads a long prompt." },
+        { id: "prefill-40k", label: "Reading 40,000 tokens or more", summary: "How fast the engine reads a very long prompt." },
+        { id: "parallel-4x", label: "4 users", summary: "4 different requests at the same time." },
+        { id: "parallel-8x", label: "8 users", summary: "8 different requests at the same time." },
+        { id: "parallel-16x", label: "16 users", summary: "16 different requests at the same time." },
+        { id: "parallel-16x-shared", label: "16 users, JSON", summary: "16 answers in JSON at the same time." },
+        { id: "parallel-32x", label: "32 users", summary: "32 different requests at the same time." },
+        { id: "parallel-32x-jsonl", label: "32 users, lines of JSON", summary: "32 long answers of JSON lines at the same time. They repeat, so an engine that guesses ahead is fast here." },
+        { id: "parallel-32x-prose", label: "32 users, prose", summary: "32 answers in plain language at the same time." },
+        { id: "parallel-32x-h2h", label: "32 users, JSON of 1,000 tokens", summary: "32 JSON answers of 1,024 tokens at the same time." },
+        { id: "parallel-64x", label: "64 users", summary: "64 different requests at the same time." },
+        { id: "parallel-128x", label: "128 users", summary: "128 different requests at the same time." },
+        { id: "parallel-256x", label: "256 users", summary: "256 different requests at the same time." },
+        { id: "prefix-cache", label: "A prompt that was read before", summary: "How soon the first word comes when the engine still holds the prompt." },
+        { id: "custom", label: "Work of its own", summary: "Prompts that the sender chose." }
     ];
 }
 
@@ -326,12 +329,12 @@ export function defaultWorkloadForSlots(slots: i64): string {
 export function workloadLabel(id: string): string {
     for (const w of workloads()) { if (w.id === id) { return w.label; } }
     if (id.startsWith("parallel-") && id.endsWith("x")) {
-        return `${id.slice(9, id.length - 1)}× Parallel`;
+        return `${id.slice(9, id.length - 1)} users`;
     }
     if (id.startsWith("mixed-") && id.endsWith("x")) {
         return `${id.slice(6, id.length - 1)} users, mixed work`;
     }
-    return id === "" ? "Custom" : id;
+    return id === "" ? "Work of its own" : id;
 }
 
 export function flagReasons(): Vec<{ id: string; label: string; }> {
@@ -368,14 +371,30 @@ export function measuredByUs(r: BenchRun): bool {
     return r.sourceKind === "internal" || (r.sourceKind === "cli" && MAKERS.includes(r.submitter.withoutPrefix("@").toLowerCase()));
 }
 
-/** What R lacks to be repeated, so that it gets no place: "engine version, quantization, command", or "". */
+/** Values within 2% of each other are level: a second run of the same program differs by as much. */
+export const EVEN: f64 = 0.02;
+
+/** Why R has no place in a ranking, in words for a reader, or "" when it has one. A place needs a run of the signed tool that says its
+ * version, number format and command, how many tokens it made and how long that took, without a limit that the others do not have. */
 export function rankGap(r: BenchRun): string {
+    if (r.sourceKind === "curated") { return "We did not measure this one. It is quoted from its source."; }
+    if (r.status === "flagged") { return "It was reported or looks too high, and we have not checked it yet."; }
+    if (!r.attested) { return "It was not measured with the signed tool. It gets a place when it is measured again."; }
     const given = (text: string): bool => text.trim() !== "" && text.trim().toLowerCase() !== "unknown";
     let gaps: Vec<string> = [];
-    if (!given(r.engineVersion)) { gaps.push("engine version"); }
-    if (!given(r.quant)) { gaps.push("quantization"); }
-    if (r.command.trim() === "") { gaps.push("command"); }
-    return gaps.join(", ");
+    if (!given(r.engineVersion)) { gaps.push("the version of the engine"); }
+    if (!given(r.quant)) { gaps.push("the number format of the model"); }
+    if (r.command.trim() === "") { gaps.push("the command of the engine"); }
+    if (gaps.length > 0) { return `It does not say ${listed(gaps)}, so nobody can repeat it.`; }
+    if (r.wallMs <= 0 || r.promptTokens + r.outputTokens <= 0) { return "It does not say how many tokens it made and how long that took, so nobody can check its speed."; }
+    const limits = parseConditions(r.conditions).filter(id => conditionRestrictsStandard(id)).map(id => conditionLabel(id));
+    if (limits.length > 0) { return `It ran with a limit that the others do not have: ${listed(limits)}.`; }
+    if (r.track === "custom") { return "It ran with a limit that the others do not have."; }
+    return "";
+}
+/** WORDS as "a, b and c". */
+function listed(words: Vec<string>): string {
+    return words.length < 2 ? words.join("") : `${words.slice(0, words.length - 1).join(", ")} and ${words[words.length - 1]}`;
 }
 export function isRanked(r: BenchRun): bool { return rankGap(r) === ""; }
 
@@ -383,7 +402,7 @@ export function sourceLabel(kind: string): string {
     if (kind === "internal") { return MEASURED_BY_US; }
     if (kind === "cli") { return "CLI"; }
     if (kind === "monitor") { return "/monitor"; }
-    if (kind === "curated") { return "Cited"; }
+    if (kind === "curated") { return "Quoted"; }
     return "Community";
 }
 
@@ -394,9 +413,9 @@ export const ENGINE_BENCH: string = "engine-bench";
 
 /** How a run was measured, by its suite_version (the run page's label). */
 export function methodLabel(suiteVersion: string): string {
-    if (suiteVersion === ENGINE_BENCH) { return "engine bench (in-process, no HTTP)"; }
-    if (suiteVersion === "") { return "own method (not suite-v1)"; }
-    return suiteVersion + " (vokbench CLI over HTTP)";
+    if (suiteVersion === ENGINE_BENCH) { return "inside the program, without its server"; }
+    if (suiteVersion === "") { return "a method of its own"; }
+    return `vok bench over HTTP (${suiteVersion})`;
 }
 
 export function statusLabel(status: string): string {
@@ -407,9 +426,9 @@ export function statusLabel(status: string): string {
 }
 
 export function exactLabel(exactPass: i64): string {
-    if (exactPass > 0) { return "Exact Pass"; }
-    if (exactPass < 0) { return "Gate Failed"; }
-    return "Not Checked";
+    if (exactPass > 0) { return "All right"; }
+    if (exactPass < 0) { return "Some wrong"; }
+    return "Not checked";
 }
 
 export function validEngineKind(k: string): bool {
@@ -439,20 +458,20 @@ export type TrackInfo = { id: string; label: string; shortLabel: string; summary
 export function tracks(): Vec<TrackInfo> {
     return [
         {
-            id: "suite", label: "Standardized (suite-v1)", shortLabel: "suite-v1",
-            summary: "Measured via open-source vokbench suite-v1 over HTTP SSE with identical public prompts, dynamic correctness gates, and live telemetry."
+            id: "suite", label: "With vok bench", shortLabel: "vok bench",
+            summary: "Measured over HTTP by the open tool, with the same public prompts for every engine and a check of the answers."
         },
         {
-            id: "serving", label: "HTTP Serving", shortLabel: "Serving",
-            summary: "Full HTTP serving run on an unmodified core engine with standard serving capabilities and reproducible public methodology."
+            id: "serving", label: "Another tool, over HTTP", shortLabel: "HTTP",
+            summary: "Measured over HTTP by another tool."
         },
         {
-            id: "kernel", label: "In-Process Bench", shortLabel: "In-Process",
-            summary: "Engine-native CLI microbenchmark (llm-bench, llama-bench, basalt-bench, rustingstrata bench, trtllm-bench) without an HTTP/SSE server."
+            id: "kernel", label: "Inside the program", shortLabel: "No server",
+            summary: "Measured by the engine's own bench program, without a server: a part of the way that a real answer takes."
         },
         {
-            id: "custom", label: "Restricted Profile", shortLabel: "Restricted",
-            summary: "Disables prefix caching, caps context at <=16K on a long-context model, or uses an unpublished private prompt suite."
+            id: "custom", label: "With a limit", shortLabel: "Limited",
+            summary: "The prompt cache was off, the context was cut to 16,000 tokens or fewer, or the prompts are not public."
         }
     ];
 }
@@ -472,12 +491,12 @@ export function isStandardRankTrack(t: string): bool {
 
 export function trackLabel(t: string): string {
     for (const tr of tracks()) { if (tr.id === t) { return tr.label; } }
-    return "HTTP Serving";
+    return "Another tool, over HTTP";
 }
 
 export function trackShortLabel(t: string): string {
     for (const tr of tracks()) { if (tr.id === t) { return tr.shortLabel; } }
-    return "Serving";
+    return "HTTP";
 }
 
 /** Canonical structured serving & measurement condition disclosures. */
@@ -485,18 +504,18 @@ export type ConditionInfo = { id: string; label: string; summary: string; restri
 
 export function conditionSpecs(): Vec<ConditionInfo> {
     return [
-        { id: "overlay", label: "Runtime Overlay", summary: "Custom CUDA/Triton/scheduler runtime layered over a base inference engine.", restrictsParity: false },
-        { id: "custom-patch", label: "Custom Patch", summary: "Non-upstream source-level kernel, draft-head, or scheduler patch applied to the engine.", restrictsParity: false },
-        { id: "in-process", label: "In-Process", summary: "Executed inside the engine's own CLI bench binary with no HTTP/SSE serving path.", restrictsParity: false },
-        { id: "text-only", label: "Text-Only", summary: "Vision/multimodal encoder disabled (--language-model-only / --no-vision).", restrictsParity: false },
-        { id: "no-prefix-cache", label: "No Prefix Cache", summary: "Prefix caching explicitly disabled to unlock specialized decode graphs or kernels.", restrictsParity: true },
-        { id: "short-ctx", label: "Short Ctx", summary: "Context window capped at <=16K tokens on a long-context (128K-262K+) model.", restrictsParity: true },
-        { id: "private-suite", label: "Private Suite", summary: "Benchmark prompt set is not publicly published for independent verification.", restrictsParity: true },
-        { id: "ext-drafter", label: "Ext Drafter", summary: "Loads a separate external draft model (e.g. DFlash 2 k=7) instead of built-in MTP or AR.", restrictsParity: false },
-        { id: "fp8-kv-uncal", label: "Uncal. FP8 KV", summary: "Uses FP8 KV cache on a checkpoint without calibrated KV scale factors.", restrictsParity: false },
-        { id: "low-bit-kv", label: "2-Bit KV", summary: "Uses 2-bit quantized KV cache (e.g. Q2-RHT or SealKV-2) to maximize context length.", restrictsParity: false },
-        { id: "ram-offload", label: "RAM Offload", summary: "Streams MoE experts or n-gram/PLE tables from host RAM or NVMe.", restrictsParity: false },
-        { id: "superseded-weights", label: "Superseded Weights", summary: "Measured on a model package that its publisher has since replaced; the current package has its own runs.", restrictsParity: true }
+        { id: "overlay", label: "Built on another engine", summary: "A runtime of its own on top of the engine that it names.", restrictsParity: false },
+        { id: "custom-patch", label: "Changed engine", summary: "The engine has a change that its makers have not released.", restrictsParity: false },
+        { id: "in-process", label: "No server", summary: "Measured inside the engine's own bench program, without HTTP.", restrictsParity: false },
+        { id: "text-only", label: "Text only", summary: "The part of the model that reads pictures was off.", restrictsParity: false },
+        { id: "no-prefix-cache", label: "No prompt cache", summary: "The engine did not keep prompts that it had read, which can make the rest faster.", restrictsParity: true },
+        { id: "short-ctx", label: "Short context", summary: "The context was cut to 16,000 tokens or fewer, for a model that takes 128,000 or more.", restrictsParity: true },
+        { id: "private-suite", label: "Prompts not public", summary: "Nobody else can use the same prompts.", restrictsParity: true },
+        { id: "ext-drafter", label: "Separate draft model", summary: "A second, small model guesses ahead.", restrictsParity: false },
+        { id: "fp8-kv-uncal", label: "Rough FP8 cache", summary: "The attention cache is FP8, and the model has no scale factors for that.", restrictsParity: false },
+        { id: "low-bit-kv", label: "2-bit cache", summary: "The attention cache has 2 bits for each value, to fit a longer context.", restrictsParity: false },
+        { id: "ram-offload", label: "Partly in RAM", summary: "A part of the model is read from the computer's memory or disk while it runs.", restrictsParity: false },
+        { id: "superseded-weights", label: "Older model files", summary: "The publisher has replaced these model files. The new ones have runs of their own.", restrictsParity: true }
     ];
 }
 

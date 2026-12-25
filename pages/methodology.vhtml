@@ -1,157 +1,61 @@
 <!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script>
-import * as Http from "vok/http";
-import * as Text from "vok/text";
 import * as Pages from "@vok/app/pages";
-import {BenchRun, workloads, tracks, conditionSpecs} from "../web/schema.vok";
-import * as Catalog from "../web/catalog_query.vok";
-import {trackBadgeClass} from "../web/format.vok";
+import {workloads, conditionSpecs} from "../web/schema.vok";
 
 export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
-
-const runsTbl = table<BenchRun>();
-const meta = Catalog.catalogMeta(runsTbl.context)!;
 </script>
 
-<title>Methodology &amp; API · VokBench</title>
-<div class="bench-hub">
-    <section class="b-hero">
-        <div class="b-hero-top">
-            <div>
-                <p class="b-eyebrow">How VokBench Measures and Verifies</p>
-                <h1>Methodology &amp; API</h1>
-                <p class="b-lede">How LLM runs are measured, checked and ranked, who measured them, and how to read them over the API.</p>
-            </div>
-            <div class="b-hero-actions">
-                <a class="ui-button pri" href="/submit">Submit via Tool</a>
-                <a class="ui-button" href="https://github.com/vok-sh/vokbench" target="_blank" rel="noopener">Source on GitHub ↗</a>
-            </div>
-        </div>
-    </section>
+<title>How we measure · VokBench</title>
+<div class="bench-hub c-page">
+    <section class="b-hero"><h1>How we measure</h1>
+        <p class="b-lede">What a number on this site means, who measured it, and when an engine gets a place. The makers of <a href="https://vok.sh">Vok</a> run this site, and Vok is one of the products on it.</p></section>
 
-    <h2>LLM runs</h2>
-    <div class="b-cli-grid">
-        <section class="ui-card">
-            <div class="in">
-                <h3>Live Challenge Attestation</h3>
-                <p class="hint">Every CLI &amp; <code>/monitor</code> submission passes 4 server-verified gates before it lands on the leaderboard:</p>
-                <ul class="b-guide-list">
-                    <li><strong>GitHub identity:</strong> anonymous or spoofed submissions are refused; every run is tied to a verified GitHub <code>@handle</code> and shows on its contributor page.</li>
-                    <li><strong>Single-use HMAC challenge:</strong> <code>POST /api/v1/challenge</code> issues fresh arithmetic, JSON nonce, and NIAH passkey parameters, consumed once.</li>
-                    <li><strong>Wall-clock proof:</strong> the time the server observes since the challenge must match the real workload duration.</li>
-                    <li><strong>Streaming telemetry coherence:</strong> token counts, TTFT, decode latency, and chunk counts must match the claimed tok/s. Re-running the same config &amp; engine version updates the row in place.</li>
-                </ul>
-            </div>
-        </section>
-        <section class="ui-card">
-            <div class="in">
-                <h3>Provenance Tiers</h3>
-                <ul class="b-guide-list">
-                    <li><span class="b-pill b-attested">Attested</span> — live challenge-verified CLI or <code>/monitor</code> run tied to a GitHub account.</li>
-                    <li><span class="b-pill b-src-internal">Measured by the makers of Vok</span> — the people who make Vok ran this engine themselves, a rival's engine too. It is not a result that the rival published. Its method is on the run page: <code>suite-v1</code> (this CLI over HTTP), <code>engine-bench</code> (inside the engine's process, no HTTP server), or its own.</li>
-                    <li><span class="b-pill b-src-curated">Cited</span> — official engine docs or a structured public benchmark report with a permalink.</li>
-                    <li><span class="b-pill b-unverified">Not ranked</span> — the run does not say its engine version, its quantization or its command, so nobody can repeat it. It stays in the list below all ranked runs, and enters no comparison.</li>
-                    <li><span class="b-pill b-flagged">Flagged</span> — statistical outlier (&gt;3× baseline) or reported by 2+ users.</li>
-                </ul>
-            </div>
-        </section>
-    </div>
+    <section class="c-part"><h2>The comparisons</h2>
+        <p>Each comparison is one run of <code>vok bench</code> on one machine. We measured every product in it ourselves, at least three times, and the page shows the middle value. It also shows the day, the machine, the version of each product and the command.</p>
+        <ul>
+            <li>What we did not measure says "not measured". It is never 0.</li>
+            <li>Two products are level when they lie within 2%, or when the runs of one reach into the runs of the other.</li>
+            <li>What another site measured stands in a part of its own, with a link to it.</li>
+        </ul></section>
 
-    <section class="ui-card b-section">
-        <div class="in">
-            <h3>Comparability Tracks &amp; Engine Taxonomy</h3>
-            <p class="hint">Inspired by MLPerf Inference divisions, VokBench separates measurement methodologies and engine lineage symmetrically across every vendor — including first-party Vok runs:</p>
-            <div class="scrollx">
-                <table class="b-table b-table-plain">
-                    <thead><tr><th>Track</th><th>Filter Value</th><th>Definition</th></tr></thead>
-                    <tbody>
-                        <tr each={tr of tracks()}>
-                            <td><span class={trackBadgeClass(tr.id)}>{tr.label}</span></td>
-                            <td class="mono small"><a class="b-cell-link" href={"/llm?track=" + tr.id}>{"track=" + tr.id}</a></td>
-                            <td>{tr.summary}</td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
-            <ul class="b-guide-list b-top-gap">
-                <li><strong>Engine lineage (<code>Core</code> / <code>Overlay</code> / <code>Fork</code>):</strong> runtime overlays (such as <a href="/engines/flashspec">FlashSpec</a> on <a href="/engines/vllm">vLLM</a>) and forks (such as <a href="/engines/strata">Strata</a> and <a href="/engines/polystrata">PolyStrata</a> on <a href="/engines/llama.cpp">llama.cpp</a>) are tracked as distinct engines with clickable lineage so they never distort their upstream engine's baseline numbers.</li>
-                <li><strong>Fair Matrix &amp; Pareto filter (<code>Standard</code> vs <code>All</code>):</strong> by default (<code>Standard</code>), Matrix and Pareto compare practical serving runs — including community-patched builds, overlays, and text-only servers — while hiding <code>Restricted</code> profiles that distort real-world serving or auditability (<code>No Prefix Cache</code>, <code>Short Ctx</code> ≤16K, <code>Private Suite</code>). Toggle <strong>All (+N Restricted)</strong> (<code>?best=all</code>) to show and rank every run with zero exclusions.</li>
-                <li><strong>Pareto Frontier:</strong> the <a href="/llm?view=pareto">Pareto Frontier view</a> plots interactivity (per-user tok/s) against system throughput (aggregate tok/s), filtering out restricted profiles by default or plotting every run under <code>?best=all</code>.</li>
-            </ul>
-        </div>
-    </section>
+    <section class="c-part"><h2>The runs of LLM engines</h2>
+        <p>These come from us and from anybody else who <a href="/submit">sends a run</a>. An engine has a place only among runs of the same model, on the same machine, doing the same work for the same number of users.</p>
+        <h3>When a run gets a place</h3>
+        <ul>
+            <li>The signed tool measured it, so nobody typed the numbers.</li>
+            <li>It says its engine version, its number format and the command that started the engine.</li>
+            <li>It says how many tokens it made and how long that took.</li>
+            <li>It ran without a limit that the others do not have, such as a short context.</li>
+            <li>Nobody has reported it, and it is not more than three times faster than all the others.</li>
+        </ul>
+        <p>Every other run stays on the site without a place, and says why.</p>
+        <h3>Who measured it</h3>
+        <p>Each row says who sent it. "The makers of Vok" are the people who run this site: when they measured another engine, that is not a result of that engine's own makers. "Published by others" is a number that we copied from its source and did not measure.</p>
+        <h3>How the site checks a run that somebody sends</h3>
+        <ul>
+            <li>The sender signs in with GitHub.</li>
+            <li>The site asks the model a small sum, a line of JSON and a word hidden in a long text. The questions are new each time.</li>
+            <li>The site watches how long the run takes. A run that comes back faster than its own numbers allow is refused.</li>
+            <li>Tokens, times and speeds must agree with one another.</li>
+        </ul>
+        <p>The sender owns the machine, so this stops mistakes and simple cheating, not everything. If a result looks wrong, open it and report it.</p></section>
 
-    <section class="ui-card b-section">
-        <div class="in">
-            <h3>Structured Condition Disclosures</h3>
-            <p class="hint">Every run transparently discloses serving restrictions, offload modes, and non-standard patches — auto-detected from launch flags as well as curated metadata:</p>
-            <div class="scrollx">
-                <table class="b-table b-table-plain">
-                    <thead><tr><th>Tag</th><th>ID</th><th>Effect</th><th>Meaning</th></tr></thead>
-                    <tbody>
-                        <tr each={cs of conditionSpecs()}>
-                            <td><span class={cs.restrictsParity ? "b-cond-chip b-cond-chip-restrict" : "b-cond-chip"}>{cs.label}</span></td>
-                            <td class="mono small">{cs.id}</td>
-                            <td>
-                                <span if={cs.restrictsParity} class="b-pill b-track-custom">Restricts Standard</span>
-                                <span if={!cs.restrictsParity} class="muted small">Disclosure only</span>
-                            </td>
-                            <td>{cs.summary}</td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
-        </div>
-    </section>
+    <section class="c-part"><h2>The kinds of work</h2>
+        <div class="scrollx"><table class="b-table b-table-plain c-table"><thead><tr><th scope="col">Work</th><th scope="col">What it is</th></tr></thead>
+            <tbody><tr each={w of workloads()}><th scope="row">{w.label}</th><td>{w.summary}</td></tr></tbody></table></div></section>
 
-    <section class="ui-card b-section">
-        <div class="in">
-            <h3>Curation Policy</h3>
-            <ul class="b-guide-list">
-                <li><strong>Current models:</strong> curated defaults focus on 2025–2026 architectures (MoE, GQA/MLA, modern dense).</li>
-                <li><strong>Primary sources only:</strong> citations accept official engine benchmark docs/blogs or structured multi-metric benchmark repositories with exact commands and permalinks — never bug reports or estimated midpoints.</li>
-                <li><strong>Apples-to-apples views:</strong> the Hardware × Engine Matrix and Pareto Frontier default to one model and hide restricted profiles; Engine Advisor defaults to practical full-capability runs (<code>track=standard</code>) and anchors every card to one hardware profile.</li>
-            </ul>
-        </div>
-    </section>
+    <section class="c-part"><h2>What can be special in a run</h2>
+        <div class="scrollx"><table class="b-table b-table-plain c-table"><thead><tr><th scope="col">Mark</th><th scope="col">What it means</th><th scope="col">Can it have a place?</th></tr></thead>
+            <tbody><tr each={c of conditionSpecs()}><th scope="row">{c.label}</th><td>{c.summary}</td><td>{c.restrictsParity ? "No" : "Yes"}</td></tr></tbody></table></div></section>
 
-    <section class="ui-card b-section">
-        <div class="in">
-            <h3>Workloads</h3>
-            <div class="scrollx">
-                <table class="b-table b-table-plain">
-                    <thead><tr><th>Workload</th><th>ID</th><th>What it measures</th></tr></thead>
-                    <tbody>
-                        <tr each={w of workloads()}>
-                            <td><a class="b-cell-link" href={"/llm?workload=" + Http.encode(w.id)}>{w.label}</a></td>
-                            <td class="mono small">{w.id}</td>
-                            <td>{w.summary}</td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
-        </div>
-    </section>
-
-    <section class="ui-card b-section" id="api">
-        <div class="in">
-            <h3>Public REST API ({Text.grouped(meta.totalRuns)} runs)</h3>
-            <div class="b-scroll-hint">Swipe horizontally to view the full API table →</div>
-            <div class="scrollx">
-                <table class="b-table b-table-plain">
-                    <thead><tr><th>Method</th><th>Endpoint</th><th>Description</th></tr></thead>
-                    <tbody>
-                        <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/runs" data-hard="">/api/v1/runs</a></td><td>Filtered, sorted runs (<code>model</code>, <code>engine</code>, <code>engine_kind</code>, <code>gpu</code>, <code>track=standard|comparable|suite|serving|kernel|custom</code>, <code>best=all</code>, <code>user</code>, <code>versions=all</code>, <code>sort</code>, …).</td></tr>
-                        <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/meta" data-hard="">/api/v1/meta</a></td><td>Catalog metadata: models, engines (with <code>engine_kind</code> &amp; <code>base_engine</code>), tracks, condition definitions, and workloads.</td></tr>
-                        <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/advisor?model=qwen4-35b-a3b" data-hard="">/api/v1/advisor</a></td><td>Ranked Engine Advisor recommendations (<code>track=standard|comparable|suite|all</code>) with pros/cons and launch commands.</td></tr>
-                        <tr><td class="mono">GET</td><td class="mono"><a href="/api/v1/summary" data-hard="">/api/v1/summary</a></td><td>Best result per hardware, model, and engine.</td></tr>
-                        <tr><td class="mono">POST</td><td class="mono">/api/v1/challenge</td><td>Issue a fresh single-use HMAC-signed challenge for official-tool attestation.</td></tr>
-                        <tr><td class="mono">POST</td><td class="mono">/api/v1/runs</td><td>Submit an attested CLI batch (GitHub Bearer token + live challenge proof).</td></tr>
-                        <tr><td class="mono">POST</td><td class="mono">/api/v1/ingest/monitor</td><td>Submit an attested Vok <code>/monitor</code> run (GitHub auth + live challenge proof).</td></tr>
-                    </tbody>
-                </table>
-            </div>
-        </div>
-    </section>
+    <section class="c-part" id="api"><h2>Read the data from a program</h2>
+        <div class="scrollx"><table class="b-table b-table-plain c-table"><thead><tr><th scope="col">Address</th><th scope="col">What it gives</th></tr></thead><tbody>
+            <tr><th scope="row"><a href="/api/v1/runs" data-hard=""><code>GET /api/v1/runs</code></a></th><td>The runs as JSON. Choose with <code>model</code>, <code>engine</code>, <code>gpu</code>, <code>os</code>, <code>backend</code>, <code>quant</code>, <code>workload</code>, <code>user</code>, <code>scope=solo</code> or <code>scope=batched</code>, <code>versions=all</code>, and order with <code>sort</code>. <code>not_ranked</code> says why a run has no place.</td></tr>
+            <tr><th scope="row"><code>GET /api/v1/runs/ID/document</code></th><td>One run in the format of <code>vok bench</code>.</td></tr>
+            <tr><th scope="row"><a href="/api/v1/meta" data-hard=""><code>GET /api/v1/meta</code></a></th><td>The models, the engines, the kinds of work and the marks.</td></tr>
+            <tr><th scope="row"><a href="/api/v1/summary" data-hard=""><code>GET /api/v1/summary</code></a></th><td>One row for each machine, model and engine.</td></tr>
+        </tbody></table></div>
+        <p>The <a href="https://github.com/vok-sh/vokbench">source of this site</a> is open, and so is the source of <a href="https://github.com/vok-sh/vok/tree/main/bench">each measurement</a>.</p></section>
 </div>

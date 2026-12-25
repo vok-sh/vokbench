@@ -1,0 +1,11 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// The engine advisor was a page of its own. The ranking of the runs answers the same question, so its links open that.
+import * as Http from "vok/http";
+import * as Pages from "@vok/app/pages";
+
+export function GET(props: Pages.Props): Http.Response {
+    const q = Http.queryOf(props.request); const model = q.get("model").trim(); const gpu = q.get("gpu").trim();
+    return Http.redirect(308, Pages.href("/llm", { model: model !== "" && model !== "all" ? model : undefined, gpu: gpu !== "" ? gpu : undefined }));
+}

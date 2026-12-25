@@ -8,7 +8,6 @@ import * as Data from "@vok/model/data";
 import * as Query from "@vok/model/query";
 import {Json} from "vok/json";
 import * as Security from "vok/security";
-import * as Subjects from "./subjects.vok";
 import * as Task from "vok/task";
 import {
     BenchModel, BenchEngine, BenchHardware, BenchRun, BenchMeta,
@@ -53,7 +52,7 @@ export type CatalogRunWire = {
     workload: string; suite_version: string; track: string; conditions: string;
     prompt_tokens: i64; cached_tokens: i64; output_tokens: i64; context_len: i64; slots: i64;
     decode_solo_tps: f64; decode_agg_tps: f64; prefill_tps: f64; ttft_ms: i64;
-    watts: i64; tok_per_w: f64; exact_pass: i64; vram_used_mib: i64; ram_used_mib: i64;
+    watts: i64; tok_per_w: f64; exact_pass: i64; vram_used_mib: i64; ram_used_mib: i64; wall_ms: i64;
     command: string; notes: string; submitter: string; source_kind: string;
     source_label: string; source_url: string; status: string; measured_day: string;
 };
@@ -304,6 +303,7 @@ function upsertCatalogRuns(
                 watts, tokPerWX10, exactPass: item.field("exact_pass").integerOr(0),
                 vramUsedMib: Math.maxI64(0, item.field("vram_used_mib").integerOr(0)),
                 ramUsedMib: Math.maxI64(0, item.field("ram_used_mib").integerOr(0)),
+                wallMs: Math.maxI64(0, item.field("wall_ms").integerOr(0)),
                 command: catCmd, notes: catNotes,
                 submitter: cleanText(item.field("submitter").text(), 60), submitterId: "", submitterAvatar: "",
                 sourceKind, sourceLabel: cleanText(item.field("source_label").text(), 60), sourceUrl,
@@ -398,7 +398,7 @@ export function upsertEngineSpecs(db: Data.Db, specs: Vec<EngineSpec>, now: i64)
     return count;
 }
 
-/** Applies a declarative JSON catalog patch (models, engines, hardware, runs, areas, products, removals) directly to SQLite.
+/** Applies a declarative JSON catalog patch (models, engines, hardware, runs, removals) directly to SQLite.
  * Yields cooperatively with `Task.pause()` so startup seeding and live admin sync never stall concurrent tasks. */
 export function applyCatalog(db: Data.Db, doc: Json, now: i64, seedMode: bool = false): CatalogSyncResult throws string {
     if (!doc.isObject()) { throw "Catalog payload must be a JSON object."; }
@@ -407,7 +407,6 @@ export function applyCatalog(db: Data.Db, doc: Json, now: i64, seedMode: bool = 
     const hardware = upsertCatalogHardware(db, doc.field("hardware").list(), now, seedMode);
     const runRes = upsertCatalogRuns(db, doc.field("runs").list(), now, seedMode);
     const runsRemoved = applyCatalogRemovals(db, doc);
-    if (!seedMode) { void(Subjects.sync(db, doc, now)); }
     return {
         models, engines, hardware,
         runsCreated: runRes.created, runsUpdated: runRes.updated, runsRemoved
@@ -448,7 +447,7 @@ export function exportCatalogWire(db: Data.Db, includeAllRuns: bool = false): Ca
                 decode_solo_tps: f64(r.decodeSoloX10) / 10.0, decode_agg_tps: f64(r.decodeAggX10) / 10.0,
                 prefill_tps: f64(r.prefillX10) / 10.0, ttft_ms: r.ttftMs,
                 watts: r.watts, tok_per_w: f64(r.tokPerWX10) / 10.0, exact_pass: r.exactPass,
-                vram_used_mib: r.vramUsedMib, ram_used_mib: r.ramUsedMib,
+                vram_used_mib: r.vramUsedMib, ram_used_mib: r.ramUsedMib, wall_ms: r.wallMs,
                 command: r.command, notes: r.notes, submitter: r.submitter,
                 source_kind: r.sourceKind, source_label: r.sourceLabel, source_url: r.sourceUrl,
                 status: r.status, measured_day: r.measuredDay

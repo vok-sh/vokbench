@@ -4,13 +4,13 @@
 import * as Http from "vok/http";
 import * as Text from "vok/text";
 import {
-    RunView, Filter, CatalogMeta, EntityPage, EntityRow,
-    fmtTpsX10, fmtTpsShort, entityHref, kindPath, kindLabel
+    Filter, CatalogMeta, EntityPage, EntityRow,
+    entityHref, kindPath, kindLabel
 } from "../web/catalog_query.vok";
-import {HardwareMatrix, ParetoChart} from "../web/analytics.vok";
 import {lines, plural, coverage, indexLede} from "../web/format.vok";
 import * as Conditions from "./Conditions.vhtml";
-import * as Explorer from "./Explorer.vhtml";
+import {Boards} from "../web/ranking.vok";
+import * as RunBoards from "./RunBoards.vhtml";
 </script>
 
 <template fn="notFoundSection(eyebrow: string, heading: string, detail: string)" export>
@@ -20,19 +20,18 @@ import * as Explorer from "./Explorer.vhtml";
             <h1 class="b-auth-h1">{heading}</h1>
             <p class="hint">{detail}</p>
             <div class="b-submit-actions b-center-actions">
-                <a class="ui-button pri" href="/llm">Open the LLM runs</a>
-                <a class="ui-button" href="/advisor">Engine Advisor</a>
+                <a class="ui-button pri" href="/llm">Open the runs</a>
             </div>
         </div>
     </section>
 </template>
 
-<template fn="entityBody(meta: CatalogMeta, e: EntityPage, f: Filter, rows: Vec<RunView>, matrix: HardwareMatrix, pareto: ParetoChart)" export>
+<template fn="entityBody(meta: CatalogMeta, e: EntityPage, f: Filter, rows: i64, boards: Boards)" export>
     <template const={s = e.stats}/>
     <template const={eng = e.engine}/>
     <div class="bench-hub">
         <nav class="b-crumbs" aria-label="Breadcrumb">
-            <a href="/llm">LLM runs</a>{" / "}
+            <a href="/llm">Runs by GPU</a>{" / "}
             <a href={"/" + kindPath(e.kind)}>{kindLabel(e.kind, true)}</a>{" / "}
             <span>{e.title}</span>
         </nav>
@@ -45,14 +44,12 @@ import * as Explorer from "./Explorer.vhtml";
                         <div>
                             <p class="b-eyebrow">{kindLabel(e.kind, false)}</p>
                             <h1>{e.title}</h1>
-                            <p if={s.runs > 0} class="b-lede">{plural(s.runs, "run") + " · " + coverage(e.kind, s) + (s.lastDay !== "" ? " · latest " + s.lastDay : "")}</p>
-                            <p if={s.runs === 0} class="b-lede">No benchmark runs yet.</p>
+                            <p if={s.runs > 0} class="b-lede">{plural(s.runs, "run") + ", " + string(s.ranked) + " with a place · " + coverage(e.kind, s) + (s.lastDay !== "" ? " · latest " + s.lastDay : "")}</p>
+                            <p if={s.runs === 0} class="b-lede">No run yet.</p>
                         </div>
                     </div>
                     <div class="b-hero-actions">
                         <a each={l of e.links} class="ui-button" href={l.href} target={l.href.startsWith("http") ? "_blank" : ""} rel={l.href.startsWith("http") ? "noopener" : ""}>{l.label + (l.href.startsWith("http") ? " ↗" : "")}</a>
-                        <a if={e.kind === "model"} class="ui-button pri" href={"/advisor?model=" + Http.encode(e.key)}>Compare Engines</a>
-                        <a if={e.kind === "gpu"} class="ui-button pri" href={"/advisor?model=all&gpu=" + Http.encode(e.key)}>Best Engine for This GPU</a>
                     </div>
                 </div>
 
@@ -60,13 +57,6 @@ import * as Explorer from "./Explorer.vhtml";
                     <div each={fa of e.facts}><dt>{fa.label}</dt><dd>{fa.value}</dd></div>
                 </dl>
 
-                <div if={s.runs > 0} class="b-detail-kpis">
-                    <div class="b-dkpi"><span>Runs (latest per config)</span><strong>{Text.grouped(s.runs)}</strong></div>
-                    <div class="b-dkpi"><span>Verified</span><strong>{Text.grouped(s.verified)}</strong></div>
-                    <div class="b-dkpi"><span>Best for one user</span><strong>{fmtTpsX10(s.bestSoloX10)}</strong></div>
-                    <div class="b-dkpi"><span>Best Aggregate</span><strong>{fmtTpsX10(s.bestAggX10)}</strong></div>
-                    <div class="b-dkpi"><span>Best Prefill</span><strong>{fmtTpsX10(s.bestPrefillX10)}</strong></div>
-                </div>
             </div>
         </section>
 
@@ -81,15 +71,16 @@ import * as Explorer from "./Explorer.vhtml";
 
         <section if={eng !== undefined} class="ui-card b-section">
             <div class="in">
-                <h3>{"Why choose " + e.title}</h3>
+                <h2>{"What " + e.title + " is good and bad at"}</h2>
+                <p class="hint">Written by the people who run this site. It is not a measurement.</p>
                 {Conditions.tradeoffs(lines(eng!.pros), lines(eng!.cons))}
                 <div if={eng!.installCmd !== ""} class="b-adv-cmd">
-                    <div class="ui-code"><div class="bar"><span>launch</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{eng!.installCmd}</code></pre></div>
+                    <div class="ui-code"><div class="bar"><span>start it</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{eng!.installCmd}</code></pre></div>
                 </div>
             </div>
         </section>
 
-        {Explorer.explorer(meta, { f, base: entityHref(e.kind, e.key), lock: e.kind }, rows, matrix, pareto)}
+        {RunBoards.runs(meta, { f, base: entityHref(e.kind, e.key), lock: e.kind }, rows, boards)}
     </div>
 </template>
 
@@ -107,8 +98,8 @@ import * as Explorer from "./Explorer.vhtml";
 
         <section if={rows.length === 0} class="ui-card b-empty">
             <h3>Nothing here yet</h3>
-            <p class="hint">Submit an attested run with the official CLI to appear here.</p>
-            <p><a class="ui-button pri" href="/submit">Submit via Official Tool</a></p>
+            <p class="hint">Measure your own server and send the run.</p>
+            <p><a class="ui-button pri" href="/submit">Send a run</a></p>
         </section>
 
         <section if={rows.length > 0} class="ui-card">
@@ -117,9 +108,8 @@ import * as Explorer from "./Explorer.vhtml";
                     <thead>
                         <tr>
                             <th>{kindLabel(kind, false)}</th>
-                            <th class="num">Runs</th><th class="num">Verified</th>
-                            <th class="num">Best for one user</th><th class="num">Best Aggregate</th>
-                            <th>Coverage</th><th>Latest</th>
+                            <th class="num">Runs</th><th class="num">With a place</th>
+                            <th>What they cover</th><th>Latest</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -132,9 +122,7 @@ import * as Explorer from "./Explorer.vhtml";
                                 <div if={row.sub !== ""} class="b-subline">{row.sub}</div>
                             </td>
                             <td class="num">{Text.grouped(row.stats.runs)}</td>
-                            <td class="num">{Text.grouped(row.stats.verified)}</td>
-                            <td class="num">{fmtTpsShort(row.stats.bestSoloX10)}</td>
-                            <td class="num">{fmtTpsShort(row.stats.bestAggX10)}</td>
+                            <td class="num">{Text.grouped(row.stats.ranked)}</td>
                             <td class="small muted">{row.stats.runs > 0 ? coverage(kind, row.stats) : "—"}</td>
                             <td class="mono small">{row.stats.lastDay !== "" ? row.stats.lastDay : "—"}</td>
                         </tr>

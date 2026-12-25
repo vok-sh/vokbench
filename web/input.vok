@@ -128,11 +128,10 @@ type FilterWireQuery = {
     os: string; backend: string; quant: string; workload: string;
     source: string; user: string;
     verified: string; exact: string; versions: string;
-    scope: string; track: string; best: string; engine_kind: string;
-    sort: string; view: string;
+    scope: string; track: string; engine_kind: string; sort: string;
 };
 
-/** Whether Q has a filter of the LLM runs (FilterWireQuery). */
+/** Whether Q has a filter of the LLM runs, of today or of an older page (`best`, `view`). */
 export function hasFilter(q: Http.Params): bool {
     const names = [
         "q", "model", "engine", "gpu", "multi", "vram_min", "vram_max", "os", "backend", "quant", "workload", "source", "user",
@@ -148,23 +147,18 @@ export function filterFromQuery(q: Http.Params, db: Data.Db): Filter {
         os: "", backend: "", quant: "", workload: "",
         source: "", user: "",
         verified: "", exact: "", versions: "",
-        scope: "", track: "", best: "", engine_kind: "",
-        sort: "", view: "table"
+        scope: "", track: "", engine_kind: "", sort: ""
     });
-    const viewRaw = raw.view.trim().toLowerCase();
     const verRaw = raw.versions.trim().toLowerCase();
     const scopeRaw = raw.scope.trim().toLowerCase();
     const trackRaw = raw.track.trim().toLowerCase();
-    const bestRaw = raw.best.trim().toLowerCase();
     const ekRaw = raw.engine_kind.trim().toLowerCase();
     const rawModel = raw.model.trim();
     const model = rawModel === "all" ? "" : rawModel;
     const rawEngine = raw.engine.trim();
     const engine = rawEngine === "" ? "" : canonicalEngineSlug(rawEngine, db);
     const track = (trackRaw === "standard" || trackRaw === "comparable" || trackRaw === "suite" || trackRaw === "serving" || trackRaw === "kernel" || trackRaw === "custom") ? trackRaw : "";
-    const bestMode = bestRaw === "all" ? "all" : "";
     const engineKind = (ekRaw === "core" || ekRaw === "overlay" || ekRaw === "fork") ? ekRaw : "";
-    const view = viewRaw === "matrix" ? "matrix" : (viewRaw === "pareto" ? "pareto" : "table");
     const verStr = raw.verified.trim().toLowerCase();
     const exStr = raw.exact.trim().toLowerCase();
     return {
@@ -184,48 +178,8 @@ export function filterFromQuery(q: Http.Params, db: Data.Db): Filter {
         exactOnly: exStr === "1" || exStr === "true",
         allVersions: verRaw === "all" || verRaw === "1" || verRaw === "true",
         scope: scopeRaw === "solo" || scopeRaw === "batched" ? scopeRaw : "",
-        track, bestMode, engineKind,
-        sort: raw.sort.trim().toLowerCase(),
-        view
-    };
-}
-
-export type AdvisorQuery = {
-    model: string;
-    gpu: string;
-    vram: i64;
-    os: string;
-    backend: string;
-    useCase: string;
-    track: string;
-};
-
-type AdvisorWireQuery = {
-    model: string; gpu: string; vram: i64; os: string; backend: string; use_case: string; track: string;
-};
-
-/** Single canonical parser for both HTML `/advisor` and REST `/api/v1/advisor` query parameters. */
-export function advisorQueryFrom(q: Http.Params, defaultModel: string): AdvisorQuery {
-    const raw = Pages.queried<AdvisorWireQuery>(q, {
-        model: "", gpu: "", vram: 0, os: "", backend: "", use_case: "balanced", track: "standard"
-    });
-    const rawModel = raw.model.trim();
-    const explicitModel = hasQueryKey(q, "model");
-    const model = (rawModel === "all" || (explicitModel && rawModel === ""))
-        ? ""
-        : (rawModel !== "" ? rawModel : defaultModel);
-    const rawUc = raw.use_case.trim().toLowerCase();
-    const useCase = rawUc === "solo" || rawUc === "batched" || rawUc === "prefill" ? rawUc : "balanced";
-    const rawTr = raw.track.trim().toLowerCase();
-    const track = rawTr === "all" ? "all" : (rawTr === "comparable" || rawTr === "suite" ? rawTr : "standard");
-    return {
-        model,
-        gpu: raw.gpu.trim(),
-        vram: raw.vram,
-        os: raw.os.trim(),
-        backend: raw.backend.trim(),
-        useCase,
-        track
+        track, engineKind,
+        sort: raw.sort.trim().toLowerCase()
     };
 }
 
@@ -354,7 +308,7 @@ export function submitInputFromWire(
         watts: item.watts ?? root.watts ?? 0,
         tokPerW: item.tok_per_w ?? root.tok_per_w ?? 0.0,
         exactPass,
-        vramUsedMib: vramUsed, ramUsedMib: ramUsed,
+        vramUsedMib: vramUsed, ramUsedMib: ramUsed, wallMs: item.wall_ms ?? root.wall_ms ?? 0,
         command: strOr(item.command, root.command),
         notes,
         submitter: subHandle, submitterId: subId, submitterAvatar: subAvatar,
