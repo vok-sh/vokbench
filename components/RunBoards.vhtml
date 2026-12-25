@@ -3,10 +3,10 @@
 <script>
 // The LLM runs of a page: the choices, what they answer at once, then one table for each kind of work, and the runs that no table shows.
 import * as Text from "vok/text";
-import {rankGap, isRanked, workloads, workloadLabel, measuredByUs, conditionLabel, parseConditions} from "../web/schema.vok";
+import {workloads, workloadLabel, measuredByUs, conditionLabel, parseConditions} from "../web/schema.vok";
 import {RunView, CatalogMeta, entityHref, fmtTpsShort, userHandle} from "../web/catalog_query.vok";
-import {computerOf, effortOf} from "../web/computers.vok";
-import {Board, Boards, Entry, gapTo, valueOf} from "../web/ranking.vok";
+import {computerOf, effortOf, gapOf} from "../web/computers.vok";
+import {Board, Boards, Entry, better, level, valueOf} from "../web/ranking.vok";
 import {Asked, osOptions, backendOptions, displaySourceText, filterHref, hasActiveFilters, hiddenChoices, memorySizes, plural, runHref} from "../web/format.vok";
 import {Choice, Curves, Match, Shown, WIDTH, HEIGHT, LEFT, RIGHT, BOTTOM, effortWords} from "../web/answers.vok";
 
@@ -34,7 +34,7 @@ function columnsOf(board: Board, main: bool): Vec<Column> {
     if (board.measure === "all" || board.measure === "one") { add(board.users > 1 ? "Each user, tokens/s" : "Speed, tokens/s", v => speed(v.run.decodeSoloX10), false); }
     if (board.measure !== "first" && some(v => v.run.ttftMs > 0)) { add("First word after, ms", v => v.run.ttftMs > 0 ? Text.grouped(v.run.ttftMs) : "not measured", true); }
     if (some(v => v.run.watts > 0)) { add("Power, W", v => v.run.watts > 0 ? `${v.run.watts}` : "not measured", true); }
-    if (some(v => v.run.tokPerWX10 > 0)) { add("Tokens/s per watt", v => v.run.tokPerWX10 > 0 ? `${v.run.tokPerWX10 / 10}.${v.run.tokPerWX10 % 10}` : "not measured", true); }
+    if ((board.measure === "all" || board.measure === "one") && some(v => v.run.tokPerWX10 > 0)) { add("Tokens/s per watt", v => v.run.tokPerWX10 > 0 ? `${v.run.tokPerWX10 / 10}.${v.run.tokPerWX10 % 10}` : "not measured", true); }
     if (main) { add("What was measured", v => workOf(v, board.measure === "read"), true); }
     return out;
 }
@@ -54,11 +54,10 @@ function sentBy(board: Board): string {
 function pick(v: Option<RunView>, many: bool): string { return v === undefined ? "not measured" : `${fmtTpsShort(many ? v!.run.decodeAggX10 : v!.run.decodeSoloX10)}`; }
 /** Whether EACH, a run without a place, is faster than the first ranked run of BOARD. */
 function ahead(board: Board, each: Entry): bool {
-    if (board.entries.length === 0) { return false; }
-    const top = board.entries.reduce((best, own) => own.width > best ? own.width : best, 0);
-    return board.measure === "first" ? each.width < board.entries.reduce((least, own) => Math.minI64(least, own.width), 100) : each.width > top;
+    const value = valueOf(each.view, board.measure);
+    return board.lead > 0 && better(value, board.lead, board.measure) && !level(value, board.lead);
 }
-function pickNote(v: RunView): string { return `${v.engine.name}, ${v.run.workload.startsWith("solo-") ? workloadLabel(v.run.workload).replace("One user, ", "") : workloadLabel(v.run.workload)}${v.run.sourceKind === "curated" ? ", quoted" : isRanked(v.run) ? "" : ", not ranked"}${v.run.conditions.includes("ram-offload") ? (v.hw.gpuVendor === "Apple" ? ", partly loaded as needed" : ", partly in the computer's memory") : ""}`; }
+function pickNote(v: RunView): string { return `${v.engine.name}, ${v.run.workload.startsWith("solo-") ? workloadLabel(v.run.workload).replace("One user, ", "") : workloadLabel(v.run.workload)}${v.run.sourceKind === "curated" ? ", quoted" : v.gap === "" ? "" : ", not ranked"}${v.run.conditions.includes("ram-offload") ? (v.hw.gpuVendor === "Apple" ? ", partly loaded as needed" : ", partly in the computer's memory") : ""}`; }
 /** Why pairs of LIST do not compare, each reason once. */
 function reasons(list: Vec<Match>): Vec<string> { return [...new Set<string>(list.flatMap(m => m.gaps))]; }
 /** Why lines of C are dashed, the engines of one reason together. */
@@ -74,8 +73,10 @@ function small(label: string): string { return `${label.byteSlice(0, 1).toLowerC
 function efforts(board: Board): bool { return [...board.entries, ...board.others].some(each => effortOf(each.view.run) !== ""); }
 function extras(v: RunView, effort: bool): string {
     const drafted = ["", "none", "auto"].includes(v.run.draftMethod.toLowerCase()) ? [] : [`guesses ahead with ${v.run.draftMethod.replace("DFlash2", "DFlash 2")}`];
-    const kept = v.run.cachedTokens > 0 && v.run.promptTokens > 0 && v.run.workload !== "prefix-cache" ? [`${v.run.cachedTokens} of ${v.run.promptTokens} prompt tokens were read before`] : [];
-    return [...drafted, ...[effortWords(v.run, effort)].filter(word => word !== ""), ...kept, ...parseConditions(v.run.conditions).map(id => small(conditionLabel(id)))].join(", ");
+    return [...drafted, ...[effortWords(v.run, effort), keptWords(v)].filter(word => word !== ""), ...parseConditions(v.run.conditions).map(id => small(conditionLabel(id)))].join(", ");
+}
+function keptWords(v: RunView): string {
+    return v.run.cachedTokens > 0 && v.run.promptTokens > 0 && v.run.workload !== "prefix-cache" ? `${v.run.cachedTokens} of ${v.run.promptTokens} prompt tokens were read before` : "";
 }
 </script>
 
@@ -92,7 +93,7 @@ function extras(v: RunView, effort: bool): string {
         <th scope="row"><a class="c-name" href={entityHref("engine", each.view.engine.slug)}>{each.view.engine.name}</a>
             <span class="c-version">{each.view.run.engineVersion !== "" ? each.view.run.engineVersion : "version not given"}</span>
             <span if={extras(each.view, efforts(board)) !== ""} class="c-version">{extras(each.view, efforts(board))}</span>
-            <span if={!ranked} class="c-why">{(ahead(board, each) ? "Faster than every ranked run, but not ranked. " : "Not ranked. ") + gapTo(each.view, board.computer)}</span>
+            <span if={!ranked} class="c-why">{(ahead(board, each) ? "Faster than every ranked run, but not ranked. " : "Not ranked. ") + each.view.gap}</span>
             <div class="c-phone">{each.view.run.quant !== "" ? each.view.run.quant : "number format not given"}<br/>{[each.view.run.ttftMs > 0 && board.measure !== "first" ? `first word after ${Text.grouped(each.view.run.ttftMs)} ms` : "", each.view.run.watts > 0 ? `${each.view.run.watts} W` : ""].filter(word => word !== "").join(", ")}<br/>{sender(each.view)}</div>
             <details if={each.view.run.command !== ""} class="c-command"><summary>Command</summary><div class="ui-code"><div class="bar"><span>{each.view.run.command.startsWith("giz") ? "starts the engine (giz is the older name of vok)" : "starts the engine"}</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{each.view.run.command}</code></pre></div></details></th>
         <td class="c-wide">{each.view.run.quant !== "" ? each.view.run.quant : "not given"}</td>
@@ -128,8 +129,8 @@ function extras(v: RunView, effort: bool): string {
         <thead><tr><th scope="col">Work</th><th scope="col" class="num">{list[0].a.engine.name}</th><th scope="col" class="num">{list[0].b.engine.name}</th><th scope="col">Faster</th></tr></thead>
         <tbody><tr each={m of list}>
             <th scope="row">{m.work}<span class="c-version">{[short ? "" : m.model, short ? "" : m.machine, unitOf(m)].filter(word => word !== "").join(", ")}</span></th>
-            <td class={m.first === m.a.engine.name ? "num c-best" : "num"}><a href={runHref(m.a.run)}>{valued(m, m.a)}</a><span class="c-version">{[m.a.run.engineVersion, m.a.run.quant, effortWords(m.a.run, effortOf(m.a.run) !== "" || effortOf(m.b.run) !== "")].filter(word => word !== "").join(", ")}</span></td>
-            <td class={m.first === m.b.engine.name ? "num c-best" : "num"}><a href={runHref(m.b.run)}>{valued(m, m.b)}</a><span class="c-version">{[m.b.run.engineVersion, m.b.run.quant, effortWords(m.b.run, effortOf(m.a.run) !== "" || effortOf(m.b.run) !== "")].filter(word => word !== "").join(", ")}</span></td>
+            <td class={m.first === m.a.engine.name ? "num c-best" : "num"}><a href={runHref(m.a.run)}>{valued(m, m.a)}</a><span class="c-version">{[m.a.run.engineVersion, m.a.run.quant, effortWords(m.a.run, effortOf(m.a.run) !== "" || effortOf(m.b.run) !== ""), keptWords(m.a)].filter(word => word !== "").join(", ")}</span></td>
+            <td class={m.first === m.b.engine.name ? "num c-best" : "num"}><a href={runHref(m.b.run)}>{valued(m, m.b)}</a><span class="c-version">{[m.b.run.engineVersion, m.b.run.quant, effortWords(m.b.run, effortOf(m.a.run) !== "" || effortOf(m.b.run) !== ""), keptWords(m.b)].filter(word => word !== "").join(", ")}</span></td>
             <td>{outcome(m)}</td></tr></tbody></table></div>
     <p each={why of reasons(list)} class="hint">{why}</p>
 </template>
@@ -139,7 +140,7 @@ function extras(v: RunView, effort: bool): string {
     <div class="scrollx"><table class="b-table b-table-plain c-table">
         <thead><tr><th scope="col">{by === "gpu" ? "GPU" : "Model"}</th><th scope="col" class="num">{by === "gpu" ? "Its memory" : "Memory of the GPUs"}</th><th scope="col" class="num">Memory used, at least</th><th scope="col" class="num">One user</th><th scope="col" class="num">Many users together</th></tr></thead>
         <tbody><tr each={c of list}>
-            <th scope="row"><a class="c-name" href={c.href} data-keep-scroll="">{c.name}</a></th><td class="num">{c.memory}<span if={c.larger} class="c-version">not tried on a smaller GPU</span></td>
+            <th scope="row"><a class="c-name" href={c.href} data-keep-scroll="">{c.name}</a></th><td class="num">{c.memory}</td>
             <td class="num">{c.used > 0 ? Text.fixed(f64(c.used) / 1024.0, 1) + " GB" : "not measured"}</td>
             <td class="num">{pick(c.one, false)}<span if={c.one !== undefined} class="c-version">{pickNote(c.one!)}</span></td>
             <td class="num">{pick(c.many, true)}<span if={c.many !== undefined} class="c-version">{pickNote(c.many!)}</span></td></tr></tbody></table></div>
@@ -148,7 +149,7 @@ function extras(v: RunView, effort: bool): string {
 <template fn="charts(c: Curves)">
     <p class="hint">{c.computer !== "" ? "Solid lines ran on one computer: compare those. A dashed line does not compare with them." : "No two of these engines are known to have run on one computer, so every line is dashed."}</p>
     <p each={why of dashed(c)} class="hint">{"Dashed: " + why}</p>
-    <p if={c.above.length > 0} class="hint">Faster in another set-up than the line shows: <template each={v, i of c.above}>{i > 0 ? "; " : ""}<a href={runHref(v.run)}>{`${v.engine.name} ${v.run.engineVersion} ${fmtTpsShort(v.run.decodeAggX10)} with ${v.run.slots} users`}</a>{gapTo(v, c.computer) === "" ? "" : ` (${small(gapTo(v, c.computer)).replace(".", "")})`}</template>.</p>
+    <p if={c.above.length > 0} class="hint">Faster in another set-up than the line shows: <template each={v, i of c.above}>{i > 0 ? "; " : ""}<a href={runHref(v.run)}>{`${v.engine.name} ${v.run.engineVersion} ${fmtTpsShort(v.run.decodeAggX10)} with ${v.run.slots} users`}</a>{gapOf(v.run, c.computer) === "" ? "" : ` (${small(gapOf(v.run, c.computer)).replace(".", "")})`}</template>.</p>
     <div class="c-charts"><figure each={g of c.charts}>
         <figcaption>{g.title}</figcaption>
         <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} role="img" aria-label={g.title + " by number of users. The tables below hold the same numbers."}>
@@ -222,7 +223,11 @@ function extras(v: RunView, effort: bool): string {
             <p class="hint">Choose another model or GPU, or measure your own server.</p>
             <p><a if={x.lock === "" && (f.model !== "" || f.gpu !== "")} class="ui-button" href={filterHref({ f: { ...f, model: "", gpu: "" }, base: x.base, lock: x.lock })} data-keep-scroll="">Try every model and GPU</a> <a class="ui-button" href={x.base} data-keep-scroll="">Start again</a> <a class="ui-button pri" href="/submit">Send a run</a></p></section>
         <section if={f.engine !== "" && f.versus !== "" && rows > 0} class="c-part"><h2>Side by side</h2>{beside(s.matches, short)}</section>
-        <section if={s.choices.length > 0} class="c-part"><h2>{s.by === "gpu" ? "Which GPUs ran it" : f.gpu !== "" ? "Which models ran on it" : f.vramMaxGb > 0 ? "Which models ran in " + string(f.vramMaxGb) + " GB or less" : "Which models were measured"}</h2>{choiceTable(s.choices, s.by)}</section>
+        <section if={s.choices.length > 0} class="c-part"><h2>{s.by === "gpu" ? "Which GPUs ran it" : f.gpu !== "" ? "Which models ran on it" : f.vramMaxGb > 0 ? "Which models ran in " + string(f.vramMaxGb) + " GB or less" : "Which models were measured"}</h2>
+            <p if={!s.choices.some(c => !c.larger)} class="c-answer">None was measured on such a GPU.</p>
+            <template if={s.choices.some(c => !c.larger)}>{choiceTable(s.choices.filter(c => !c.larger), s.by)}</template></section>
+        <section if={s.choices.some(c => c.larger)} class="c-part"><h2>{"May fit in " + string(f.vramMaxGb) + " GB, but nobody tried it"}</h2>
+            <p class="hint">These ran on a larger GPU and used no more than that memory there. The speeds are those of the larger GPU.</p>{choiceTable(s.choices.filter(c => c.larger), s.by)}</section>
         <section if={s.curves !== undefined} class="c-part"><h2>More users at once</h2>{charts(s.curves!)}</section>
         <section if={b.boards.length > 0} class="c-part"><h2>Engine against engine</h2>
             <p class="hint">Compare engines only inside one table: the same model, kind of GPU, work and number of users. A run is ranked when our signed tool measured it, it says its version, its number format and its command, and the same computer ran another engine too. Two cards of one kind are not equally fast: <a href="/methodology#known">what we know about it</a>. The best other run of each engine stands below, with the reason. Text that is easy to guess, such as lines of JSON, runs faster than prose on an engine that guesses ahead. Engines within 2% share a place.{b.boards.some(board => board.entries.some(each => each.view.run.wallMs <= 0)) ? " \"Time not kept\" stands at older runs: the site checked that their tokens, time and speed agree when they came in, but it did not store the time." : ""}</p>

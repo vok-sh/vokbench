@@ -3,10 +3,10 @@
 
 // The tables of the LLM runs. A table is one model on one kind of GPU doing one kind of work for one number of users: only there does a higher
 // number mean a faster engine. A run is ranked only when `rankGap` (schema.vok) finds nothing missing and one computer (computers.vok) made it
-// and a run of another engine. The best other run of each engine stands
+// and a run of another engine: a view says so in its `gap`. The best other run of each engine stands
 // below the ranked ones, with the reason: a reader who asks what is fastest must see it. Every run that no table shows is in `rest`.
-import {computerOf} from "./computers.vok";
-import {EVEN, isRanked, rankGap, measuredByUs, workloads, workloadLabel} from "./schema.vok";
+import {tableOf} from "./computers.vok";
+import {EVEN, measuredByUs, workloads, workloadLabel} from "./schema.vok";
 import {
     Catalog, Filter, RunView, entityFilter, filterRuns, gpuShortLabel, gpuSlug, hydrate
 } from "./catalog_query.vok";
@@ -21,8 +21,8 @@ export type Board = {
     others: Vec<Entry>;
     /** How many ranked runs the whole table has, and how many of them the makers of Vok sent; a page can show fewer. */
     whole: i64; ours: i64;
-    /** The computer of the ranked runs, or "" when no two engines are known to have run on one. */
-    computer: string;
+    /** The value of the first ranked run, or 0. */
+    lead: i64;
 };
 export type Boards = { boards: Vec<Board>; rest: Vec<Board>; };
 
@@ -46,73 +46,44 @@ export function level(a: i64, b: i64): bool {
     return low > 0.0 && high / low <= 1.0 + EVEN;
 }
 
-function keyOf(v: RunView): string { return `${v.model.slug}|${v.hw.slug}|${v.run.workload}|${v.run.slots}`; }
-/** The computer on which the most engines of ROWS have a run that can be ranked, and of those the newest; "" when none has two engines. */
-export function computerFor(rows: Vec<RunView>): string {
-    let engines = new Map<string, Set<string>>(); let newest = new Map<string, i64>();
-    for (const v of rows) {
-        const computer = computerOf(v.run); if (computer === "" || !isRanked(v.run)) { continue; }
-        let own = engines.get(computer) ?? new Set<string>(); own.add(v.engine.slug); engines.set(computer, own);
-        newest.set(computer, Math.maxI64(newest.get(computer) ?? 0, v.run.created));
-    }
-    let best = ""; let most: i64 = 1; let day: i64 = 0;
-    for (const [computer, own] of engines.entries()) {
-        if (own.size > most || (best !== "" && own.size === most && newest.get(computer)! > day)) { best = computer; most = own.size; day = newest.get(computer)!; }
-    }
-    return best;
-}
-/** Why V does not compare with the runs of COMPUTER, or "" when it does. */
-export function gapTo(v: RunView, computer: string): string {
-    const gap = rankGap(v.run); const own = computerOf(v.run);
-    if (gap !== "") { return gap; }
-    if (own === "") { return "Nobody recorded which computer it ran on."; }
-    return own === computer ? "" : computer === "" ? "No other engine is known to have run on its computer." : "It ran on another computer than the ranked runs.";
-}
-/** The runs of CAT that F lets through, and the older versions that one computer ran beside another engine where the newest version did not. */
+/** The runs of CAT that F lets through, and the older versions that have a place where the newest one of the engine has none. */
 export function comparable(cat: Catalog, f: Filter): Vec<RunView> {
     const latest = filterRuns(cat, f); if (f.allVersions) { return latest; }
-    let groups = new Map<string, Vec<RunView>>();
-    for (const v of filterRuns(cat, { ...entityFilter("", ""), model: f.model, gpu: f.gpu, allVersions: true })) {
-        const key = keyOf(v); let some = groups.get(key) ?? []; some.push(v); groups.set(key, some);
-    }
-    let computers = new Map<string, string>(); for (const [key, some] of groups.entries()) { computers.set(key, computerFor(some)); }
-    const there = (v: RunView): bool => { const computer = computers.get(keyOf(v)) ?? ""; return computer !== "" && gapTo(v, computer) === ""; };
-    const have = new Set<string>(latest.filter(there).map(v => `${v.engine.slug}|${keyOf(v)}`));
-    return [...latest, ...filterRuns(cat, { ...f, allVersions: true }).filter(v => there(v) && !have.has(`${v.engine.slug}|${keyOf(v)}`))];
+    const line = (v: RunView): string => `${v.engine.slug}|${tableOf(v.run)}`;
+    const have = new Set<string>(latest.filter(v => v.gap === "").map(v => line(v)));
+    return [...latest, ...filterRuns(cat, { ...f, allVersions: true }).filter(v => v.gap === "" && !have.has(line(v)))];
 }
 
 /** ROWS as one table for each model, machine, kind of work and number of users. RANKED: the ranked runs get their places and the other engines stand below. */
 function boardsOf(rows: Vec<RunView>, ranked: bool): Vec<Board> {
     let groups = new Map<string, Vec<RunView>>();
     for (const v of rows) {
-        const key = keyOf(v); let some = groups.get(key) ?? []; some.push(v); groups.set(key, some);
+        const key = tableOf(v.run); let some = groups.get(key) ?? []; some.push(v); groups.set(key, some);
     }
     let out: Vec<Board> = [];
     for (const [key, group] of groups.entries()) {
         const measure = measureOf(group[0]); let sorted: Vec<RunView> = [...group];
         sorted.sort((a: RunView, b: RunView): bool => better(valueOf(a, measure), valueOf(b, measure), measure));
         const most = sorted.reduce((top, v) => Math.maxI64(top, valueOf(v, measure)), 1);
-        const computer = ranked ? computerFor(group) : "";
-        const some = !ranked ? sorted : computer !== "" ? sorted.filter(v => gapTo(v, computer) === "") : [];
-        const several = computer !== "";
+        const some = ranked ? sorted.filter(v => v.gap === "") : sorted;
         let head = 0; let entries: Vec<Entry> = [];
         for (const i of range(0, some.length)) {
             const value = valueOf(some[i], measure);
             if (i > 0 && !level(valueOf(some[head], measure), value)) { head = i; }
-            entries.push({ view: some[i], place: several && value > 0 ? head + 1 : 0, width: value * 100 / most });
+            entries.push({ view: some[i], place: ranked && value > 0 ? head + 1 : 0, width: value * 100 / most });
         }
         let seen = new Set<string>(); let others: Vec<Entry> = [];
         for (const v of ranked ? sorted : []) {
             // A ranked run of the same engine that is as fast says it already.
             if (seen.has(v.engine.slug)) { continue; }
-            if (computer !== "" && gapTo(v, computer) === "") { seen.add(v.engine.slug); continue; }
+            if (v.gap === "") { seen.add(v.engine.slug); continue; }
             if (v.run.status === "flagged" || valueOf(v, measure) <= 0) { continue; }
             seen.add(v.engine.slug); others.push({ view: v, place: 0, width: valueOf(v, measure) * 100 / most });
         }
         const first = group[0];
         out.push({
             key, work: workloadLabel(first.run.workload), users: first.run.slots, model: first.model.name, machine: gpuShortLabel(first.hw),
-            measure, entries, others, whole: some.length, ours: some.filter(v => measuredByUs(v.run)).length, computer
+            measure, entries, others, whole: some.length, ours: some.filter(v => measuredByUs(v.run)).length, lead: ranked && some.length > 0 ? valueOf(some[0], measure) : 0
         });
     }
     const order = workloads().map(each => each.id);
@@ -164,8 +135,8 @@ export function widestPair(cat: Catalog): Pair {
         const v = hydrate(cat, r);
         if (r.status === "removed" || v.hw.gpuCount !== 1) { continue; }
         const key = `${r.modelSlug}|${r.hardwareSlug}`; let own = engines.get(key) ?? new Set<string>();
-        const named = `${isRanked(r) ? "ranked" : "other"} ${r.engineSlug}`; let more: i64 = 1;
-        if (!own.has(named)) { own.add(named); more += isRanked(r) ? 100000000 : 10000; }
+        const named = `${v.gap === "" ? "ranked" : "other"} ${r.engineSlug}`; let more: i64 = 1;
+        if (!own.has(named)) { own.add(named); more += v.gap === "" ? 100000000 : 10000; }
         engines.set(key, own); score.set(key, (score.get(key) ?? 0) + more); pairs.set(key, { model: r.modelSlug, gpu: gpuSlug(v.hw.gpuModel) });
     }
     let best: Pair = { model: "", gpu: "" }; let most: i64 = 0;

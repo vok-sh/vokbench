@@ -1082,6 +1082,13 @@ test("a place needs a signed run that can be repeated and checked, and every oth
         for (const words of ["3 runs of one computer are ranked, all sent by the makers of Vok.", "4 × 256 tokens in 3.0 s", "Faster than every ranked run, but not ranked. We did not measure this one.", "Faster than every ranked run, but not ranked. It does not say the command of the engine", "It ran on another computer than the ranked runs."]) { expect(page).toContain(words); }
         for (const words of ["Vendor Run", "suite-v1", "Restricted", "C=4", "Cited"]) { expect(`${words} ${page.includes(words)}`).toBe(`${words} false`); }
         expect(string(ctx.answer(Request("GET", `/runs/${lacking[3].run.id}`, [], b"")).body)).toContain("It does not say the command of the engine");
+        // A page of one engine hides the ranked rows, but a slower run is still not "faster than every ranked run".
+        sendRun(ctx, { engine: "Ollama", who: "@far", agg: 250.0, cpu: "Xeon 676X" });
+        const alone = string(ctx.answer(Request("GET", `/llm?gpu=${CARD}&engine=ollama`, [], b"")).body);
+        expect(alone).toContain("Not ranked. It ran on another computer than the ranked runs."); expect(alone.includes("Faster than every ranked run")).toBe(false);
+        // The page of the run and the API say the same as the table.
+        expect(string(ctx.answer(Request("GET", `/runs/${far.id}`, [], b"")).body)).toContain("This run is not ranked. It ran on another computer than the ranked runs.");
+        for (const path of [`/api/v1/runs/${far.id}`, `/api/v1/runs?engine=strata`]) { expect(string(ctx.answer(Request("GET", path, [], b"")).body)).toContain("It ran on another computer than the ranked runs."); }
         // Two computers with one kind of GPU: each run names its own processor.
         for (const [run, cpu] of [[maker, "EPYC 9474F"], [far, "Xeon 676X"]]) { expect(string(ctx.answer(Request("GET", `/runs/${run.id}`, [], b"")).body)).toContain(cpu); }
         const wire = JsonMod.parseBytes(ctx.answer(Request("GET", `/api/v1/runs/${maker.id}`, [], b"")).body)!;

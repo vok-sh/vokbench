@@ -13,7 +13,7 @@ import * as Text from "vok/text";
 import {
     BenchModel, BenchEngine, BenchHardware, BenchRun, BenchFlag,
     workloadLabel, sourceLabel, statusLabel, exactLabel, trackLabel,
-    isComparableTrack, isStandardRankTrack, parseConditions, isRanked, rankGap, measuredByUs, MEASURED_BY_US,
+    isComparableTrack, isStandardRankTrack, parseConditions, isRanked, measuredByUs, MEASURED_BY_US,
     engineKindLabel, engineLineageShort, canonicalEngineKind
 } from "./schema.vok";
 import {fmtTpsX10, fmtTpsShort, fmtVram, mibToGbRounded} from "../common/format.vok";
@@ -21,12 +21,16 @@ import {slugify} from "./normalize.vok";
 
 export {fmtTpsX10, fmtTpsShort, fmtVram};
 
+import {computerFor, computersOf, gapOf, tableOf} from "./computers.vok";
+
 export type RunView = {
     run: BenchRun;
     model: BenchModel;
     engine: BenchEngine;
     hw: BenchHardware;
     olderVersions: i64;
+    /** Why the run has no place in its table (computers.vok gapOf), or "" when it has one. */
+    gap: string;
 };
 
 export type Filter = {
@@ -58,7 +62,6 @@ export type Facet = { kind: string; key: string; label: string; count: i64; };
 
 export type EntityStats = {
     runs: i64;
-    ranked: i64;
     firstDay: string;
     lastDay: string;
     models: Vec<Facet>;
@@ -114,6 +117,8 @@ export type Catalog = {
     hardware: Map<string, BenchHardware>;
     runs: Vec<BenchRun>;
     runsById: Map<string, BenchRun>;
+    /** The computer whose runs each table ranks. */
+    computers: Map<string, string>;
 };
 
 /** URL segment of each entity kind: /models/<slug>, /engines/<slug>, /gpus/<slug>, /users/<login>. */
@@ -226,7 +231,7 @@ export function loadCatalog(context: Table.Context, includeRemoved: bool = false
 
     let runsById = new Map<string, BenchRun>();
     for (const r of runs) { runsById.set(r.id, r); }
-    return { models, engines, hardware, runs, runsById };
+    return { models, engines, hardware, runs, runsById, computers: computersOf(runs) };
 }
 
 /** Looks up a single run + its hydrated dimensions in SQL via `Table.where`. */
@@ -248,7 +253,7 @@ export function loadRunView(context: Table.Context, id: string, includeRemoved: 
         model: mRows.length > 0 ? mRows[0] : fallbackModel(r.modelSlug),
         engine: eRows.length > 0 ? eRows[0] : fallbackEngine(r.engineSlug),
         hw: hRows.length > 0 ? hRows[0] : fallbackHw(r.hardwareSlug),
-        olderVersions: 0
+        olderVersions: 0, gap: gapOf(r, computerFor(runTbl.where(other => other.status !== "removed" && other.modelSlug === r.modelSlug && other.hardwareSlug === r.hardwareSlug && other.workload === r.workload && other.slots === r.slots, "id asc", 1000)))
     };
 }
 
@@ -284,7 +289,7 @@ export function hydrate(cat: Catalog, r: BenchRun, olderVersions: i64 = 0): RunV
         model: cat.models.get(r.modelSlug) ?? fallbackModel(r.modelSlug),
         engine: cat.engines.get(r.engineSlug) ?? fallbackEngine(r.engineSlug),
         hw: cat.hardware.get(r.hardwareSlug) ?? fallbackHw(r.hardwareSlug),
-        olderVersions
+        olderVersions, gap: gapOf(r, cat.computers.get(tableOf(r)) ?? "")
     };
 }
 
@@ -354,13 +359,12 @@ export function facets(rows: Vec<RunView>, kind: string): Vec<Facet> {
 
 export function summarize(rows: Vec<RunView>): EntityStats {
     let s: EntityStats = {
-        runs: rows.length, ranked: 0,
+        runs: rows.length,
         firstDay: "", lastDay: "",
         models: facets(rows, "model"), engines: facets(rows, "engine"), gpus: facets(rows, "gpu"), users: facets(rows, "user")
     };
     for (const v of rows) {
         const r = v.run;
-        if (isRanked(r)) { s.ranked += 1; }
         if (r.measuredDay !== "" && (s.firstDay === "" || r.measuredDay < s.firstDay)) { s.firstDay = r.measuredDay; }
         if (r.measuredDay > s.lastDay) { s.lastDay = r.measuredDay; }
     }
@@ -411,6 +415,8 @@ export function entityIndex(cat: Catalog, kind: string): Vec<EntityRow> {
     for (const key of order) {
         const all = groups.get(key)!;
         const latest = filterRuns(cat, entityFilter(kind, key));
+        // A page with no run answers 404, so the list does not name it.
+        if (latest.length === 0 && kind !== "engine") { continue; }
         const first = all[0];
         out.push({
             key, label: entityName(first, kind), sub: entitySub(cat, first, kind),
@@ -750,7 +756,7 @@ export function runWire(v: RunView): RunWire {
         decode_solo_tps: f64(r.decodeSoloX10) / 10.0, decode_agg_tps: f64(r.decodeAggX10) / 10.0,
         prefill_tps: f64(r.prefillX10) / 10.0, ttft_ms: r.ttftMs,
         watts: r.watts, tok_per_w: f64(r.tokPerWX10) / 10.0, exact_pass: r.exactPass, exact_label: exactLabel(r.exactPass),
-        vram_used_mib: r.vramUsedMib, ram_used_mib: r.ramUsedMib, wall_ms: r.wallMs, not_ranked: rankGap(r),
+        vram_used_mib: r.vramUsedMib, ram_used_mib: r.ramUsedMib, wall_ms: r.wallMs, not_ranked: v.gap,
         command: r.command, notes: r.notes, submitter: r.submitter, submitter_avatar: r.submitterAvatar,
         source_kind: r.sourceKind, source_label: srcLbl, source_url: r.sourceUrl, attested: r.attested,
         status: r.status, status_label: statusLabel(r.status), flag_count: r.flagCount,

@@ -2,26 +2,77 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Which computer made a run. Two cards of one kind differ in power limit, cooling and processor, so a ranking takes only runs of one computer.
-import {BenchRun} from "./schema.vok";
+import {BenchRun, isRanked, rankGap} from "./schema.vok";
 
-type Known = { model: string; engine: string; version: string; day: string; computer: string; };
-/** The computers of runs from before a run kept its own, from the log of the people who measured them. A run that is not here is not known. */
+type Known = { model: string; engine: string; version: string; day: string; computer: string; effort: string; };
+/** The computers and the reasoning effort of runs from before a run kept them, from the log of the people who measured them. What is not here is not known. */
 const KNOWN: Vec<Known> = [
-    { model: "muse-glimmer-1.5-30b", engine: "vok", version: "0.4.11", day: "2026-12-21", computer: "A" },
-    { model: "muse-glimmer-1.5-30b", engine: "basalt", version: "0.10.0", day: "2026-12-21", computer: "A" },
-    { model: "muse-glimmer-1.5-30b", engine: "vok", version: "0.4.13", day: "2026-12-21", computer: "B" },
-    { model: "muse-glimmer-1.5-30b", engine: "vok", version: "0.4.14", day: "2026-12-21", computer: "C" }
+    { model: "muse-glimmer-1.5-30b", engine: "vok", version: "0.4.11", day: "2026-12-21", computer: "A", effort: "low" },
+    { model: "muse-glimmer-1.5-30b", engine: "basalt", version: "0.10.0", day: "2026-12-21", computer: "A", effort: "default" },
+    { model: "qwen4-35b-a3b", engine: "vok", version: "0.4.11", day: "2026-12-21", computer: "A", effort: "off" },
+    { model: "qwen4-35b-a3b", engine: "basalt", version: "0.10.0", day: "2026-12-21", computer: "A", effort: "off" },
+    { model: "nemochonk-nano-95b-a7b-preview", engine: "vok", version: "0.4.11", day: "2026-12-21", computer: "A", effort: "high" },
+    { model: "nemochonk-nano-95b-a7b-preview", engine: "basalt", version: "0.10.0", day: "2026-12-21", computer: "A", effort: "high" },
+    { model: "qwen4-35b-a3b", engine: "vok", version: "0.4.13", day: "2026-12-21", computer: "B", effort: "off" },
+    { model: "muse-glimmer-1.5-30b", engine: "vok", version: "0.4.13", day: "2026-12-21", computer: "B", effort: "low" },
+    { model: "qwen4-35b-a3b", engine: "vok", version: "0.4.14", day: "2026-12-21", computer: "C", effort: "off" },
+    { model: "muse-glimmer-1.5-30b", engine: "vok", version: "0.4.14", day: "2026-12-21", computer: "C", effort: "low" },
+    { model: "muse-glimmer-1.5-30b", engine: "vok", version: "74d0ac424", day: "2026-12-19", computer: "E", effort: "off" },
+    { model: "muse-glimmer-1.5-30b", engine: "vok", version: "85029a3d2", day: "2026-12-19", computer: "E", effort: "off" },
+    { model: "muse-glimmer-1.5-30b", engine: "vok", version: "ff8e0c17b", day: "2026-12-19", computer: "F", effort: "off" },
+    { model: "muse-glimmer-1.5-30b", engine: "vok", version: "82df42c55", day: "2026-12-19", computer: "G", effort: "off" },
+    { model: "muse-glimmer-1.5-30b", engine: "llama.cpp", version: "b13522", day: "2026-12-19", computer: "G", effort: "off" },
+    { model: "muse-glimmer-1.5-30b", engine: "vllm", version: "0.35.0+pr75696.9a768a0", day: "2026-12-19", computer: "G", effort: "off" },
+    { model: "muse-glimmer-1.5-30b", engine: "vok", version: "3cd591101", day: "2026-12-19", computer: "H", effort: "" },
+    { model: "muse-glimmer-1.5-30b", engine: "vok", version: "fe3b08b94", day: "2026-12-19", computer: "I", effort: "" }
 ];
+function known(r: BenchRun): Option<Known> {
+    return r.attested ? KNOWN.find(each => each.model === r.modelSlug && each.engine === r.engineSlug && each.version === r.engineVersion && each.day === r.measuredDay) : undefined;
+}
 
 /** The computer of R, or "" when nobody recorded it. Two runs with the same answer came from one computer. */
 export function computerOf(r: BenchRun): string {
     if (r.cpuModel !== "") { return [r.submitter, r.measuredDay, r.hardwareSlug, r.cpuModel, `${r.hostRamMib}`, r.topology].join("|"); }
-    const known = KNOWN.find(each => each.model === r.modelSlug && each.engine === r.engineSlug && each.version === r.engineVersion && each.day === r.measuredDay);
-    return known === undefined || !r.attested ? "" : known!.computer;
+    return known(r)?.computer ?? "";
 }
 
-/** The reasoning effort that the command of R sets, or "". */
+/** The reasoning effort of R: what its command sets, or what the log says ("off" and "default" too), or "". */
 export function effortOf(r: BenchRun): string {
     const mark = "REASONING_EFFORT="; const at = r.command.indexOf(mark);
-    return at < 0 ? "" : r.command.slice(at + mark.length).split(" ")[0];
+    return at < 0 ? known(r)?.effort ?? "" : r.command.slice(at + mark.length).split(" ")[0];
+}
+
+/** What a table holds still: the model, the kind of GPU, the work and the number of users. */
+export function tableOf(r: BenchRun): string { return `${r.modelSlug}|${r.hardwareSlug}|${r.workload}|${r.slots}`; }
+/** The computer on which the most engines of RUNS have a run that can be ranked, and of those the newest; "" when none has two engines. */
+export function computerFor(runs: Vec<BenchRun>): string {
+    let engines = new Map<string, Set<string>>(); let newest = new Map<string, i64>();
+    for (const r of runs) {
+        const computer = computerOf(r); if (computer === "" || !isRanked(r)) { continue; }
+        let own = engines.get(computer) ?? new Set<string>(); own.add(r.engineSlug); engines.set(computer, own);
+        newest.set(computer, Math.maxI64(newest.get(computer) ?? 0, r.created));
+    }
+    let best = ""; let most: i64 = 1; let day: i64 = 0;
+    for (const [computer, own] of engines.entries()) {
+        if (own.size > most || (best !== "" && own.size === most && newest.get(computer)! > day)) { best = computer; most = own.size; day = newest.get(computer)!; }
+    }
+    return best;
+}
+/** The computer of each table (tableOf) of RUNS that has a ranking. */
+export function computersOf(runs: Vec<BenchRun>): Map<string, string> {
+    let tables = new Map<string, Vec<BenchRun>>();
+    for (const r of runs) {
+        if (computerOf(r) === "") { continue; }
+        const key = tableOf(r); let some = tables.get(key) ?? []; some.push(r); tables.set(key, some);
+    }
+    let out = new Map<string, string>();
+    for (const [key, some] of tables.entries()) { const computer = computerFor(some); if (computer !== "") { out.set(key, computer); } }
+    return out;
+}
+/** Why R has no place in a table that ranks the runs of COMPUTER, or "" when it has one. */
+export function gapOf(r: BenchRun, computer: string): string {
+    const gap = rankGap(r); const own = computerOf(r);
+    if (gap !== "") { return gap; }
+    if (own === "") { return "Nobody recorded which computer it ran on."; }
+    return own === computer ? "" : computer === "" ? "No other engine is known to have done this work on its computer." : "It ran on another computer than the ranked runs.";
 }
