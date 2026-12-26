@@ -674,7 +674,16 @@ code, pre, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-
   background: var(--color-surface-sunken); border-top: 1px solid var(--color-line-strong); border-bottom: 1px solid var(--color-line);
   white-space: normal;
 }
-.lb-table tbody tr.lb-row td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.lb-table tbody tr.lb-group-head td {
+  padding: 5px 10px; font-size: 11px; font-weight: 700; color: var(--color-fg);
+  background: color-mix(in oklab, var(--color-surface-sunken) 78%, var(--color-surface));
+  border-top: 1px solid var(--color-line-strong); border-bottom: 1px solid var(--color-line);
+  white-space: normal;
+}
+.lb-group-meta { font-weight: 500; color: var(--color-muted); margin-left: 6px; }
+.lb-group-quant { font-weight: 600; color: var(--color-warning); margin-left: 6px; }
+.lb-table tbody tr.lb-row td.num,
+.lb-table tbody tr.lb-row th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .lb-rank { width: 34px; text-align: center !important; font-variant-numeric: tabular-nums; font-weight: 700 !important; color: var(--color-muted); }
 .lb-best { font-weight: 700 !important; color: var(--color-fg); }
 .lb-rank.lb-best { color: var(--color-accent); }
@@ -688,7 +697,7 @@ code, pre, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-
 .lb-metric { min-width: 86px; }
 .lb-val { display: block; line-height: 1.2; }
 .lb-bar { display: block; height: 3px; margin-top: 3px; border-radius: 2px; background: var(--color-surface-sunken); overflow: hidden; }
-.lb-bar i { display: block; height: 100%; width: var(--fill); background: var(--color-line-strong); border-radius: 2px; margin-left: auto; }
+.lb-bar i { display: block; height: 100%; width: var(--fill); background: var(--color-line-strong); border-radius: 2px; }
 .lb-best .lb-bar i { background: var(--color-accent); }
 .lb-src { display: table-cell; }
 .lb-src .b-pill { margin-right: 3px; }

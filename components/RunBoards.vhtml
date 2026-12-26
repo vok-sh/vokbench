@@ -16,7 +16,7 @@ import {
 import {effortOf} from "../web/computers.vok";
 import {UnifiedRow, UnifiedTable, valueOf} from "../web/ranking.vok";
 import {
-    Asked, osOptions, backendOptions, displaySourceText, filterHref, sortHref,
+    Asked, osOptions, backendOptions, displaySourceText, displayEngineVersion, filterHref, sortHref,
     hasActiveFilters, hiddenChoices, memorySizes, plural, runHref,
     provenanceBadgeClass, provenanceBadgeLabel, gapBadgeLabel, sourceTooltip
 } from "../web/format.vok";
@@ -26,7 +26,7 @@ import {
 } from "../web/answers.vok";
 import * as BenchKit from "./BenchKit.vhtml";
 
-const MAX_TABLE_ROWS: i64 = 36;
+const MAX_TABLE_ROWS: i64 = 30;
 
 const TIP_RANK = "Rank: same-machine rank within model, GPU, workload, and concurrency. Engines within 2% share a rank.";
 const TIP_DECODE = "Decode (tok/s per request): output tokens of one request per second after its first token (excludes TTFT for C=1; mean per-request tok/s = Throughput / Concurrency over wall time for C>1).";
@@ -37,7 +37,7 @@ const TIP_QUANT = "Quantization: weight quantization format (e.g. NVFP4, MXFP4, 
 const TIP_SPEC = "Speculative decoding: drafting method (DFlash 2, MTP, n-gram, or none).";
 const TIP_VRAM = "VRAM (GiB): measured peak GPU VRAM used in GiB (vram_used_mib / 1024).";
 const TIP_EFF = "Efficiency (tok/s/W): tokens per second per watt.";
-const TIP_SOURCE = "Verified = attested vok bench run; Lab = makers of Vok internal run; Cited = quoted from external source.";
+const TIP_SOURCE = "Verified = independently repeated/verified; Reproducible = signed vok bench run with command and log; Lab = measured by makers of Vok; Cited = quoted from external source.";
 
 function workloadCategories(): Vec<{ id: string; label: string; }> {
     return [
@@ -78,12 +78,64 @@ function workSummary(v: RunView): string {
     return r.wallMs > 0 ? `${count} in ${seconds(r.wallMs)} s` : `${count} (wall time not stored)`;
 }
 
-function colSpanOf(t: UnifiedTable): i64 {
-    let n: i64 = 10; // Rank, Engine, Workload, Decode, TTFT, Quant, Spec, VRAM, Eff, Source, Date = 11 base
-    n = 11;
-    if (t.hasMultiConcurrency) { n += 1; }
-    if (t.hasPrefill) { n += 1; }
-    return n;
+type TableCols = {
+    showAgg: bool;
+    showTtft: bool;
+    showPrefill: bool;
+    showVram: bool;
+    showEff: bool;
+    span: i64;
+};
+
+type GroupBanner = { title: string; meta: string; quantNote: string; };
+
+function visibleCols(rows: Vec<UnifiedRow>, activeSort: string): TableCols {
+    const n = rows.length;
+    const atLeastHalf = (cnt: i64): bool => n > 0 && cnt * 2 >= n;
+    const showAgg = activeSort === "agg" || atLeastHalf(rows.filter(r => r.view.run.slots > 1 && r.view.run.decodeAggX10 > 0).length);
+    const showTtft = activeSort === "ttft" || atLeastHalf(rows.filter(r => r.view.run.ttftMs > 0).length);
+    const showPrefill = activeSort === "prefill" || atLeastHalf(rows.filter(r => r.view.run.prefillX10 > 0).length);
+    const showVram = activeSort === "vram" || atLeastHalf(rows.filter(r => r.view.run.vramUsedMib > 0).length);
+    const showEff = activeSort === "tok_per_w" || atLeastHalf(rows.filter(r => r.view.run.tokPerWX10 > 0).length);
+    // Base columns: Rank, Engine, Workload, Decode, Quantization, Spec. decoding, Source, Date = 8
+    let span: i64 = 8;
+    if (showAgg) { span += 1; }
+    if (showTtft) { span += 1; }
+    if (showPrefill) { span += 1; }
+    if (showVram) { span += 1; }
+    if (showEff) { span += 1; }
+    return { showAgg, showTtft, showPrefill, showVram, showEff, span };
+}
+
+function groupBannerAt(rows: Vec<UnifiedRow>, startIdx: i64, t: UnifiedTable): GroupBanner {
+    const first = rows[startIdx];
+    const fv = first.view;
+    const fr = fv.run;
+    let quants: Vec<string> = [];
+    let qSet = new Set<string>();
+    let count: i64 = 0;
+    for (const i of range(startIdx, rows.length)) {
+        if (i > startIdx && rows[i].groupStart) { break; }
+        const r = rows[i].view.run;
+        if (r.workload !== fr.workload || r.slots !== fr.slots || r.modelSlug !== fr.modelSlug || r.hardwareSlug !== fr.hardwareSlug) { break; }
+        count += 1;
+        if (r.quant !== "" && !qSet.has(r.quant)) { qSet.add(r.quant); quants.push(r.quant); }
+    }
+    let titleParts: Vec<string> = [workloadCell(fv)];
+    if (t.hasMultiModel) { titleParts.push(fv.model.name); }
+    if (t.hasMultiGpu) { titleParts.push(gpuShortLabel(fv.hw)); }
+    const engTotal = first.groupSize > count ? first.groupSize : count;
+    const meta = `· ${plural(engTotal, "engine")} ranked on one machine`;
+    const quantNote = quants.length > 1 ? `· Mixed quantizations (${quants.join(", ")})` : "";
+    return { title: titleParts.join(" · "), meta, quantNote };
+}
+
+function isGroupStart(rows: Vec<UnifiedRow>, idx: i64): bool {
+    if (idx === 0) { return true; }
+    if (rows[idx].groupStart) { return true; }
+    const a = rows[idx - 1].view.run;
+    const b = rows[idx].view.run;
+    return a.workload !== b.workload || a.slots !== b.slots || a.modelSlug !== b.modelSlug || a.hardwareSlug !== b.hardwareSlug;
 }
 
 function workloadCell(v: RunView): string {
@@ -148,9 +200,16 @@ function matrixMetricTabs(x: Asked): Vec<BenchKit.Tab> {
         { key: "prefill", label: "Prefill (tok/s)", href: filterHref({ ...x, f: { ...x.f, view: "matrix", sort: "prefill" } }) }
     ];
 }
-function rowDetailMeta(v: RunView): string {
+function rowDetailMeta(v: RunView, cols: TableCols): string {
     const r = v.run;
     let parts: Vec<string> = [];
+    const shownVer = displayEngineVersion(r.engineVersion);
+    if (r.engineVersion !== "" && shownVer !== r.engineVersion) { parts.push(`Version: ${r.engineVersion}`); }
+    if (!cols.showAgg && r.slots > 1 && r.decodeAggX10 > 0) { parts.push(`Throughput: ${fmtTpsShort(r.decodeAggX10)} tok/s`); }
+    if (!cols.showTtft && r.ttftMs > 0) { parts.push(`TTFT: ${Text.grouped(r.ttftMs)} ms`); }
+    if (!cols.showPrefill && r.prefillX10 > 0) { parts.push(`Prefill: ${fmtTpsShort(r.prefillX10)} tok/s`); }
+    if (!cols.showVram && r.vramUsedMib > 0) { parts.push(`VRAM: ${fmtVramGb(r.vramUsedMib)} GiB`); }
+    if (!cols.showEff && r.tokPerWX10 > 0) { parts.push(`Efficiency: ${fmtTokPerWShort(r.tokPerWX10)} tok/s/W`); }
     if (r.kvFormat !== "" && r.kvFormat !== "auto") { parts.push(`KV cache: ${r.kvFormat}`); }
     if (r.contextLen > 0) { parts.push(`Context: ${fmtCtxShort(r.contextLen)}`); }
     if (r.watts > 0) { parts.push(`Power: ${r.watts} W`); }
@@ -162,27 +221,28 @@ function rowDetailMeta(v: RunView): string {
 }
 </script>
 
-<template fn="denseRow(row: UnifiedRow, t: UnifiedTable, activeSort: string, isFirstRow: bool)">
+<template fn="denseRow(row: UnifiedRow, t: UnifiedTable, cols: TableCols, activeSort: string, isFirstRow: bool)">
     <template const={v = row.view}/>
     <template const={r = v.run}/>
     <template const={gapLbl = gapBadgeLabel(v)}/>
     <template const={conds = parseConditions(r.conditions)}/>
     <template const={spec = specDecodingLabel(r.draftMethod)}/>
+    <template const={verLabel = displayEngineVersion(r.engineVersion)}/>
     <template const={showSoloBar = activeSort !== "" ? (activeSort === "solo" && r.decodeSoloX10 > 0) : (row.measure === "one" && r.decodeSoloX10 > 0)}/>
     <template const={showAggBar = activeSort !== "" ? (activeSort === "agg" && r.slots > 1 && r.decodeAggX10 > 0) : (row.measure === "all" && r.decodeAggX10 > 0)}/>
     <template const={showPreBar = activeSort !== "" ? (activeSort === "prefill" && r.prefillX10 > 0) : (row.measure === "read" && r.prefillX10 > 0)}/>
     <template const={isLead = activeSort === "" ? row.place === 1 : isFirstRow}/>
-    <tr data-k={r.id} class={(row.ranked ? "lb-row" : "lb-row lb-muted") + (row.groupStart && activeSort === "" ? " lb-grp" : "")}>
+    <tr data-k={r.id} class={row.ranked ? "lb-row" : "lb-row lb-muted"}>
         <td class={row.place === 1 ? "lb-rank lb-best" : "lb-rank"} title={row.ranked ? `Rank #${row.place} of ${row.groupSize} on same machine` : v.gap}>{row.place > 0 ? string(row.place) : "—"}</td>
         <th scope="row" class="lb-eng-cell">
             <div class="lb-eng-line">
                 <a class="lb-eng-name" href={entityHref("engine", v.engine.slug)}>{v.engine.name}</a>
-                <span if={r.engineVersion !== ""} class="lb-ver mono">{r.engineVersion}</span>
+                <span if={verLabel !== ""} class="lb-ver mono" title={r.engineVersion}>{verLabel}</span>
                 <details class="lb-exp">
-                    <summary aria-label={"Details for " + v.engine.name + " " + r.engineVersion} title="Command, conditions, and notes">▸</summary>
+                    <summary aria-label={"Details for " + v.engine.name + (r.engineVersion !== "" ? " " + r.engineVersion : "")} title="Command, version, and metrics">▸</summary>
                     <div class="lb-drawer">
                         <div if={v.gap !== ""} class="lb-drawer-gap">{v.gap}</div>
-                        <div if={rowDetailMeta(v) !== ""} class="lb-drawer-meta">{rowDetailMeta(v)}</div>
+                        <div if={rowDetailMeta(v, cols) !== ""} class="lb-drawer-meta">{rowDetailMeta(v, cols)}</div>
                         <div if={conds.length > 0} class="lb-drawer-conds"><span each={cid of conds} class="b-cond-chip">{conditionLabel(cid)}</span></div>
                         <p if={r.notes !== ""} class="lb-drawer-notes">{r.notes}</p>
                         <div if={r.command !== ""} class="lb-drawer-cmd"><code class="mono">{r.command}</code><button type="button" class="ui-button sm lb-copy-inline" data-copy-prev="">Copy</button></div>
@@ -198,7 +258,7 @@ function rowDetailMeta(v: RunView): string {
                 <span>{workloadCell(v)}</span>
                 <span if={r.quant !== ""}>{" · " + r.quant}</span>
                 <span if={spec !== "none"}>{" · " + spec}</span>
-                <span if={r.vramUsedMib > 0}>{" · " + fmtVramGb(r.vramUsedMib) + " GB"}</span>
+                <span if={r.vramUsedMib > 0}>{" · " + fmtVramGb(r.vramUsedMib) + " GiB"}</span>
                 <span>{" · "}<a href={runHref(r)}>{r.measuredDay !== "" ? r.measuredDay : "run"}</a></span>
             </div>
         </th>
@@ -214,19 +274,19 @@ function rowDetailMeta(v: RunView): string {
             <span class="lb-val">{fmtTpsShort(r.decodeSoloX10)}</span>
             <span if={showSoloBar} class="lb-bar" aria-hidden="true"><i style={`--fill: ${row.width}%`}></i></span>
         </td>
-        <td if={t.hasMultiConcurrency} class={"num mono lb-metric" + (isLead && showAggBar ? " lb-best" : "")}>
+        <td if={cols.showAgg} class={"num mono lb-metric" + (isLead && showAggBar ? " lb-best" : "")}>
             <span class="lb-val">{r.slots > 1 ? fmtTpsShort(r.decodeAggX10) : "—"}</span>
             <span if={showAggBar && r.slots > 1} class="lb-bar" aria-hidden="true"><i style={`--fill: ${row.width}%`}></i></span>
         </td>
-        <td class="num mono c-wide">{r.ttftMs > 0 ? Text.grouped(r.ttftMs) : "—"}</td>
-        <td if={t.hasPrefill} class={"num mono c-wide" + (isLead && showPreBar ? " lb-best" : "")}>
+        <td if={cols.showTtft} class="num mono c-wide">{r.ttftMs > 0 ? Text.grouped(r.ttftMs) : "—"}</td>
+        <td if={cols.showPrefill} class={"num mono c-wide" + (isLead && showPreBar ? " lb-best" : "")}>
             <span class="lb-val">{fmtTpsShort(r.prefillX10)}</span>
             <span if={showPreBar} class="lb-bar" aria-hidden="true"><i style={`--fill: ${row.width}%`}></i></span>
         </td>
         <td class="mono lb-quant c-wide">{r.quant !== "" ? r.quant : "—"}</td>
         <td class="lb-spec c-wide">{spec}</td>
-        <td class="num mono c-wide">{fmtVramGb(r.vramUsedMib)}</td>
-        <td class="num mono c-wide" title={r.watts > 0 ? `${r.watts} W` : ""}>{fmtTokPerWShort(r.tokPerWX10)}</td>
+        <td if={cols.showVram} class="num mono c-wide">{fmtVramGb(r.vramUsedMib)}</td>
+        <td if={cols.showEff} class="num mono c-wide" title={r.watts > 0 ? `${r.watts} W` : ""}>{fmtTokPerWShort(r.tokPerWX10)}</td>
         <td class="lb-src c-wide" title={sourceTooltip(v)}>
             <span class={provenanceBadgeClass(r)}>{provenanceBadgeLabel(r)}</span>
             <span if={r.attested && measuredByUs(r)} class="b-pill b-src-internal">Lab</span>
@@ -243,7 +303,7 @@ function rowDetailMeta(v: RunView): string {
     <template const={remBudget = showAll ? t.unranked.length : Math.maxI64(0, MAX_TABLE_ROWS - rankedList.length)}/>
     <template const={unrankedList = t.unranked.slice(0, remBudget)}/>
     <template const={hiddenCount = (t.ranked.length - rankedList.length) + (t.unranked.length - unrankedList.length)}/>
-    <template const={span = colSpanOf(t)}/>
+    <template const={cols = visibleCols([...rankedList, ...unrankedList], f.sort)}/>
     <div class="lb-table-wrap scrollx">
         <table class="lb-table" aria-label="LLM inference benchmark runs">
             <thead>
@@ -254,21 +314,21 @@ function rowDetailMeta(v: RunView): string {
                     <th scope="col" class="num" aria-sort={ariaSort(f.sort, "solo")} title={TIP_DECODE}>
                         <a class={f.sort === "solo" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "solo")} data-keep-scroll=""><span>{"Decode" + sortArrow(f.sort, "solo")}</span><span class="lb-th-unit">(tok/s per request)</span></a>
                     </th>
-                    <th if={t.hasMultiConcurrency} scope="col" class="num" aria-sort={ariaSort(f.sort, "agg")} title={TIP_THROUGHPUT}>
+                    <th if={cols.showAgg} scope="col" class="num" aria-sort={ariaSort(f.sort, "agg")} title={TIP_THROUGHPUT}>
                         <a class={f.sort === "agg" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "agg")} data-keep-scroll=""><span>{"Throughput" + sortArrow(f.sort, "agg")}</span><span class="lb-th-unit">(tok/s, all requests)</span></a>
                     </th>
-                    <th scope="col" class="num c-wide" aria-sort={ariaSort(f.sort, "ttft")} title={TIP_TTFT}>
+                    <th if={cols.showTtft} scope="col" class="num c-wide" aria-sort={ariaSort(f.sort, "ttft")} title={TIP_TTFT}>
                         <a class={f.sort === "ttft" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "ttft")} data-keep-scroll=""><span>{"TTFT" + sortArrow(f.sort, "ttft")}</span><span class="lb-th-unit">(ms)</span></a>
                     </th>
-                    <th if={t.hasPrefill} scope="col" class="num c-wide" aria-sort={ariaSort(f.sort, "prefill")} title={TIP_PREFILL}>
+                    <th if={cols.showPrefill} scope="col" class="num c-wide" aria-sort={ariaSort(f.sort, "prefill")} title={TIP_PREFILL}>
                         <a class={f.sort === "prefill" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "prefill")} data-keep-scroll=""><span>{"Prefill" + sortArrow(f.sort, "prefill")}</span><span class="lb-th-unit">(tok/s)</span></a>
                     </th>
                     <th scope="col" class="c-wide" title={TIP_QUANT}>Quantization</th>
                     <th scope="col" class="c-wide" title={TIP_SPEC}>Spec. decoding</th>
-                    <th scope="col" class="num c-wide" aria-sort={ariaSort(f.sort, "vram")} title={TIP_VRAM}>
+                    <th if={cols.showVram} scope="col" class="num c-wide" aria-sort={ariaSort(f.sort, "vram")} title={TIP_VRAM}>
                         <a class={f.sort === "vram" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "vram")} data-keep-scroll=""><span>{"VRAM" + sortArrow(f.sort, "vram")}</span><span class="lb-th-unit">(GiB)</span></a>
                     </th>
-                    <th scope="col" class="num c-wide" aria-sort={ariaSort(f.sort, "tok_per_w")} title={TIP_EFF}>
+                    <th if={cols.showEff} scope="col" class="num c-wide" aria-sort={ariaSort(f.sort, "tok_per_w")} title={TIP_EFF}>
                         <a class={f.sort === "tok_per_w" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "tok_per_w")} data-keep-scroll=""><span>{"Efficiency" + sortArrow(f.sort, "tok_per_w")}</span><span class="lb-th-unit">(tok/s/W)</span></a>
                     </th>
                     <th scope="col" class="c-wide" title={TIP_SOURCE}>Source</th>
@@ -278,13 +338,23 @@ function rowDetailMeta(v: RunView): string {
                 </tr>
             </thead>
             <tbody>
-                <template each={row, ri of rankedList}>{denseRow(row, t, f.sort, ri === 0)}</template>
+                <template each={row, ri of rankedList}>
+                    <tr if={f.sort === "" && isGroupStart(rankedList, ri)} class="lb-group-head">
+                        <template const={gb = groupBannerAt(rankedList, ri, t)}/>
+                        <td colspan={string(cols.span)}>
+                            <span>{gb.title}</span>
+                            <span class="lb-group-meta">{gb.meta}</span>
+                            <span if={gb.quantNote !== ""} class="lb-group-quant">{gb.quantNote}</span>
+                        </td>
+                    </tr>
+                    {denseRow(row, t, cols, f.sort, ri === 0)}
+                </template>
                 <tr if={unrankedList.length > 0} class="lb-divider">
-                    <td colspan={string(span)}>
+                    <td colspan={string(cols.span)}>
                         {rankedList.length > 0 ? "Unranked runs (other machine, missing metadata, or cited)" : "Unranked runs — no two engines ranked on one machine for this selection"}
                     </td>
                 </tr>
-                <template each={row, ui of unrankedList}>{denseRow(row, t, f.sort, rankedList.length === 0 && ui === 0)}</template>
+                <template each={row, ui of unrankedList}>{denseRow(row, t, cols, f.sort, rankedList.length === 0 && ui === 0)}</template>
             </tbody>
         </table>
     </div>
@@ -328,7 +398,7 @@ function rowDetailMeta(v: RunView): string {
                 <tr each={d of p.points} class={d.comparable ? "lb-row" : "lb-row lb-muted"}>
                     <th scope="row">
                         <a class="lb-eng-name" href={entityHref("engine", d.view.engine.slug)}>{d.view.engine.name}</a>
-                        <span if={d.view.run.engineVersion !== ""} class="lb-ver mono">{" " + d.view.run.engineVersion}</span>
+                        <span if={displayEngineVersion(d.view.run.engineVersion) !== ""} class="lb-ver mono" title={d.view.run.engineVersion}>{" " + displayEngineVersion(d.view.run.engineVersion)}</span>
                         <span if={d.frontier} class="b-pill b-verified">Frontier</span>
                     </th>
                     <td class="lb-wl">{workloadShort(d.view.run.workload)}</td>
@@ -342,6 +412,7 @@ function rowDetailMeta(v: RunView): string {
                     <td class="num mono c-wide">{fmtTokPerWShort(d.view.run.tokPerWX10)}</td>
                     <td class="c-wide" title={sourceTooltip(d.view)}>
                         <span class={provenanceBadgeClass(d.view.run)}>{provenanceBadgeLabel(d.view.run)}</span>
+                        <span if={d.view.run.attested && measuredByUs(d.view.run)} class="b-pill b-src-internal">Lab</span>
                         <span if={!d.comparable} class="b-pill b-gap">Not comparable</span>
                     </td>
                     <td class="mono c-wide"><a href={runHref(d.view.run)}>{d.view.run.measuredDay !== "" ? d.view.run.measuredDay : "—"}</a></td>

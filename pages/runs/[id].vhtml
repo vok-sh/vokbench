@@ -19,7 +19,7 @@ import {runtimeFor, throttle, clientHash, invalidateCatalog} from "../../web/api
 import {
     modelHref, engineHref, gpuHref, revsHref, runHref,
     provenanceBadgeClass, provenanceBadgeLabel, gapBadgeLabel, sourceTooltip,
-    formatTokensTriple, displaySourceText
+    formatTokensTriple, displaySourceText, displayEngineVersion
 } from "../../web/format.vok";
 import * as EntityView from "../../components/EntityView.vhtml";
 
@@ -280,8 +280,8 @@ const neighbours = loadNeighbours(cat, v);
                         <td class={nr.place === 1 ? "lb-rank lb-best" : "lb-rank"}>{nr.place > 0 ? string(nr.place) : "—"}</td>
                         <th scope="row">
                             <a class="lb-eng-name" href={runHref(nr.view.run)}>{nr.view.engine.name}</a>
-                            <span if={nr.view.run.engineVersion !== ""} class="lb-ver mono">{" " + nr.view.run.engineVersion}</span>
-                            <span if={nr.view.run.id === r!.id} class="b-pill b-verified">This run</span>
+                            <span if={displayEngineVersion(nr.view.run.engineVersion) !== ""} class="lb-ver mono" title={nr.view.run.engineVersion}>{" " + displayEngineVersion(nr.view.run.engineVersion)}</span>
+                            <span if={nr.view.run.id === r!.id} class="b-pill b-attested">This run</span>
                         </th>
                         <td class="num mono">{Catalog.fmtTpsShort(nr.view.run.decodeSoloX10)}</td>
                         <td if={r!.slots > 1} class="num mono">{Catalog.fmtTpsShort(nr.view.run.decodeAggX10)}</td>
@@ -301,8 +301,8 @@ const neighbours = loadNeighbours(cat, v);
                         <td class="lb-rank">—</td>
                         <th scope="row">
                             <a class="lb-eng-name" href={runHref(nr.view.run)}>{nr.view.engine.name}</a>
-                            <span if={nr.view.run.engineVersion !== ""} class="lb-ver mono">{" " + nr.view.run.engineVersion}</span>
-                            <span if={nr.view.run.id === r!.id} class="b-pill b-verified">This run</span>
+                            <span if={displayEngineVersion(nr.view.run.engineVersion) !== ""} class="lb-ver mono" title={nr.view.run.engineVersion}>{" " + displayEngineVersion(nr.view.run.engineVersion)}</span>
+                            <span if={nr.view.run.id === r!.id} class="b-pill b-attested">This run</span>
                         </th>
                         <td class="num mono">{Catalog.fmtTpsShort(nr.view.run.decodeSoloX10)}</td>
                         <td if={r!.slots > 1} class="num mono">{Catalog.fmtTpsShort(nr.view.run.decodeAggX10)}</td>

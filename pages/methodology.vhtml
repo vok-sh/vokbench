@@ -52,8 +52,9 @@ export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
         <p>When opened without filters, <code>/</code> displays the single-GPU <strong>(model, GPU)</strong> pair with the most engines ranked on one computer; the newest run breaks ties. Quick picks list the five most measured pairs plus VRAM budget and platform filters.</p>
         <h3>Provenance badges</h3>
         <ul>
-            <li><strong>Verified</strong>: submitted through the signed <code>vok bench</code> tool with GitHub identity and dynamic correctness checks. Runs measured by the makers of Vok also display <strong>Lab</strong>.</li>
-            <li><strong>Lab</strong>: internal measurement by the makers of Vok (prior to signed submission or without live attestation).</li>
+            <li><strong>Verified</strong>: independently repeated or verified by someone other than the engine&apos;s makers.</li>
+            <li><strong>Reproducible</strong>: submitted through the signed <code>vok bench</code> tool with GitHub identity, dynamic correctness checks, launch command, and run log recorded.</li>
+            <li><strong>Lab</strong>: measured by the makers of Vok (appears alongside <strong>Reproducible</strong> for signed lab runs, or alone for earlier pre-attestation runs — never labeled <strong>Verified</strong>).</li>
             <li><strong>Cited</strong>: quoted from an external public source with a link; never ranked against local measurements.</li>
         </ul>
         <p>Runs recorded before wall-time persistence display <code>Not stored</code> for wall time: the server verified token/time/speed coherence on ingest, but did not persist <code>wall_ms</code>. Most LLM runs are single-shot measurements; treat small margins cautiously and inspect launch commands.</p>

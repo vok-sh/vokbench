@@ -23,6 +23,7 @@ import * as Normalize from "../web/normalize.vok";
 import * as Catalog from "../web/catalog_query.vok";
 import * as Answers from "../web/answers.vok";
 import * as Ranking from "../web/ranking.vok";
+import * as WebFormat from "../web/format.vok";
 import {BenchRecord, BenchRun, isRanked, rankGap} from "../web/schema.vok";
 import * as Bench from "vok/bench";
 import * as Text from "vok/text";
@@ -1492,12 +1493,28 @@ test("leaderboard: neutral default pair rule, redirects with query, no empty que
 
         const homeHtml = string(ctx.answer(Request("GET", "/", [], b"")).body);
         for (const expected of [
-            "Decode (tok/s per request)", "Throughput (tok/s, all requests)", "TTFT (ms)",
-            "Quantization", "Spec. decoding", "VRAM (GiB)", "tok/s/W", "Leaderboard",
-            "Throughput vs latency", "GPU × engine", "Models", "Engines", "GPUs"
+            "Decode (tok/s per request)", "TTFT (ms)",
+            "Quantization", "Spec. decoding", "VRAM (GiB)", "Leaderboard",
+            "Throughput vs latency", "GPU × engine", "Models", "Engines", "GPUs",
+            "lb-group-head", "ranked on one machine"
         ]) {
             expect(homeHtml).toContain(expected);
         }
+        // Sparse Throughput column is hidden when <50% of rows are C>1, and shown on C>1 views
+        expect(homeHtml).not.toContain(">Throughput<");
+        const c4Html = string(ctx.answer(Request("GET", "/?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-4090&concurrency=4", [], b"")).body);
+        expect(c4Html).toContain("Throughput (tok/s, all requests)");
+        expect(c4Html).toContain("tok/s/W");
+        // Internal default-pair selection logic is never shown in the page head
+        expect(homeHtml).not.toContain("Default pair:");
+        // Maker's own attested run says Reproducible + Lab, never Verified; third-party verified says Verified
+        expect(WebFormat.displayEngineVersion("0.35.0+pr75696.9a768a0")).toBe("0.35.0");
+        expect(WebFormat.displayEngineVersion("82df42c55")).toBe("");
+        expect(WebFormat.displayEngineVersion("main 65d4735")).toBe("main");
+        expect(WebFormat.displayEngineVersion("0.4.16")).toBe("0.4.16");
+        expect(WebFormat.provenanceBadgeLabel({ ...rVllm, sourceKind: "internal", attested: true, status: "verified" })).toBe("Reproducible");
+        expect(WebFormat.provenanceBadgeLabel({ ...rVllm, sourceKind: "cli", submitter: "@alice", attested: true, status: "verified" })).toBe("Verified");
+
         // Case-insensitive model query param works identically to lowercase slug
         const upperModel = string(ctx.answer(Request("GET", "/?model=Qwen4-35B-A3B&gpu=NVIDIA-GeForce-RTX-4090", [], b"")).body);
         expect(upperModel).toContain(rVllm.id);
@@ -1508,7 +1525,8 @@ test("leaderboard: neutral default pair rule, redirects with query, no empty que
         const methHtml = string(ctx.answer(Request("GET", "/methodology", [], b"")).body);
         for (const expected of [
             "Decode (tok/s per request)", "Throughput (tok/s, all requests)", "TTFT (ms)",
-            "Prefill (tok/s)", "wall-time persistence", "(output_tokens", "Peak sampled GPU board power"
+            "Prefill (tok/s)", "wall-time persistence", "(output_tokens", "Peak sampled GPU board power",
+            "Reproducible", "independently repeated"
         ]) {
             expect(methHtml).toContain(expected);
         }

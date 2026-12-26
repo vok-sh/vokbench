@@ -123,13 +123,13 @@ function rowHeaderIndex(cols: Vec<Col>): i64 {
     return 0;
 }
 
-function cellClass(c: Cell): string {
+function cellClass(c: Cell, col: Col): string {
     return [
-        (c.num ?? false) ? "num" : "",
+        ((c.num ?? false) || (col.num ?? false)) ? "num" : "",
         (c.mono ?? false) ? "mono" : "",
         (c.bold ?? false) ? "lb-best" : "",
         (c.muted ?? false) ? "muted" : "",
-        (c.wide ?? false) ? "c-wide" : "",
+        ((c.wide ?? false) || (col.wide ?? false)) ? "c-wide" : "",
         (c.barPct ?? -1) >= 0 ? "lb-metric" : "",
         tintClass(c.tint)
     ].filter(s => s !== "").join(" ");
@@ -207,7 +207,7 @@ function hasDetail(r: Row): bool {
                     </tr>
                     <tr if={(r.divider ?? "") === ""} data-k={r.id} class={rowClass(r)}>
                         <template each={c, ci of r.cells}>
-                            <th if={ci === hdrIdx} scope="row" class={"lb-eng-cell " + cellClass(c)} title={c.title ?? ""}>
+                            <th if={ci === hdrIdx} scope="row" class={"lb-eng-cell " + cellClass(c, cols[ci])} title={c.title ?? ""}>
                                 <div class="lb-eng-line">
                                     <a if={(c.href ?? "") !== ""} class="lb-eng-name" href={c.href!}>{c.text}</a>
                                     <span if={(c.href ?? "") === ""} class={(c.bold ?? false) ? "lb-eng-name" : ""}>{c.text}</span>
@@ -223,7 +223,7 @@ function hasDetail(r: Row): bool {
                                     </details>
                                 </div>
                             </th>
-                            <td if={ci !== hdrIdx} class={cellClass(c)} title={c.title ?? ""}>
+                            <td if={ci !== hdrIdx} class={cellClass(c, cols[ci])} title={c.title ?? ""}>
                                 <a if={c.text !== "" && (c.href ?? "") !== ""} class="lb-val" href={c.href!}>{c.text}</a>
                                 <span if={c.text !== "" && (c.href ?? "") === ""} class="lb-val">{c.text}</span>
                                 <span if={(c.sub ?? "") !== ""} class="lb-wl-sub">{c.sub!}</span>

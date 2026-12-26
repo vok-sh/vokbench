@@ -113,21 +113,51 @@ export function hasActiveFilters(x: Asked): bool {
         || f.source !== "" || f.verifiedOnly || f.exactOnly || f.allVersions || f.scope !== "" || f.track !== "" || f.engineKind !== "" || f.sort !== "" || f.all;
 }
 
+function isHexCommit(s: string): bool {
+    if (s.byteLength < 7 || s.byteLength > 40) { return false; }
+    for (const i of range(0, s.byteLength)) {
+        const b = s.byteAt(i);
+        const digit = b >= 48 && b <= 57;
+        const lower = b >= 97 && b <= 102;
+        const upper = b >= 65 && b <= 70;
+        if (!digit && !lower && !upper) { return false; }
+    }
+    return true;
+}
+
+/** Concise release name for table rows; raw commit hashes stay in row details and the run page. */
+export function displayEngineVersion(raw: string): string {
+    let v = raw.trim();
+    if (v === "" || isHexCommit(v)) { return ""; }
+    const plus = v.indexOf("+");
+    if (plus > 0) { v = v.byteSlice(0, plus).trim(); }
+    const at = v.indexOf("@");
+    if (at > 0) { v = v.byteSlice(0, at).trim(); }
+    const sp = v.indexOf(" ");
+    if (sp > 0) {
+        const tail = v.byteSlice(sp + 1, v.byteLength).trim();
+        if (isHexCommit(tail)) { v = v.byteSlice(0, sp).trim(); }
+    }
+    return isHexCommit(v) ? "" : v;
+}
+
 export function provenanceBadgeClass(r: BenchRun): string {
     if (r.status === "flagged") { return "b-pill b-flagged"; }
     if (r.status === "removed") { return "b-pill b-removed"; }
-    if (r.attested) { return "b-pill b-verified"; }
-    if (measuredByUs(r)) { return "b-pill b-src-internal"; }
     if (r.sourceKind === "curated") { return "b-pill b-src-curated"; }
+    if (!measuredByUs(r) && r.status === "verified") { return "b-pill b-verified"; }
+    if (r.attested) { return "b-pill b-attested"; }
+    if (measuredByUs(r)) { return "b-pill b-src-internal"; }
     return statusBadgeClass(r.status);
 }
 
 export function provenanceBadgeLabel(r: BenchRun): string {
     if (r.status === "flagged") { return "Flagged"; }
     if (r.status === "removed") { return "Removed"; }
-    if (r.attested) { return "Verified"; }
-    if (measuredByUs(r)) { return "Lab"; }
     if (r.sourceKind === "curated") { return "Cited"; }
+    if (!measuredByUs(r) && r.status === "verified") { return "Verified"; }
+    if (r.attested) { return r.command !== "" ? "Reproducible" : "Signed"; }
+    if (measuredByUs(r)) { return "Lab"; }
     return statusLabel(r.status);
 }
 
@@ -146,10 +176,11 @@ export function gapBadgeLabel(v: RunView): string {
 export function sourceTooltip(v: RunView): string {
     const r = v.run;
     let parts: Vec<string> = [];
-    if (r.attested && measuredByUs(r)) { parts.push("Verified attested run measured by the makers of Vok."); }
-    else if (r.attested) { parts.push(`Verified attested run submitted by ${r.submitter !== "" ? r.submitter : "community"}.`); }
+    if (r.sourceKind === "curated") { parts.push(`Cited from ${r.sourceLabel !== "" ? r.sourceLabel : "external source"} (not measured by VokBench).`); }
+    else if (!measuredByUs(r) && r.status === "verified") { parts.push(`Independently verified run submitted by ${r.submitter !== "" ? r.submitter : "community"}.`); }
+    else if (r.attested && measuredByUs(r)) { parts.push("Reproducible signed vok bench run by the makers of Vok (command and log recorded; not independently verified)."); }
+    else if (r.attested) { parts.push(`Reproducible signed vok bench run submitted by ${r.submitter !== "" ? r.submitter : "community"}.`); }
     else if (measuredByUs(r)) { parts.push("Measured by the makers of Vok (internal lab run)."); }
-    else if (r.sourceKind === "curated") { parts.push(`Cited from ${r.sourceLabel !== "" ? r.sourceLabel : "external source"} (not measured by VokBench).`); }
     else { parts.push(`Submitted by ${r.submitter !== "" ? r.submitter : "community"}.`); }
     if (v.gap !== "") { parts.push(v.gap); }
     return parts.join(" ");

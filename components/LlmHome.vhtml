@@ -63,7 +63,6 @@ function pageHeading(f: Catalog.Filter): string {
             <h1>{pageHeading(h.f)}</h1>
             <p class="lb-disclosure">
                 {"Run by the makers of "}<a href="https://vok.sh">Vok</a>{"; Vok is one of the engines. " + Text.grouped(meta.makersRuns) + " of " + Text.grouped(meta.totalRuns) + " runs are ours."}
-                <span if={h.isDefaultPair} class="lb-default-note">{" · Default pair: most engines ranked on one machine (newest breaks ties)."}</span>
             </p>
         </header>
         {RunBoards.runs(meta, { f: h.f, base: "/", lock: "" }, h.shown)}

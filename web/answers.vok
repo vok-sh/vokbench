@@ -22,7 +22,7 @@ import {
     Boards, Measure, QuickPick, UnifiedTable,
     boards, better, comparable, level, measureOf, topPairs, unifiedTable, valueOf, widestPair
 } from "./ranking.vok";
-import {filterHref} from "./format.vok";
+import {displayEngineVersion, filterHref} from "./format.vok";
 
 /** One model of a GPU, or one GPU of a model: the fastest run for single-request and concurrent workloads. */
 export type Choice = {
@@ -322,7 +322,7 @@ export function paretoChart(rows: Vec<RunView>): Option<ParetoChart> {
             });
         }
         const draft = specDecodingLabel(firstRun.draftMethod);
-        const setup = [firstRun.engineVersion, firstRun.quant, draft !== "none" ? draft : "", effortWords(firstRun, effort)].filter(w => w !== "").join(", ");
+        const setup = [displayEngineVersion(firstRun.engineVersion), firstRun.quant, draft !== "none" ? draft : "", effortWords(firstRun, effort)].filter(w => w !== "").join(", ");
         const last = dots[dots.length - 1];
         lines.push({
             engineSlug: s.slug, engine: sorted[0].engine.name, setup, gap: s.gap, comparable: s.comparable,
