@@ -125,7 +125,11 @@ function groupBannerAt(rows: Vec<UnifiedRow>, startIdx: i64, t: UnifiedTable): G
     if (t.hasMultiModel) { titleParts.push(fv.model.name); }
     if (t.hasMultiGpu) { titleParts.push(gpuShortLabel(fv.hw)); }
     const engTotal = first.groupSize > count ? first.groupSize : count;
-    const meta = `· ${plural(engTotal, "engine")} ranked on one machine`;
+    const rankBy = first.measure === "read" ? " · ranked by Prefill (tok/s)"
+        : first.measure === "all" ? " · ranked by Throughput (tok/s)"
+        : first.measure === "first" ? " · ranked by TTFT (ms)"
+        : "";
+    const meta = `${rankBy} · ${plural(engTotal, "engine")} ranked on one machine`;
     const quantNote = quants.length > 1 ? `· Mixed quantizations (${quants.join(", ")})` : "";
     return { title: titleParts.join(" · "), meta, quantNote };
 }
@@ -221,7 +225,7 @@ function rowDetailMeta(v: RunView, cols: TableCols): string {
 }
 </script>
 
-<template fn="denseRow(row: UnifiedRow, t: UnifiedTable, cols: TableCols, activeSort: string, isFirstRow: bool)">
+<template fn="denseRow(row: UnifiedRow, t: UnifiedTable, cols: TableCols, activeSort: string, isFirstRow: bool, showModelSub: bool, showGpuSub: bool)">
     <template const={v = row.view}/>
     <template const={r = v.run}/>
     <template const={gapLbl = gapBadgeLabel(v)}/>
@@ -264,10 +268,12 @@ function rowDetailMeta(v: RunView, cols: TableCols): string {
         </th>
         <td class="lb-wl c-wide">
             <span>{workloadCell(v)}</span>
-            <span if={t.hasMultiModel || t.hasMultiGpu} class="lb-wl-sub">
-                <a if={t.hasMultiModel} href={entityHref("model", v.model.slug)}>{v.model.name}</a>
-                <span if={t.hasMultiModel && t.hasMultiGpu}>{" · "}</span>
-                <a if={t.hasMultiGpu} href={entityHref("gpu", gpuSlug(v.hw.gpuModel))}>{gpuShortLabel(v.hw)}</a>
+            <span if={!cols.showPrefill && row.measure === "read" && r.prefillX10 > 0} class="lb-wl-sub mono">{"Prefill: " + fmtTpsShort(r.prefillX10) + " tok/s"}</span>
+            <span if={!cols.showAgg && row.measure === "all" && r.slots > 1 && r.decodeAggX10 > 0} class="lb-wl-sub mono">{"Throughput: " + fmtTpsShort(r.decodeAggX10) + " tok/s"}</span>
+            <span if={showModelSub || showGpuSub} class="lb-wl-sub">
+                <a if={showModelSub} href={entityHref("model", v.model.slug)}>{v.model.name}</a>
+                <span if={showModelSub && showGpuSub}>{" · "}</span>
+                <a if={showGpuSub} href={entityHref("gpu", gpuSlug(v.hw.gpuModel))}>{gpuShortLabel(v.hw)}</a>
             </span>
         </td>
         <td class={"num mono lb-metric" + (isLead && showSoloBar ? " lb-best" : "")}>
@@ -304,6 +310,8 @@ function rowDetailMeta(v: RunView, cols: TableCols): string {
     <template const={unrankedList = t.unranked.slice(0, remBudget)}/>
     <template const={hiddenCount = (t.ranked.length - rankedList.length) + (t.unranked.length - unrankedList.length)}/>
     <template const={cols = visibleCols([...rankedList, ...unrankedList], f.sort)}/>
+    <template const={showModelSub = t.hasMultiModel || (f.model === "" && x.lock !== "model")}/>
+    <template const={showGpuSub = t.hasMultiGpu || (f.gpu === "" && x.lock !== "gpu")}/>
     <div class="lb-table-wrap scrollx">
         <table class="lb-table" aria-label="LLM inference benchmark runs">
             <thead>
@@ -347,14 +355,14 @@ function rowDetailMeta(v: RunView, cols: TableCols): string {
                             <span if={gb.quantNote !== ""} class="lb-group-quant">{gb.quantNote}</span>
                         </td>
                     </tr>
-                    {denseRow(row, t, cols, f.sort, ri === 0)}
+                    {denseRow(row, t, cols, f.sort, ri === 0, showModelSub, showGpuSub)}
                 </template>
                 <tr if={unrankedList.length > 0} class="lb-divider">
                     <td colspan={string(cols.span)}>
                         {rankedList.length > 0 ? "Unranked runs (other machine, missing metadata, or cited)" : "Unranked runs — no two engines ranked on one machine for this selection"}
                     </td>
                 </tr>
-                <template each={row, ui of unrankedList}>{denseRow(row, t, cols, f.sort, rankedList.length === 0 && ui === 0)}</template>
+                <template each={row, ui of unrankedList}>{denseRow(row, t, cols, f.sort, rankedList.length === 0 && ui === 0, showModelSub, showGpuSub)}</template>
             </tbody>
         </table>
     </div>
@@ -485,8 +493,8 @@ function rowDetailMeta(v: RunView, cols: TableCols): string {
             <th scope="row"><a class="lb-eng-name" href={c.href} data-keep-scroll="">{c.name}</a></th>
             <td class="num mono">{c.memory}</td>
             <td class="num mono">{c.used > 0 ? fmtVramGb(c.used) + " GiB" : "—"}</td>
-            <td class="num mono">{pickVal(c.one, false)}<span if={c.one !== undefined} class="lb-ver">{c.one!.engine.name}</span></td>
-            <td class="num mono">{pickVal(c.many, true)}<span if={c.many !== undefined} class="lb-ver">{c.many!.engine.name + " · C=" + string(c.many!.run.slots)}</span></td>
+            <td class="num mono">{pickVal(c.one, false)}<span if={c.one !== undefined} class="lb-ver">{" " + c.one!.engine.name}</span></td>
+            <td class="num mono">{pickVal(c.many, true)}<span if={c.many !== undefined} class="lb-ver">{" " + c.many!.engine.name + " · C=" + string(c.many!.run.slots)}</span></td>
         </tr></tbody>
     </table></div>
 </template>

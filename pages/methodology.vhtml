@@ -3,8 +3,12 @@
 <script>
 import * as Pages from "@vok/app/pages";
 import {workloads, conditionSpecs} from "../web/schema.vok";
+import * as Comparisons from "../web/comparisons.vok";
 
 export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
+const compared = Comparisons.menu(context)!;
+const hasLanguages = compared.some(c => c.key === "languages");
+const hasDatabases = compared.some(c => c.key === "databases");
 </script>
 
 <title>Methodology · VokBench</title>
@@ -53,8 +57,10 @@ export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
         <h3>Provenance badges</h3>
         <ul>
             <li><strong>Verified</strong>: independently repeated or verified by someone other than the engine&apos;s makers.</li>
-            <li><strong>Reproducible</strong>: submitted through the signed <code>vok bench</code> tool with GitHub identity, dynamic correctness checks, launch command, and run log recorded.</li>
-            <li><strong>Lab</strong>: measured by the makers of Vok (appears alongside <strong>Reproducible</strong> for signed lab runs, or alone for earlier pre-attestation runs — never labeled <strong>Verified</strong>).</li>
+            <li><strong>Reproducible</strong>: submitted through the signed <code>vok bench</code> tool with GitHub identity, dynamic correctness checks, engine version, quantization, launch command, and run log recorded.</li>
+            <li><strong>Signed</strong>: submitted through the signed <code>vok bench</code> tool, but missing version, quantization, or launch command (unranked until complete).</li>
+            <li><strong>Lab</strong>: measured by the makers of Vok (appears alongside <strong>Reproducible</strong> or <strong>Signed</strong> for attested lab runs, or alongside <strong>Unattested</strong> for earlier runs — never labeled <strong>Verified</strong>).</li>
+            <li><strong>Unattested</strong>: recorded prior to signed <code>vok bench</code> submission; kept visible below the divider until re-measured.</li>
             <li><strong>Cited</strong>: quoted from an external public source with a link; never ranked against local measurements.</li>
         </ul>
         <p>Runs recorded before wall-time persistence display <code>Not stored</code> for wall time: the server verified token/time/speed coherence on ingest, but did not persist <code>wall_ms</code>. Most LLM runs are single-shot measurements; treat small margins cautiously and inspect launch commands.</p>
@@ -100,7 +106,13 @@ export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
 
     <section class="c-part" id="comparisons">
         <h2>Language &amp; database comparisons</h2>
-        <p>The <a href="/compare/languages">Languages</a> and <a href="/compare/databases">Databases</a> pages come from controlled <code>vok bench</code> runs on one machine (at least three rounds per item, reporting the median alongside exact versions, date, machine, and reproducible commands). Missing values read <code>not measured</code>, never 0.</p>
+        <p>
+            {"The "}
+            <a if={hasLanguages} href="/languages">Languages</a><span if={!hasLanguages}>Languages</span>
+            {" and "}
+            <a if={hasDatabases} href="/databases">Databases</a><span if={!hasDatabases}>Databases</span>
+            {" areas come from controlled "}<code>vok bench</code>{" runs on one machine (at least three rounds per item, reporting the median alongside exact versions, date, machine, and reproducible commands). Missing values read "}<code>not measured</code>{", never 0."}
+        </p>
     </section>
 
     <section class="c-part" id="api">

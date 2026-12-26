@@ -156,7 +156,10 @@ export function provenanceBadgeLabel(r: BenchRun): string {
     if (r.status === "removed") { return "Removed"; }
     if (r.sourceKind === "curated") { return "Cited"; }
     if (!measuredByUs(r) && r.status === "verified") { return "Verified"; }
-    if (r.attested) { return r.command !== "" ? "Reproducible" : "Signed"; }
+    if (r.attested) {
+        const hasRepro = r.command !== "" && r.engineVersion !== "" && r.quant !== "";
+        return hasRepro ? "Reproducible" : "Signed";
+    }
     if (measuredByUs(r)) { return "Lab"; }
     return statusLabel(r.status);
 }

@@ -90,10 +90,9 @@ const shownNotice = notice !== "" ? notice : initialNotice;
         <div>
             <section class="ui-card b-section">
                 <div class="in">
-                    <h3>1. Sign in with GitHub</h3>
+                    <h3>1. Sign in with GitHub (optional for CLI)</h3>
                     <div if={user === undefined}>
-                        <p class="hint">Submitted runs display your GitHub handle (public profile scope only). You can also run <code>vok bench</code> locally without signing in by omitting <code>--submit</code>.</p>
-                        <p class="hint">To qualify for ranking, a run must record its engine version, quantization, and launch command: pass <code>--engine-version</code>, <code>--quant</code>, and <code>--command</code> if auto-detection misses them.</p>
+                        <p class="hint">Most users authenticate directly from the terminal with <code>vok bench login</code> in Step 2 (GitHub device login, public profile scope only). Sign in here only if you want to create or revoke headless API tokens in the browser. You can also run locally without signing in by omitting <code>--submit</code>.</p>
                         <p>
                             <a class="ui-button pri gb-gh-btn" href="/auth/login?next=/submit" data-hard="">
                                 <svg class="gb-gh-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
@@ -130,7 +129,7 @@ const shownNotice = notice !== "" ? notice : initialNotice;
             <section class="ui-card b-section">
                 <div class="in">
                     <h3>2. Install Vok and authenticate</h3>
-                    <p class="hint"><code>vok bench</code> ships with Vok. Authenticate once with GitHub device login.</p>
+                    <p class="hint"><code>vok bench</code> ships with Vok (Linux and macOS; GPU, VRAM, and power draw are detected automatically via <code>nvidia-smi</code>, <code>rocm-smi</code>, or Apple Metal). Authenticate once with GitHub device login.</p>
                     <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"curl -fsSL https://vok.sh/install | sh\nvok bench login"}</code></pre></div>
                 </div>
             </section>
@@ -138,11 +137,12 @@ const shownNotice = notice !== "" ? notice : initialNotice;
             <section class="ui-card b-section">
                 <div class="in">
                     <h3>3. Run against your server</h3>
-                    <p class="hint">Auto-detects engine, version, model, quantization, GPU, VRAM, and power draw. Default suite takes ~2–5 min; add <code>--suite full</code> (~15–30 min) for concurrency scaling up to C=32 and long-context prefill.</p>
+                    <p class="hint">Auto-detects engine, version, model, quantization, GPU, VRAM, and power draw. Default suite takes ~2–5 min (C=1 + short prefill); add <code>--suite full</code> (~15–30 min) on any server for concurrency scaling up to C=32 and long-context prefill.</p>
+                    <p class="hint"><strong>Ranking requirement:</strong> runs are published immediately, and qualify for ranking once at least <strong>two engines</strong> are measured on the same physical machine with version, quantization, and launch command recorded. Pass override flags after <code>--</code> if auto-detection misses them: <code>vok bench run ai/endpoint -- --url http://127.0.0.1:8000 --engine-version 0.8.2 --quant FP8 --command &quot;vllm serve ...&quot; --submit</code>.</p>
                     <div class="b-engine-grid">
                         <div class="b-engine-box">
                             <h4><a class="b-cell-link" href="/engines/vok">Vok</a></h4>
-                            <p>Also supports one-click submission from <code>/monitor</code>.</p>
+                            <p>Also supports one-click submission from Vok&apos;s local <code>/monitor</code> console.</p>
                             <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"vok bench run ai/endpoint -- --url http://127.0.0.1:8000 --submit"}</code></pre></div>
                         </div>
                         <div class="b-engine-box">

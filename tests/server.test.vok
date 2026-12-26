@@ -1513,6 +1513,7 @@ test("leaderboard: neutral default pair rule, redirects with query, no empty que
         expect(WebFormat.displayEngineVersion("main 65d4735")).toBe("main");
         expect(WebFormat.displayEngineVersion("0.4.16")).toBe("0.4.16");
         expect(WebFormat.provenanceBadgeLabel({ ...rVllm, sourceKind: "internal", attested: true, status: "verified" })).toBe("Reproducible");
+        expect(WebFormat.provenanceBadgeLabel({ ...rVllm, sourceKind: "internal", attested: true, engineVersion: "", status: "verified" })).toBe("Signed");
         expect(WebFormat.provenanceBadgeLabel({ ...rVllm, sourceKind: "cli", submitter: "@alice", attested: true, status: "verified" })).toBe("Verified");
 
         // Case-insensitive model query param works identically to lowercase slug
@@ -1541,7 +1542,9 @@ test("leaderboard: neutral default pair rule, redirects with query, no empty que
             const id = r.field("id").text();
             const start = lbHtml.indexOf(`data-k="${id}"`);
             expect(start >= 0).toBe(true);
-            const rowSlice = lbHtml.byteSlice(start, Math.minI64(lbHtml.byteLength, start + 2400));
+            const tail = lbHtml.slice(start, lbHtml.length);
+            const endTr = tail.indexOf("</tr>");
+            const rowSlice = endTr > 0 ? tail.slice(0, endTr) : tail;
             const solo = i64(Math.round(r.field("decode_solo_tps").numberOr(0.0) * 10.0));
             const agg = i64(Math.round(r.field("decode_agg_tps").numberOr(0.0) * 10.0));
             if (solo > 0) { expect(rowSlice).toContain(Catalog.fmtTpsShort(solo)); }
