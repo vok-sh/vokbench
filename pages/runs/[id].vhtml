@@ -7,7 +7,7 @@ import * as Pages from "@vok/app/pages";
 import * as Table from "@vok/app/table";
 import {
     BenchFlag, BenchRun,
-    workloadLabel, trackLabel, specDecodingLabel,
+    workloadLabel, workloadShort, trackLabel, specDecodingLabel,
     parseConditions, conditionLabel, conditionSummary,
     engineLineageShort, measuredByUs, flagReasons, statusLabel, exactLabel, methodLabel
 } from "../../web/schema.vok";
@@ -179,8 +179,8 @@ const neighbours = loadNeighbours(cat, v);
                     <strong>{Catalog.fmtTpsShort(r!.prefillX10) + " tok/s"}</strong>
                 </div>
                 <div class="b-dkpi">
-                    <span>VRAM (GB)</span>
-                    <strong>{r!.vramUsedMib > 0 ? Catalog.fmtVramGb(r!.vramUsedMib) + " GB" : "—"}</strong>
+                    <span>VRAM (GiB)</span>
+                    <strong>{r!.vramUsedMib > 0 ? Catalog.fmtVramGb(r!.vramUsedMib) + " GiB" : "—"}</strong>
                 </div>
                 <div if={r!.watts > 0} class="b-dkpi">
                     <span>Power (W)</span>
@@ -256,7 +256,7 @@ const neighbours = loadNeighbours(cat, v);
     </section>
 
     <section if={neighbours !== undefined} class="b-section">
-        <h2>{"Neighbours — " + v!.model.name + " · " + Catalog.gpuShortLabel(v!.hw) + " · " + workloadLabel(r!.workload) + " (C=" + string(r!.slots) + ")"}</h2>
+        <h2>{"Neighbours — " + v!.model.name + " · " + Catalog.gpuShortLabel(v!.hw) + " · " + workloadShort(r!.workload) + " · C=" + string(r!.slots)}</h2>
         <div class="lb-table-wrap scrollx">
             <table class="lb-table" aria-label="Neighbour runs for the same model, GPU, workload, and concurrency">
                 <thead>
@@ -269,7 +269,7 @@ const neighbours = loadNeighbours(cat, v);
                         <th scope="col" class="num c-wide">TTFT (ms)</th>
                         <th scope="col" class="c-wide">Quantization</th>
                         <th scope="col" class="c-wide">Spec. decoding</th>
-                        <th scope="col" class="num c-wide">VRAM (GB)</th>
+                        <th scope="col" class="num c-wide">VRAM (GiB)</th>
                         <th scope="col" class="num c-wide">tok/s/W</th>
                         <th scope="col" class="c-wide">Source</th>
                         <th scope="col" class="c-wide">Date</th>

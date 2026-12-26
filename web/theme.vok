@@ -674,7 +674,7 @@ code, pre, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-
   background: var(--color-surface-sunken); border-top: 1px solid var(--color-line-strong); border-bottom: 1px solid var(--color-line);
   white-space: normal;
 }
-.lb-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.lb-table tbody tr.lb-row td.num { text-align: right; font-variant-numeric: tabular-nums; }
 .lb-rank { width: 34px; text-align: center !important; font-variant-numeric: tabular-nums; font-weight: 700 !important; color: var(--color-muted); }
 .lb-best { font-weight: 700 !important; color: var(--color-fg); }
 .lb-rank.lb-best { color: var(--color-accent); }
@@ -756,6 +756,8 @@ code, pre, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-
 .lb-mx-link:hover { text-decoration: none; }
 .lb-mx-link:hover strong { color: var(--color-accent); text-decoration: underline; }
 .lb-mx-meta { display: block; font-size: 10px; color: var(--color-muted); }
+.lb-mx-unranked { display: inline-block; margin-top: 2px; font-size: 10px; color: var(--color-muted); font-style: italic; }
+.lb-table-note { margin: 8px 0 0; font-size: 12px; color: var(--color-muted); }
 
 /* Run page two-column setup table & current-run highlight */
 .lb-setup-table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }

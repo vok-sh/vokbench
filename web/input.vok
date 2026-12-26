@@ -161,9 +161,9 @@ export function filterFromQuery(q: Http.Params, db: Data.Db): Filter {
     const ekRaw = raw.engine_kind.trim().toLowerCase();
     const viewRaw = raw.view.trim().toLowerCase();
     const allRaw = raw.all.trim().toLowerCase();
-    const rawModel = raw.model.trim();
+    const rawModel = raw.model.trim().toLowerCase();
     const model = rawModel === "all" ? "" : rawModel;
-    const rawGpu = raw.gpu.trim();
+    const rawGpu = raw.gpu.trim().toLowerCase();
     const gpu = rawGpu === "all" ? "" : rawGpu;
     const rawEngine = raw.engine.trim();
     const engine = rawEngine === "" ? "" : canonicalEngineSlug(rawEngine, db);

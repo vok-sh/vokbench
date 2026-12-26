@@ -35,7 +35,7 @@ const TIP_TTFT = "TTFT (ms): time to first token in milliseconds, from request s
 const TIP_PREFILL = "Prefill (tok/s): prompt processing rate in tokens/s, excluding cached prefix tokens: (prompt_tokens - cached_tokens) / TTFT.";
 const TIP_QUANT = "Quantization: weight quantization format (e.g. NVFP4, MXFP4, FP8, Q4_K_M).";
 const TIP_SPEC = "Speculative decoding: drafting method (DFlash 2, MTP, n-gram, or none).";
-const TIP_VRAM = "VRAM (GB): measured GPU VRAM used in GiB.";
+const TIP_VRAM = "VRAM (GiB): measured peak GPU VRAM used in GiB (vram_used_mib / 1024).";
 const TIP_EFF = "Efficiency (tok/s/W): tokens per second per watt.";
 const TIP_SOURCE = "Verified = attested vok bench run; Lab = makers of Vok internal run; Cited = quoted from external source.";
 
@@ -110,7 +110,10 @@ function paretoDotTitle(engine: string, d: ParetoDot): string {
     const r = d.view.run;
     const ttft = r.ttftMs > 0 ? ` · TTFT: ${Text.grouped(r.ttftMs)} ms` : "";
     const fr = d.frontier ? " · Pareto frontier" : "";
-    return `${engine} ${r.engineVersion} · C=${d.slots} · Decode: ${fmtTpsShort(d.soloX10)} tok/s/req · Throughput: ${fmtTpsShort(d.aggX10)} tok/s${ttft}${fr}`;
+    const rate = d.slots > 1
+        ? `Decode: ${fmtTpsShort(d.soloX10)} tok/s/req · Throughput: ${fmtTpsShort(d.aggX10)} tok/s`
+        : `Decode: ${fmtTpsShort(d.soloX10)} tok/s (C=1 ${workloadShort(r.workload)})`;
+    return `${engine} ${r.engineVersion} · C=${d.slots} · ${rate}${ttft}${fr}`;
 }
 function moreFiltersCount(f: Filter, lock: string): i64 {
     let n: i64 = 0;
@@ -263,7 +266,7 @@ function rowDetailMeta(v: RunView): string {
                     <th scope="col" class="c-wide" title={TIP_QUANT}>Quantization</th>
                     <th scope="col" class="c-wide" title={TIP_SPEC}>Spec. decoding</th>
                     <th scope="col" class="num c-wide" aria-sort={ariaSort(f.sort, "vram")} title={TIP_VRAM}>
-                        <a class={f.sort === "vram" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "vram")} data-keep-scroll=""><span>{"VRAM" + sortArrow(f.sort, "vram")}</span><span class="lb-th-unit">(GB)</span></a>
+                        <a class={f.sort === "vram" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "vram")} data-keep-scroll=""><span>{"VRAM" + sortArrow(f.sort, "vram")}</span><span class="lb-th-unit">(GiB)</span></a>
                     </th>
                     <th scope="col" class="num c-wide" aria-sort={ariaSort(f.sort, "tok_per_w")} title={TIP_EFF}>
                         <a class={f.sort === "tok_per_w" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "tok_per_w")} data-keep-scroll=""><span>{"Efficiency" + sortArrow(f.sort, "tok_per_w")}</span><span class="lb-th-unit">(tok/s/W)</span></a>
@@ -285,6 +288,10 @@ function rowDetailMeta(v: RunView): string {
             </tbody>
         </table>
     </div>
+    <p if={!t.hasMultiConcurrency && f.model !== "" && f.gpu !== "" && f.concurrency === 0} class="lb-table-note">
+        No multi-request (C &gt; 1) runs recorded for this selection yet.
+        <a if={!f.allVersions} href={filterHref({ ...x, f: { ...f, allVersions: true } })} data-keep-scroll=""> Include older versions →</a>
+    </p>
     <p if={hiddenCount > 0} class="lb-more-foot">
         <a class="ui-button sm" href={filterHref({ ...x, f: { ...f, all: true } })} data-keep-scroll="">{"Show " + Text.grouped(hiddenCount) + " more runs"}</a>
     </p>
@@ -298,18 +305,20 @@ function rowDetailMeta(v: RunView): string {
         paretoSeries(p), p.frontierPath,
         "Throughput vs latency Pareto chart: X is Decode tok/s per request, Y is Throughput tok/s all requests"
     )}
+    <p class="lb-table-note">Solid lines: ranked runs on one machine (Pareto frontier covers ranked runs only). Dashed lines: other machines or unranked runs. At C=1, throughput equals single-request decode.</p>
     <div class="lb-table-wrap scrollx b-top-gap">
         <table class="lb-table" aria-label="Throughput vs latency values">
             <thead>
                 <tr>
                     <th scope="col">Engine</th>
+                    <th scope="col">Workload</th>
                     <th scope="col" class="num">Concurrency</th>
                     <th scope="col" class="num" title={TIP_DECODE}><span>Decode</span><span class="lb-th-unit">(tok/s per request)</span></th>
                     <th scope="col" class="num" title={TIP_THROUGHPUT}><span>Throughput</span><span class="lb-th-unit">(tok/s, all requests)</span></th>
                     <th scope="col" class="num c-wide" title={TIP_TTFT}><span>TTFT</span><span class="lb-th-unit">(ms)</span></th>
                     <th scope="col" class="c-wide">Quantization</th>
                     <th scope="col" class="c-wide">Spec. decoding</th>
-                    <th scope="col" class="num c-wide"><span>VRAM</span><span class="lb-th-unit">(GB)</span></th>
+                    <th scope="col" class="num c-wide"><span>VRAM</span><span class="lb-th-unit">(GiB)</span></th>
                     <th scope="col" class="num c-wide"><span>Efficiency</span><span class="lb-th-unit">(tok/s/W)</span></th>
                     <th scope="col" class="c-wide">Source</th>
                     <th scope="col" class="c-wide">Date</th>
@@ -322,9 +331,10 @@ function rowDetailMeta(v: RunView): string {
                         <span if={d.view.run.engineVersion !== ""} class="lb-ver mono">{" " + d.view.run.engineVersion}</span>
                         <span if={d.frontier} class="b-pill b-verified">Frontier</span>
                     </th>
+                    <td class="lb-wl">{workloadShort(d.view.run.workload)}</td>
                     <td class="num mono">{"C=" + string(d.slots)}</td>
                     <td class="num mono">{fmtTpsShort(d.soloX10)}</td>
-                    <td class="num mono">{fmtTpsShort(d.aggX10)}</td>
+                    <td class="num mono" title={d.slots === 1 ? "Single request (C=1)" : ""}>{d.slots > 1 ? fmtTpsShort(d.aggX10) : "—"}</td>
                     <td class="num mono c-wide">{d.view.run.ttftMs > 0 ? Text.grouped(d.view.run.ttftMs) : "—"}</td>
                     <td class="mono c-wide">{d.view.run.quant !== "" ? d.view.run.quant : "—"}</td>
                     <td class="c-wide">{specDecodingLabel(d.view.run.draftMethod)}</td>
@@ -366,7 +376,8 @@ function rowDetailMeta(v: RunView): string {
                     <td each={cell of mr.cells} class={"num lb-mx-cell" + (cell.isBest ? " lb-mx-best" : "") + (cell.hasRun && !cell.ranked ? " lb-muted" : "")}>
                         <a if={cell.hasRun} class="lb-mx-link" href={"/runs/" + cell.runId} title={cell.gap !== "" ? cell.gap : "Ranked same-machine run"}>
                             <strong class="mono">{fmtTpsShort(cell.valueX10)}</strong>
-                            <span class="lb-mx-meta">{cell.workload + " · " + cell.quant + " · C=" + string(cell.slots)}</span>
+                            <span class="lb-mx-meta">{cell.workload + " · " + (cell.quant !== "" ? cell.quant : "unknown quant") + " · C=" + string(cell.slots)}</span>
+                            <span if={!cell.ranked} class="lb-mx-unranked">unranked</span>
                         </a>
                         <span if={!cell.hasRun} class="muted">—</span>
                     </td>
@@ -374,6 +385,7 @@ function rowDetailMeta(v: RunView): string {
             </tbody>
         </table>
     </div>
+    <p class="lb-table-note">Muted cells are unranked (other machine, missing metadata, or cited); only ranked same-machine cells are highlighted as best.</p>
 </template>
 
 <template fn="beside(list: Vec<Match>, short: bool)">
@@ -394,14 +406,14 @@ function rowDetailMeta(v: RunView): string {
         <thead><tr>
             <th scope="col">{by === "gpu" ? "GPU" : "Model"}</th>
             <th scope="col" class="num">VRAM (GB)</th>
-            <th scope="col" class="num">Min VRAM used</th>
+            <th scope="col" class="num">Min VRAM used (GiB)</th>
             <th scope="col" class="num" title={TIP_DECODE}>Decode (tok/s per request)</th>
             <th scope="col" class="num" title={TIP_THROUGHPUT}>Throughput (tok/s, all requests)</th>
         </tr></thead>
         <tbody><tr each={c of list} class="lb-row">
             <th scope="row"><a class="lb-eng-name" href={c.href} data-keep-scroll="">{c.name}</a></th>
             <td class="num mono">{c.memory}</td>
-            <td class="num mono">{c.used > 0 ? fmtVramGb(c.used) + " GB" : "—"}</td>
+            <td class="num mono">{c.used > 0 ? fmtVramGb(c.used) + " GiB" : "—"}</td>
             <td class="num mono">{pickVal(c.one, false)}<span if={c.one !== undefined} class="lb-ver">{c.one!.engine.name}</span></td>
             <td class="num mono">{pickVal(c.many, true)}<span if={c.many !== undefined} class="lb-ver">{c.many!.engine.name + " · C=" + string(c.many!.run.slots)}</span></td>
         </tr></tbody>

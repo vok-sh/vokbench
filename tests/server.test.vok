@@ -1412,15 +1412,22 @@ test("leaderboard: neutral default pair rule, redirects with query, no empty que
         const homeHtml = string(ctx.answer(Request("GET", "/", [], b"")).body);
         for (const expected of [
             "Decode (tok/s per request)", "Throughput (tok/s, all requests)", "TTFT (ms)",
-            "Quantization", "Spec. decoding", "VRAM (GB)", "tok/s/W", "Leaderboard",
+            "Quantization", "Spec. decoding", "VRAM (GiB)", "tok/s/W", "Leaderboard",
             "Throughput vs latency", "GPU × engine", "Models", "Engines", "GPUs"
         ]) {
             expect(homeHtml).toContain(expected);
         }
+        // Case-insensitive model query param works identically to lowercase slug
+        const upperModel = string(ctx.answer(Request("GET", "/?model=Qwen4-35B-A3B&gpu=NVIDIA-GeForce-RTX-4090", [], b"")).body);
+        expect(upperModel).toContain(rVllm.id);
+        // Run detail Neighbours heading never duplicates (C=1)
+        const soloRunHtml = string(ctx.answer(Request("GET", `/runs/${rSolo.id}`, [], b"")).body);
+        expect(soloRunHtml).not.toContain("(C=1) (C=1)");
+
         const methHtml = string(ctx.answer(Request("GET", "/methodology", [], b"")).body);
         for (const expected of [
             "Decode (tok/s per request)", "Throughput (tok/s, all requests)", "TTFT (ms)",
-            "Prefill (tok/s)", "2026-12-22", "(output_tokens", "Peak sampled GPU board power"
+            "Prefill (tok/s)", "wall-time persistence", "(output_tokens", "Peak sampled GPU board power"
         ]) {
             expect(methHtml).toContain(expected);
         }

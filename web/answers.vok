@@ -250,10 +250,24 @@ function setups(rows: Vec<RunView>, computer: string): Map<string, Map<i64, RunV
 /** Builds ONE Throughput vs latency chart: X = Decode (tok/s per request), Y = Throughput (tok/s, all requests).
  * Each concurrency is a point, each engine is a line (dashed if not comparable or unranked), and the upper-right Pareto frontier is marked. */
 export function paretoChart(rows: Vec<RunView>): Option<ParetoChart> {
+    // Pick one consistent solo workload for C=1 points (most engines measured; prefer solo-prose, then solo-conv, then solo-code)
+    // so C=1 dots never silently compare one engine's Code prompt against another engine's Prose prompt.
+    const soloPrefs = ["solo-prose", "solo-conv", "solo-code"];
+    let soloWl = "solo-prose";
+    let soloBestEng: i64 = -1;
+    for (const wl of soloPrefs) {
+        let engSet = new Set<string>();
+        for (const v of rows) {
+            if (v.run.status !== "flagged" && v.run.slots === 1 && v.run.workload === wl && v.run.decodeSoloX10 > 0) {
+                engSet.add(v.engine.slug);
+            }
+        }
+        if (engSet.size() > soloBestEng) { soloBestEng = engSet.size(); soloWl = wl; }
+    }
     const eligible = rows.filter(v =>
         v.run.status !== "flagged" && v.run.decodeSoloX10 > 0 && v.run.decodeAggX10 > 0
         && !v.run.workload.startsWith("prefill-") && v.run.workload !== "prefix-cache"
-        && (v.run.slots > 1 ? v.run.workload === `parallel-${v.run.slots}x` : ["solo-prose", "solo-conv", "solo-code"].includes(v.run.workload))
+        && (v.run.slots > 1 ? v.run.workload === `parallel-${v.run.slots}x` : v.run.workload === soloWl)
     );
     if (eligible.length === 0) { return undefined; }
     const computer = sharedComputer(eligible.map(v => v.run));
@@ -437,19 +451,43 @@ export function matrixView(cat: Catalog, f: Filter): Option<MatrixView> {
     let matrixRows: Vec<MatrixRow> = [];
     for (const [_hwSlug, list] of hwGroups.entries()) {
         const hw = list[0].hw;
+        // Prefer the dominant workload on this GPU (most distinct engines, preferring ranked runs) so columns compare apples-to-apples.
+        let wlEngs = new Map<string, Set<string>>();
+        let wlRanked = new Map<string, Set<string>>();
+        for (const v of list) {
+            let es = wlEngs.get(v.run.workload) ?? new Set<string>();
+            es.add(v.engine.slug);
+            wlEngs.set(v.run.workload, es);
+            if (v.gap === "") {
+                let rs = wlRanked.get(v.run.workload) ?? new Set<string>();
+                rs.add(v.engine.slug);
+                wlRanked.set(v.run.workload, rs);
+            }
+        }
+        let domWl = "";
+        let domRanked: i64 = -1;
+        let domTotal: i64 = -1;
+        for (const [wl, es] of wlEngs.entries()) {
+            const rc = wlRanked.get(wl)?.size() ?? 0;
+            const tc = es.size();
+            if (rc > domRanked || (rc === domRanked && (tc > domTotal || (tc === domTotal && wl < domWl)))) {
+                domWl = wl; domRanked = rc; domTotal = tc;
+            }
+        }
         let byEng = new Map<string, RunView>();
         for (const v of list) {
             const prev = byEng.get(v.engine.slug);
             if (prev === undefined) { byEng.set(v.engine.slug, v); continue; }
-            // Prefer ranked over unranked, then plain workload over JSONL, then higher metric.
+            // Prefer ranked over unranked, then dominant workload, then plain workload over JSONL, then higher metric.
             const vRank = v.gap === ""; const pRank = prev!.gap === "";
-            if (vRank !== pRank ? vRank : plain(v) !== plain(prev!) ? plain(v) : valOf(v) > valOf(prev!)) {
+            const vDom = v.run.workload === domWl; const pDom = prev!.run.workload === domWl;
+            if (vRank !== pRank ? vRank : vDom !== pDom ? vDom : plain(v) !== plain(prev!) ? plain(v) : valOf(v) > valOf(prev!)) {
                 byEng.set(v.engine.slug, v);
             }
         }
         const populated = [...byEng.values()];
-        const hasRanked = populated.some(v => v.gap === "");
-        const bestVal = populated.reduce((m, v) => (!hasRanked || v.gap === "") ? Math.maxI64(m, valOf(v)) : m, 0);
+        // Only ranked cells can be highlighted as best (unranked / unknown-quant runs are never crowned best).
+        const bestVal = populated.reduce((m, v) => v.gap === "" ? Math.maxI64(m, valOf(v)) : m, 0);
         const cells = engineSlugs.map((slug): MatrixCell => {
             const v = byEng.get(slug);
             if (v === undefined) {
@@ -457,7 +495,7 @@ export function matrixView(cat: Catalog, f: Filter): Option<MatrixView> {
             }
             const val = valOf(v!);
             const isRankedCell = v!.gap === "";
-            const isBest = bestVal > 0 && (!hasRanked || isRankedCell) && (val === bestVal || level(val, bestVal));
+            const isBest = isRankedCell && bestVal > 0 && (val === bestVal || level(val, bestVal));
             return {
                 hasRun: true, runId: v!.run.id, valueX10: val, slots: v!.run.slots,
                 workload: workloadShort(v!.run.workload), quant: v!.run.quant, ranked: isRankedCell, isBest,

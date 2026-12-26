@@ -189,8 +189,8 @@ function importOneRunRecord(db: Data.Db, r: Json, idx: i64): i64 throws string {
     const draftMethod = cleanText(r.field("draft_method").text() !== "" ? r.field("draft_method").text() : "auto", 48);
     const suiteVersion = cleanText(r.field("suite_version").text(), 32);
     const hfRepo = cleanText(r.field("hf_repo").text() !== "" ? r.field("hf_repo").text() : (modelRaw.includes("/") ? modelRaw : ""), 140);
-    // rename: keep (the engine's serve command is `vok serve`, from its own CLI)
-    const command = cleanCommand(r.field("command").text() !== "" ? r.field("command").text() : `vok serve ${modelRaw}`, 400);
+    const rawCommand = r.field("command").text();
+    const command = cleanCommand(rawCommand !== "" ? rawCommand : (engineSlug === "vok" && sourceKind === "monitor" ? `vok serve ${modelRaw}` : ""), 400);
     const modNote = cleanText(r.field("moderation_note").text(), 300);
 
     try {

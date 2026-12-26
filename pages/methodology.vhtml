@@ -20,16 +20,16 @@ export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
             <table class="b-table b-table-plain c-table">
                 <thead><tr><th scope="col">Metric</th><th scope="col">Definition</th></tr></thead>
                 <tbody>
-                    <tr><th scope="row">Decode (tok/s per request)</th><td>For <strong>Concurrency = 1</strong>: <code>(output_tokens − 1) / decode_time_s</code> — output tokens of one request per second after its first token (excludes TTFT). For <strong>Concurrency &gt; 1</strong>: mean per-request rate <code>Throughput / Concurrency</code> over end-to-end wall time (includes TTFT).</td></tr>
+                    <tr><th scope="row">Decode (tok/s per request)</th><td>For <strong>Concurrency = 1</strong>: <code>(output_tokens − 1) / decode_time_s</code> — output tokens of one request per second after its first token (excludes TTFT). For <strong>Concurrency &gt; 1</strong>: mean per-request rate <code>Throughput / Concurrency</code> over end-to-end wall time (includes TTFT); cited third-party runs may report mean decode excluding TTFT.</td></tr>
                     <tr><th scope="row">Throughput (tok/s, all requests)</th><td><code>total_output_tokens / wall_time_s</code> — total output tokens generated across all concurrent requests per second, measured from the start of the first request to the final token of the last request (includes TTFT).</td></tr>
                     <tr><th scope="row">TTFT (ms)</th><td>Time to first token in milliseconds, measured from HTTP request send to the first streamed token (content or reasoning; mean across requests for concurrent workloads).</td></tr>
-                    <tr><th scope="row">Prefill (tok/s)</th><td><code>(prompt_tokens − cached_tokens) / ttft_s</code> — prompt processing throughput excluding tokens served from prefix cache.</td></tr>
+                    <tr><th scope="row">Prefill (tok/s)</th><td>For live <code>vok bench</code> runs: <code>(prompt_tokens − cached_tokens) / ttft_s</code> — prompt processing throughput excluding tokens served from prefix cache. Older pre-suite or cited runs report the server- or source-reported prefill rate.</td></tr>
                     <tr><th scope="row">Concurrency</th><td>Number of parallel in-flight requests (<code>C=1, 4, 8, 16, 24, 32, 64, 128, 256, 512</code>).</td></tr>
                     <tr><th scope="row">Quantization</th><td>Weight precision / packing format (e.g. <code>NVFP4</code>, <code>MXFP4</code>, <code>FP8</code>, <code>Q4_K_M</code>, <code>UD-IQ4_XS</code>).</td></tr>
                     <tr><th scope="row">KV cache</th><td>Precision of attention key/value cache tensors (e.g. <code>FP16</code>, <code>FP8</code>, <code>Q8</code>, <code>Q4</code>, <code>Q2</code>).</td></tr>
                     <tr><th scope="row">Context</th><td>Configured maximum sequence length (e.g. <code>32K</code>, <code>131K</code>, <code>262K</code> tokens).</td></tr>
                     <tr><th scope="row">Speculative decoding</th><td>Drafting mechanism if enabled: <code>DFlash 2</code>, <code>MTP</code>, <code>n-gram</code>, or <code>none</code>. Repetitive workloads such as JSONL accelerate speculative decoding more than prose.</td></tr>
-                    <tr><th scope="row">VRAM (GB)</th><td>Peak GPU memory footprint measured during the run, reported in GiB (<code>vram_used_mib / 1024</code>).</td></tr>
+                    <tr><th scope="row">VRAM (GiB)</th><td>Peak GPU memory footprint measured during the run, in binary gigabytes (<code>vram_used_mib / 1024</code>).</td></tr>
                     <tr><th scope="row">Power (W) &amp; Efficiency (tok/s/W)</th><td>Peak sampled GPU board power draw in watts during the workload, and <code>Throughput / Power</code> (or <code>Decode / Power</code> at C=1).</td></tr>
                 </tbody>
             </table>
@@ -56,7 +56,7 @@ export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
             <li><strong>Lab</strong>: internal measurement by the makers of Vok (prior to signed submission or without live attestation).</li>
             <li><strong>Cited</strong>: quoted from an external public source with a link; never ranked against local measurements.</li>
         </ul>
-        <p>Runs recorded before <strong>2026-12-22</strong> display <code>Not stored</code> for wall time: the server verified token/time/speed coherence on ingest, but did not persist <code>wall_ms</code> yet. Most LLM runs are single-shot measurements; treat small margins cautiously and inspect launch commands.</p>
+        <p>Runs recorded before wall-time persistence display <code>Not stored</code> for wall time: the server verified token/time/speed coherence on ingest, but did not persist <code>wall_ms</code>. Most LLM runs are single-shot measurements; treat small margins cautiously and inspect launch commands.</p>
         <h3>Anti-tamper checks</h3>
         <ul>
             <li>GitHub sign-in required for every CLI submission.</li>
