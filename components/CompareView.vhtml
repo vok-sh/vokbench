@@ -57,19 +57,41 @@ function lineTitle(row: ItemRow): string { return row.unit === "" ? row.title : 
     <div class="bench-hub c-page">
         <section class="b-hero"><h1>{v.words.question}</h1><p class="b-lede">{v.words.compared}</p></section>
         <section class="c-part"><h2>The answer</h2><p each={line of v.table.answer} class="c-answer">{line}</p>
+            <p if={v.table.firstRun !== ""} class="hint">{v.table.firstRun}</p>
             {values(v.table, true)}
             <p class="hint">Bold is the best value. Two products are level when they lie within 2%, or when the runs of one reach into the runs of the other.</p></section>
         <section class="c-part"><h2>Why this is fair</h2><p>{v.words.fair}</p></section>
         <section class="c-part"><h2>What this does not tell you</h2><ul><li each={limit of v.words.limits}>{limit}</li></ul></section>
         <section if={v.kinds.length > 0} class="c-part"><h2>{v.words.kindsTitle}</h2><p class="hint">{v.words.kindsAbout}</p>
-            <details each={kind of v.kinds} class="c-kind" open={kind.total === undefined}>
-                <summary><span class="c-name">{kind.title}</span>
-                    <template if={kind.total !== undefined}><span each={each of sums(v.names, kind.total!)} class={each.best ? "c-sum c-best" : "c-sum"}>{each.text}</span></template></summary>
-                <div class="scrollx"><table class="b-table b-table-plain c-table">
-                    <thead><tr><th scope="col">What it does</th><th each={name of v.names} scope="col" class="num">{name}</th></tr></thead>
-                    <tbody><tr each={row of kind.items}><th scope="row">{lineTitle(row)}</th><td each={cell of row.cells} class={valueClass(cell)}>{cell.text}</td></tr></tbody>
-                </table></div>
-            </details></section>
+            <template each={kind of v.kinds}>
+                <div if={kind.about !== ""} class="c-suite-block">
+                    <h3>{kind.title}</h3>
+                    <p class="hint">{kind.about}</p>
+                    <p if={kind.total !== undefined} class="c-suite-sum">
+                        <span class="c-suite-label">Sum of queries:</span>
+                        <span each={each of sums(kind.names, kind.total!)} class={each.best ? "c-sum c-best" : "c-sum"}>{each.text}</span>
+                    </p>
+                    <div if={kind.highlights.length > 0} class="scrollx"><table class="b-table b-table-plain c-table">
+                        <thead><tr><th scope="col">Main operations</th><th each={name of kind.names} scope="col" class="num">{name}</th></tr></thead>
+                        <tbody><tr each={row of kind.highlights}><th scope="row">{lineTitle(row)}</th><td each={cell of row.cells} class={valueClass(cell)}>{cell.text}</td></tr></tbody>
+                    </table></div>
+                    <details class="c-kind">
+                        <summary><span class="c-name">{`Open full table (${kind.items.length} rows)`}</span></summary>
+                        <div class="scrollx"><table class="b-table b-table-plain c-table">
+                            <thead><tr><th scope="col">What it does</th><th each={name of kind.names} scope="col" class="num">{name}</th></tr></thead>
+                            <tbody><tr each={row of kind.items}><th scope="row">{lineTitle(row)}</th><td each={cell of row.cells} class={valueClass(cell)}>{cell.text}</td></tr></tbody>
+                        </table></div>
+                    </details>
+                </div>
+                <details if={kind.about === ""} class="c-kind" open={kind.total === undefined}>
+                    <summary><span class="c-name">{kind.title}</span>
+                        <template if={kind.total !== undefined}><span each={each of sums(kind.names, kind.total!)} class={each.best ? "c-sum c-best" : "c-sum"}>{each.text}</span></template></summary>
+                    <div class="scrollx"><table class="b-table b-table-plain c-table">
+                        <thead><tr><th scope="col">What it does</th><th each={name of kind.names} scope="col" class="num">{name}</th></tr></thead>
+                        <tbody><tr each={row of kind.items}><th scope="row">{lineTitle(row)}</th><td each={cell of row.cells} class={valueClass(cell)}>{cell.text}</td></tr></tbody>
+                    </table></div>
+                </details>
+            </template></section>
         <section class="c-part"><h2>How we measured, and how to repeat it</h2>
             <template each={m of v.table.measured}><h3 if={v.table.measured.length > 1}>{m.title}</h3>{source(m)}</template>
             <template if={v.words.repeat.length > 0}><p class="hint">Before the command:</p><pre class="ui-code c-code"><code>{v.words.repeat.join("\n")}</code></pre></template>

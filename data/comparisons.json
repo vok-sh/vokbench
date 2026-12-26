@@ -435,47 +435,75 @@
       "menu": "Databases",
       "href": "/compare/databases",
       "suite": "db/clickbench",
-      "question": "Which database answers analytic queries fastest on one machine?",
-      "about": "ClickBench and TPC-H",
-      "compared": "VokDB and DuckDB answer the same queries on the same PC: the 43 queries of ClickBench over ten million page views, and the 22 of TPC-H over a shop with 60 million order lines.",
-      "fair": "Both use the same 12 processors. The data is in memory, and the first run of each query does not count.",
+      "question": "Which database is faster on ClickBench, TPC-H SF10, SSB SF10, OLAP and typed records?",
+      "about": "ClickBench 10M, TPC-H SF10, SSB SF10, OLAP 10M, and typed records (1M rows)",
+      "compared": "VokDB 0.6.1 and DuckDB 2.0.1 on one machine across five suites: ClickBench 10M (43 queries), TPC-H SF10 (22 queries, 60M lineitem rows), SSB SF10 (13 queries, 60M lineorder rows), OLAP 10M (6 queries), and in-process typed records (1M rows, 11 operations). Headline metric: geometric mean of hot-run query ratios (× DuckDB, lower is faster).",
+      "fair": "Both engines run on the same host over the same in-memory data, alternating who goes first across 5 rounds (3 rounds for OLAP 10M and typed records). VokDB is the released vok db with its 473 general compiled loops (tools/db/warm.vok, no benchmark queries) and a fresh empty function cache each round; DuckDB runs with default settings. Both hot runs (median of best-of-3 after warm-up) and cold runs (first query after server start) are measured and reported. DuckDB's whole-millisecond timer reports 0 for queries under 0.5 ms; those cells show \"< 1\", count as 0 ms in query sums, and are excluded from geometric means (which cover queries where DuckDB takes 1 ms or more).",
       "columns": [
         {
-          "sum": "10m-Q",
-          "title": "43 page-view queries",
-          "unit": "s",
-          "per": 1000,
+          "item": "10m-geomean",
+          "title": "ClickBench 10M",
+          "unit": "x",
           "digits": 2,
-          "lead": "On page views, ",
+          "lead": "ClickBench 10M (hot run, geometric mean): ",
           "best": "is fastest",
-          "verb": "needs",
+          "verb": "takes",
           "worse": "slower"
         },
         {
           "suite": "db/tpch",
-          "sum": "sf10-Q",
-          "title": "22 shop queries",
-          "unit": "s",
-          "per": 1000,
+          "item": "sf10-geomean",
+          "title": "TPC-H SF10",
+          "unit": "x",
           "digits": 2,
-          "lead": "On the shop, ",
+          "lead": "TPC-H SF10 (hot run, geometric mean): ",
           "best": "is fastest",
-          "verb": "needs",
+          "verb": "takes",
+          "worse": "slower"
+        },
+        {
+          "suite": "db/ssb",
+          "item": "sf10-geomean",
+          "title": "SSB SF10",
+          "unit": "x",
+          "digits": 2,
+          "lead": "SSB SF10 (hot run, geometric mean): ",
+          "best": "is fastest",
+          "verb": "takes",
           "worse": "slower"
         }
       ],
+      "firstRun": [
+        {
+          "label": "ClickBench 10M",
+          "suite": "db/clickbench",
+          "item": "10m-geomean-first"
+        },
+        {
+          "label": "TPC-H SF10",
+          "suite": "db/tpch",
+          "item": "sf10-geomean-first"
+        },
+        {
+          "label": "SSB SF10",
+          "suite": "db/ssb",
+          "item": "sf10-geomean-first"
+        }
+      ],
       "limits": [
-        "All data was in memory. A first read from the disk, and the time to load the data, are not in it.",
+        "All analytic data was in memory. A first read from the disk, and the time to load the data, are not in those tables (bulk load and synced single-row commits are in Typed records below).",
         "The public ClickBench board uses ten times as many rows, where large groups no longer fit in memory the same way.",
+        "DuckDB's CLI timer counts whole milliseconds, so times under 0.5 ms print as 0 and appear as \"< 1\" (counted as 0 ms in query sums and excluded from geometric means).",
         "One query at a time. Many users at once, and changes during a query, are not in it.",
         "We make VokDB and chose the test. ClickHouse and other fast systems are not in it."
       ],
       "repeat": [],
-      "kindsTitle": "Every query",
-      "kindsAbout": "Milliseconds, less is better. Open a line to see its queries.",
+      "kindsTitle": "Suites and per-query timings",
+      "kindsAbout": "All table values are in ms (lower is faster). Sub-millisecond values from DuckDB's whole-millisecond timer show as \"< 1\" and count as 0 ms in query sums.",
       "kinds": [
         {
-          "title": "Page views (ClickBench)",
+          "title": "ClickBench 10M",
+          "about": "43 analytic queries on 10M ClickBench hits rows, hot run (median of 5 rounds).",
           "sum": true,
           "items": [
             {
@@ -653,7 +681,8 @@
           ]
         },
         {
-          "title": "Shop (TPC-H)",
+          "title": "TPC-H SF10",
+          "about": "22 TPC-H queries at scale factor 10 (60M lineitem rows), hot run (median of 5 rounds).",
           "sum": true,
           "suite": "db/tpch",
           "items": [
@@ -745,6 +774,60 @@
               "item": "sf10-Q22",
               "title": "Customers without orders, by country code"
             }
+          ]
+        },
+        {
+          "title": "SSB SF10",
+          "about": "13 Star Schema Benchmark queries at scale factor 10 (60M lineorder rows), hot run (median of 5 rounds).",
+          "sum": true,
+          "suite": "db/ssb",
+          "items": [
+            { "item": "sf10-Q0", "title": "Q1.1: Revenue in one year with discount and quantity filter" },
+            { "item": "sf10-Q1", "title": "Q1.2: Revenue in one month with narrow discount and quantity" },
+            { "item": "sf10-Q2", "title": "Q1.3: Revenue in one week with narrow discount and quantity" },
+            { "item": "sf10-Q3", "title": "Q2.1: Revenue by year and brand for one category and region" },
+            { "item": "sf10-Q4", "title": "Q2.2: Revenue by year and brand for a brand range and region" },
+            { "item": "sf10-Q5", "title": "Q2.3: Revenue by year and brand for one brand and region" },
+            { "item": "sf10-Q6", "title": "Q3.1: Revenue by nation and year within one region" },
+            { "item": "sf10-Q7", "title": "Q3.2: Revenue by city and year within one nation" },
+            { "item": "sf10-Q8", "title": "Q3.3: Revenue by city and year for two cities" },
+            { "item": "sf10-Q9", "title": "Q3.4: Revenue by city and year for two cities in one month" },
+            { "item": "sf10-Q10", "title": "Q4.1: Profit by year and nation for two manufacturers" },
+            { "item": "sf10-Q11", "title": "Q4.2: Profit by year, nation and category in two years" },
+            { "item": "sf10-Q12", "title": "Q4.3: Profit by year, city and brand for one nation" }
+          ]
+        },
+        {
+          "title": "OLAP 10M",
+          "about": "6 generated OLAP queries (date-range sum, 100-key and 100k-key group-by, dimension join, distinct count, top-N) on 10M rows, median of 3 rounds.",
+          "sum": true,
+          "suite": "db/olap",
+          "items": [
+            { "item": "Q1", "title": "Q1: sum(a) over a date range" },
+            { "item": "Q2", "title": "Q2: Group by 100 keys" },
+            { "item": "Q3", "title": "Q3: Group by 100k keys, top 3" },
+            { "item": "Q4", "title": "Q4: Join 10M fact rows with 100k dimension rows and group" },
+            { "item": "Q5", "title": "Q5: count(DISTINCT c)" },
+            { "item": "Q6", "title": "Q6: Top-N by value" }
+          ]
+        },
+        {
+          "title": "Typed records (1M rows)",
+          "about": "1M typed records inserted and queried in-process through VokDB (memory and disk) beside DuckDB (memory and file), median of 3 process runs.",
+          "suite": "db/records",
+          "highlights": ["load-records", "point-read-x1000", "insert-one-x1000", "update-one-x1000"],
+          "items": [
+            { "item": "open", "title": "Start the engine, open the Db, make the table" },
+            { "item": "load-records", "title": "Store 1,000,000 records (five loads of 200,000)" },
+            { "item": "filter-count", "title": "Count records of one status above an amount" },
+            { "item": "group-status", "title": "Count and sum by status (3 groups)" },
+            { "item": "group-customer-top10", "title": "Sum by customer (10,000 groups), top 10" },
+            { "item": "top10-rows", "title": "Top 10 records by amount for one status" },
+            { "item": "sum-range", "title": "Sum an amount over a time range" },
+            { "item": "fetch-100k-records", "title": "Read 100,000 records back as program values" },
+            { "item": "point-read-x1000", "title": "Read one record by key, 1,000 times" },
+            { "item": "insert-one-x1000", "title": "Insert one record, 1,000 synced commits" },
+            { "item": "update-one-x1000", "title": "Update one record by key, 1,000 synced commits" }
           ]
         }
       ]

@@ -22,9 +22,11 @@ import * as Records from "../web/records.vok";
 
 const HOST = "vokbench.localhost";
 
-function verifyDesktop(b: mut Browser): void throws string {
+function verifyDesktop(b: mut Browser, shotDir: string, hasCompare: bool): void throws string {
     // 1. Verify every core route loads cleanly with zero horizontal overflow + VokBench brand logo loaded.
-    for (const path of ["/", "/areas/database", "/llm", "/llm?model=qwen3.8-flash-next&gpu=nvidia-geforce-rtx-5090", "/llm?model=&gpu=", "/submit", "/methodology", "/models", "/engines", "/gpus", "/users", "/models/qwen4-35b-a3b", "/engines/vok", "/gpus/nvidia-geforce-rtx-5090", "/runs/cur-fs-q38fn-pro6000-c64"]) {
+    let paths = ["/", "/areas/database", "/llm", "/llm?model=qwen3.8-flash-next&gpu=nvidia-geforce-rtx-5090", "/llm?model=&gpu=", "/submit", "/methodology", "/models", "/engines", "/gpus", "/users", "/models/qwen4-35b-a3b", "/engines/vok", "/gpus/nvidia-geforce-rtx-5090", "/runs/cur-fs-q38fn-pro6000-c64"];
+    if (hasCompare) { paths.push("/compare/databases"); paths.push("/compare/languages"); }
+    for (const path of paths) {
         b.goto(`http://${HOST}${path}`);
         b.until("document.readyState === 'complete' && !!document.querySelector('h1')", 20000);
         b.require("document.documentElement.scrollWidth <= window.innerWidth + 2");
@@ -32,6 +34,29 @@ function verifyDesktop(b: mut Browser): void throws string {
         b.require("!!document.querySelector('a.gb-star-badge[href=\"https://github.com/vok-sh/vokbench\"]')");
         b.require("!!document.querySelector('header a[href=\"https://vok.sh\"]') && !!document.querySelector('footer a[href=\"https://vok.sh\"]') && !!document.querySelector('footer a[href=\"https://github.com/vok-sh/vok\"]')");
         b.require("!document.querySelector('header a[href*=\"vok.sh/inference\"], footer a[href*=\"vok.sh/inference\"]')");
+        if (path === "/compare/databases") {
+            b.require("!document.body.innerText.includes('not measured')");
+            b.require("!document.body.innerText.includes('PostgreSQL')");
+            b.require("document.body.innerText.includes('0.56×')");
+            b.require("document.body.innerText.includes('SSB SF10')");
+            b.require("document.body.innerText.includes('OLAP 10M')");
+            b.require("document.body.innerText.includes('Typed records (1M rows)')");
+            b.require("!document.body.innerText.includes('the shop')");
+            if (shotDir !== "") {
+                Task.sleep(150);
+                try { sys.replaceFile(`${shotDir}/desk-compare-databases.png`, b.screenshot()); } catch {}
+                void(b.eval("const el = document.querySelector('.c-suite-block'); if (el) el.scrollIntoView({block: 'start'});"));
+                Task.sleep(150);
+                try { sys.replaceFile(`${shotDir}/desk-compare-databases-suites.png`, b.screenshot()); } catch {}
+            }
+        }
+        if (path === "/compare/languages") {
+            b.require("!document.body.innerText.includes('not measured')");
+            if (shotDir !== "") {
+                Task.sleep(150);
+                try { sys.replaceFile(`${shotDir}/desk-compare-languages.png`, b.screenshot()); } catch {}
+            }
+        }
         const h1 = b.eval("document.querySelector('h1').textContent.trim()").valueOr(Json.string("")).text();
         console.log(`desktop ok ${path} -> "${h1}"`);
     }
@@ -110,8 +135,8 @@ function verifyDesktop(b: mut Browser): void throws string {
 
 }
 
-function auditMobileViewport(b: mut Browser, label: string, shotDir: string): Vec<string> throws string {
-    const routes = [
+function auditMobileViewport(b: mut Browser, label: string, shotDir: string, hasCompare: bool): Vec<string> throws string {
+    let routes = [
         { path: "/", slug: "home" },
         { path: "/llm", slug: "llm" },
         { path: "/submit", slug: "submit" },
@@ -122,6 +147,10 @@ function auditMobileViewport(b: mut Browser, label: string, shotDir: string): Ve
         { path: "/gpus/nvidia-geforce-rtx-5090", slug: "gpu" },
         { path: "/runs/cur-fs-q38fn-pro6000-c64", slug: "detail" }
     ];
+    if (hasCompare) {
+        routes.push({ path: "/compare/databases", slug: "compare-databases" });
+        routes.push({ path: "/compare/languages", slug: "compare-languages" });
+    }
     let issues: Vec<string> = [];
     for (const rt of routes) {
         b.goto(`http://${HOST}${rt.path}`);
@@ -267,8 +296,8 @@ function auditMobileViewport(b: mut Browser, label: string, shotDir: string): Ve
     return issues;
 }
 
-function verifyMobile(b: mut Browser, label: string, shotDir: string): void throws string {
-    const issues = auditMobileViewport(b, label, shotDir);
+function verifyMobile(b: mut Browser, label: string, shotDir: string, hasCompare: bool): void throws string {
+    const issues = auditMobileViewport(b, label, shotDir, hasCompare);
     if (issues.length > 0) {
         throw issues.join("\n  - ");
     }
@@ -325,6 +354,13 @@ function main(): i64 {
     };
     const bench = WebServer.createHostedApp(dbPath, "", cfg)!;
     void(Records.publish(bench.db.trusted(), sampleRecord(), sys.time())!);
+    const resultsRoot = "../vok/bench/results";
+    const hasCompare = sys.exists(`${resultsRoot}/db/clickbench.json`);
+    if (hasCompare) {
+        for (const rel of ["db/clickbench.json", "db/tpch.json", "db/ssb.json", "db/olap.json", "db/records.json", "compiler/langarena.json"]) {
+            void(Records.publish(bench.db.trusted(), string(sys.readFile(`${resultsRoot}/${rel}`)!), sys.time())!);
+        }
+    }
     const serverTask = Task.spawn((): i64 => {
         try { void(Http.serve(listener, (req: Http.Request): Http.Response => bench.answer(req))); } catch {}
         return 0;
@@ -335,17 +371,17 @@ function main(): i64 {
     if (shotDir !== "") { try { sys.makeDirectories(shotDir); } catch {} }
     let failure = "";
     let desk = Cdp.launch(`${tmp}/chrome-desk`, rules, Cdp.Screen(1440, 900, 1, false));
-    try { verifyDesktop(desk); } catch (e) { failure = `desktop: ${e}`; }
+    try { verifyDesktop(desk, shotDir, hasCompare); } catch (e) { failure = `desktop: ${e}`; }
     desk.dispose();
 
     if (failure === "") {
         let mob390 = Cdp.launch(`${tmp}/chrome-mob390`, rules, Cdp.phone());
-        try { verifyMobile(mob390, "mob390", shotDir); } catch (e) { failure = `mobile-390:\n  - ${e}`; }
+        try { verifyMobile(mob390, "mob390", shotDir, hasCompare); } catch (e) { failure = `mobile-390:\n  - ${e}`; }
         mob390.dispose();
     }
     if (failure === "") {
         let mob320 = Cdp.launch(`${tmp}/chrome-mob320`, rules, Cdp.Screen(320, 568, 2, true));
-        try { verifyMobile(mob320, "mob320", shotDir); } catch (e) { failure = `mobile-320:\n  - ${e}`; }
+        try { verifyMobile(mob320, "mob320", shotDir, hasCompare); } catch (e) { failure = `mobile-320:\n  - ${e}`; }
         mob320.dispose();
     }
 

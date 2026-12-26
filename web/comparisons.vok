@@ -24,11 +24,12 @@ export type Column = {
     item?: string; sum?: string; suite?: string; per?: f64; lead?: string;
 };
 type Named = { item: string; title: string; };
-type KindWords = { title: string; items: Vec<Named>; sum?: bool; suite?: string; };
+type KindWords = { title: string; about?: string; items: Vec<Named>; highlights?: Vec<string>; sum?: bool; suite?: string; };
+type FirstRunWords = { label: string; suite: string; item: string; };
 type BoardWords = { suite: string; by: string; compared: string; columns: Vec<Column>; limits: Vec<string>; };
 export type Words = {
     key: string; menu: string; href: string; suite: string; question: string; about: string; compared: string; fair: string;
-    columns: Vec<Column>; kindsTitle: string; kindsAbout: string; kinds: Vec<KindWords>; limits: Vec<string>; repeat: Vec<string>;
+    columns: Vec<Column>; firstRun?: Vec<FirstRunWords>; kindsTitle: string; kindsAbout: string; kinds: Vec<KindWords>; limits: Vec<string>; repeat: Vec<string>;
     repeatNote?: string; board?: BoardWords; more?: { href: string; title: string; };
 };
 type File = { comparisons: Vec<Words>; };
@@ -43,9 +44,9 @@ export function words(): Vec<Words> throws Model.Rejection {
 export type Cell = { text: string; place: i64; width: i64; };
 export type ProductRow = { name: string; version: string; link: string; cells: Vec<Cell>; };
 export type Measured = { title: string; who: string; date: string; machine: string; runs: string; command: string; link: string; };
-export type Shown = { heads: Vec<string>; rows: Vec<ProductRow>; answer: Vec<string>; measured: Vec<Measured>; };
+export type Shown = { heads: Vec<string>; rows: Vec<ProductRow>; answer: Vec<string>; firstRun: string; measured: Vec<Measured>; };
 export type ItemRow = { title: string; unit: string; cells: Vec<Cell>; };
-export type Kind = { title: string; total: Option<ItemRow>; items: Vec<ItemRow>; };
+export type Kind = { title: string; about: string; names: Vec<string>; total: Option<ItemRow>; highlights: Vec<ItemRow>; items: Vec<ItemRow>; };
 export type View = { words: Words; table: Shown; names: Vec<string>; kinds: Vec<Kind>; board: Option<Shown>; };
 
 export const MISSING = "not measured";
@@ -57,7 +58,11 @@ type Value = { value: f64; runs: Vec<f64>; };
 /** The values of one column or one line by product, and which way is better. */
 type Values = { better: string; of: Map<string, Value>; rows: Vec<Bench.Row>; };
 
-function complete(record: Bench.Published, row: Bench.Row): bool { return row.values.length > 0 && Bench.rowLacks(row, record.facts).length === 0; }
+function complete(record: Bench.Published, row: Bench.Row): bool {
+    if (row.values.length === 0 || row.values.some(v => v.value < 0.0)) { return false; }
+    // A whole-millisecond timer (DuckDB) prints 0 for sub-millisecond queries; keep the row and display "< 1".
+    return Bench.rowLacks(row, record.facts).filter(each => each !== "more digits (a time is 0)").length === 0;
+}
 
 /** The row ITEM of RECORD, or undefined when the record has none that is complete. */
 function rowOf(record: Bench.Published, item: string): Option<Bench.Row> {
@@ -94,8 +99,8 @@ function valuesOf(held: Held, suite: string, column: Column): Option<Values> {
         return row === undefined ? undefined : added([row!], per);
     }
     const start = column.sum ?? "";
-    // A mean of the other rows has the unit "x" and is no part of their sum.
-    const rows = record!.rows.filter(each => each.item.id.startsWith(start) && each.item.unit !== "x");
+    // A mean of the other rows has the unit "x", and "-first" rows are cold first runs: neither belongs in a hot sum.
+    const rows = record!.rows.filter(each => each.item.id.startsWith(start) && !each.item.id.endsWith("-first") && each.item.unit !== "x");
     return rows.every(each => complete(record!, each)) ? added(rows, per) : undefined;
 }
 
@@ -130,11 +135,31 @@ function cellsOf(values: Option<Values>, products: Vec<string>, text: (value: f6
     });
 }
 
-/** VALUE with three digits that count, or whole. */
+/** VALUE with three digits that count, or whole; sub-millisecond whole-ms values (0) read "< 1". */
 function short(value: f64): string { return value >= 100.0 ? Text.grouped(i64(Math.round(value))) : Text.fixed(value, value >= 10.0 ? 1 : 2); }
-function number(column: Column, value: f64): string { return column.digits === 0 ? Text.grouped(i64(Math.round(value))) : Text.fixed(value, column.digits); }
+function shortFor(unit: string, value: f64): string { return unit === "ms" && value === 0.0 ? "< 1" : short(value); }
+function number(column: Column, value: f64): string {
+    if (column.unit === "ms" && value === 0.0) { return "< 1"; }
+    return column.digits === 0 ? Text.grouped(i64(Math.round(value))) : Text.fixed(value, column.digits);
+}
 function withUnit(column: Column, value: f64): string {
-    return column.unit === "%" ? `${number(column, value)}%` : `${number(column, value)} ${column.unit}`;
+    if (column.unit === "%") { return `${number(column, value)}%`; }
+    if (column.unit === "x") { return `${number(column, value)}×`; }
+    return `${number(column, value)} ${column.unit}`;
+}
+
+/** How many hot queries of RECORD where baseline BASE >= 1 ms have OTHER <= BASE; "" when none apply. */
+function queryWins(record: Option<Bench.Published>, item: string, other: string, base: string): string {
+    if (record === undefined || !item.endsWith("geomean")) { return ""; }
+    const prefix = item.withoutSuffix("geomean");
+    let atOrBelow: i64 = 0; let counted: i64 = 0;
+    for (const row of record!.rows) {
+        if (!row.item.id.startsWith(prefix) || row.item.id.endsWith("-first") || row.item.unit !== "ms") { continue; }
+        const a = row.values.find(v => v.subject === other); const b = row.values.find(v => v.subject === base);
+        if (a === undefined || b === undefined || b!.value < 1.0) { continue; }
+        counted += 1; if (a!.value <= b!.value) { atOrBelow += 1; }
+    }
+    return counted > 0 ? `${atOrBelow} of ${counted} queries at or below` : "";
 }
 
 /** How much worse VALUE is than BEST, in words. */
@@ -149,11 +174,24 @@ function behind(column: Column, better: string, best: f64, value: f64): string {
 function ofTwo(best: string): string { return best.replace("fastest", "faster").replace("the most", "more").replace("the least", "less"); }
 
 /** What COLUMN answers, in one or two sentences; "" when fewer than two products have a value. */
-function answerOf(column: Column, values: Option<Values>, name: (id: string) => string): string {
+function answerOf(column: Column, values: Option<Values>, name: (id: string) => string, record: Option<Bench.Published>): string {
     if (values === undefined) { return ""; }
     const order = ordered(values!);
     if (order.length < 2) { return ""; }
     const first = order.filter(each => each.place === 1); const best = order[0].own.value; const lead = column.lead ?? "";
+    if (column.unit === "x" && order.length === 2 && first.length === 1) {
+        const win = order[0]; const lose = order[1];
+        if (lose.own.value === 1.0) {
+            const w = queryWins(record, column.item ?? "", win.id, lose.id);
+            const detail = w !== "" ? ` (${w} ${name(lose.id)})` : "";
+            return `${lead}${name(win.id)} is faster: ${withUnit(column, win.own.value)} ${name(lose.id)}'s time${detail}.`;
+        }
+        if (win.own.value === 1.0) {
+            const w = queryWins(record, column.item ?? "", lose.id, win.id);
+            const detail = w !== "" ? `; ${w} ${name(win.id)}` : "";
+            return `${lead}${name(win.id)} is faster (${withUnit(column, win.own.value)}). ${name(lose.id)} ${column.verb} ${withUnit(column, lose.own.value)} ${name(win.id)}'s time, ${behind(column, values!.better, best, lose.own.value)}${detail}.`;
+        }
+    }
     let said = "";
     if (first.length === 1) { said = `${lead}${name(first[0].id)} ${order.length === 2 ? ofTwo(column.best) : column.best}: ${withUnit(column, best)}.`; }
     else {
@@ -196,8 +234,23 @@ function versionOf(rows: Vec<Bench.Row>, subject: string, name: string): { text:
 
 type Made = { shown: Shown; products: Vec<string>; };
 
+/** One-line summary of cold first-run ratios when the comparison lists them and all are complete. */
+function firstRunLine(held: Held, items: Option<Vec<FirstRunWords>>): string {
+    if (items === undefined || items!.length === 0) { return ""; }
+    let parts: Vec<string> = [];
+    for (const entry of items!) {
+        const record = held.get(entry.suite);
+        if (record === undefined) { continue; }
+        const row = rowOf(record!, entry.item);
+        if (row === undefined) { continue; }
+        const ratio = row!.values.find(v => v.subject === "vokdb") ?? row!.values[0];
+        parts.push(`${entry.label} ${Text.fixed(ratio.value, 2)}×`);
+    }
+    return parts.length === 0 ? "" : `Cold run (first query after server start, geometric mean, VokDB / DuckDB): ${parts.join(", ")}.`;
+}
+
 /** The first table of a comparison or of a board; undefined when no column has values of two products. */
-function tableOf(held: Held, suite: string, columns: Vec<Column>, by: string): Option<Made> {
+function tableOf(held: Held, suite: string, columns: Vec<Column>, by: string, extraSuites: Vec<string> = [], firstRuns: Option<Vec<FirstRunWords>> = undefined): Option<Made> {
     const values = columns.map(column => valuesOf(held, suite, column));
     if (!values.some(each => each !== undefined && each!.of.size() > 1)) { return undefined; }
     let products: Vec<string> = []; let names = new Map<string, string>(); let rows: Vec<Bench.Row> = []; let measured: Vec<Measured> = [];
@@ -211,20 +264,26 @@ function tableOf(held: Held, suite: string, columns: Vec<Column>, by: string): O
     for (const own of suites) {
         const record = held.get(own);
         if (record === undefined) { continue; }
-        for (const subject of record!.subjects) {
-            names.set(subject.id, subject.name);
-            if (!products.includes(subject.id)) { products.push(subject.id); }
-        }
+        // Only record names here; never add a product that has no value in any column (e.g. PostgreSQL on SF10).
+        for (const subject of record!.subjects) { names.set(subject.id, subject.name); }
         const used = values.flatMap((each, i) => each !== undefined && (columns[i].suite ?? suite) === own ? each!.rows : []);
         if (used.length > 0) { measured.push(measuredOf(record!, used, by)); }
     }
+    for (const own of extraSuites) {
+        if (suites.includes(own)) { continue; }
+        const record = held.get(own);
+        if (record === undefined) { continue; }
+        const kept = record!.rows.filter(each => complete(record!, each));
+        if (kept.length > 0) { measured.push(measuredOf(record!, kept, by)); suites.push(own); }
+    }
     const name = (id: string): string => names.get(id) ?? id;
     const cells = columns.map((column, i) => cellsOf(values[i], products, value => number(column, value)));
-    const answer = columns.map((column, i) => answerOf(column, values[i], name)).filter(each => each !== "");
+    const answer = columns.map((column, i) => answerOf(column, values[i], name, held.get(column.suite ?? suite))).filter(each => each !== "");
     return {
         products,
         shown: {
-            heads: columns.map(column => `${column.title}, ${column.unit}`), answer, measured,
+            heads: columns.map(column => column.unit === "x" ? `${column.title}, × DuckDB` : `${column.title}, ${column.unit}`),
+            answer, firstRun: firstRunLine(held, firstRuns), measured,
             rows: products.map((id, at): ProductRow => {
                 const version = versionOf(rows, id, name(id));
                 return { name: name(id), version: version.text, link: version.link, cells: cells.map(column => column[at]) };
@@ -233,23 +292,43 @@ function tableOf(held: Held, suite: string, columns: Vec<Column>, by: string): O
     };
 }
 
-function kindOf(held: Held, words: Words, kind: KindWords, products: Vec<string>): Option<Kind> {
+function kindOf(held: Held, words: Words, kind: KindWords, preferred: Vec<string>): Option<Kind> {
     const record = held.get(kind.suite ?? words.suite);
     if (record === undefined) { return undefined; }
     const rows = kind.items.map(each => rowOf(record!, each.item));
-    if (!rows.some(each => each !== undefined)) { return undefined; }
-    const line = (title: string, some: Vec<Bench.Row>): ItemRow => {
+    const present = rows.flatMap(each => each === undefined ? [] : [each!]);
+    if (present.length === 0) { return undefined; }
+    // Keep only products that actually have a value in this kind's rows, in preferred order first.
+    let subjects: Vec<string> = [];
+    for (const id of preferred) {
+        if (present.some(r => r.values.some(v => v.subject === id))) { subjects.push(id); }
+    }
+    for (const subject of record!.subjects) {
+        if (!subjects.includes(subject.id) && present.some(r => r.values.some(v => v.subject === subject.id))) { subjects.push(subject.id); }
+    }
+    let nameMap = new Map<string, string>();
+    for (const subject of record!.subjects) { nameMap.set(subject.id, subject.name); }
+    const names = subjects.map(id => nameMap.get(id) ?? id);
+    const line = (title: string, some: Vec<Bench.Row>, isTotal: bool): ItemRow => {
         const unit = some.length > 0 ? some[0].item.unit : "";
-        return { title, unit, cells: cellsOf(added(some, 1.0), products, short) };
+        return { title, unit, cells: cellsOf(added(some, 1.0), subjects, value => isTotal ? short(value) : shortFor(unit, value)) };
     };
-    const items = kind.items.map((each, i) => line(each.title, rows[i] === undefined ? [] : [rows[i]!]));
+    const items = kind.items.map((each, i) => line(each.title, rows[i] === undefined ? [] : [rows[i]!], false));
+    const highlights = (kind.highlights ?? []).flatMap(id => {
+        const idx = kind.items.findIndex(each => each.item === id);
+        return idx >= 0 && rows[idx] !== undefined ? [items[idx]] : [];
+    });
     // A sum is of every line of the kind, or it is none.
     const whole = rows.every(each => each !== undefined);
-    return { title: kind.title, total: (kind.sum ?? false) && whole ? line(kind.title, rows.flatMap(each => each === undefined ? [] : [each!])) : undefined, items };
+    return {
+        title: kind.title, about: kind.about ?? "", names, highlights, items,
+        total: (kind.sum ?? false) && whole ? line(kind.title, present, true) : undefined
+    };
 }
 
 export function viewOf(held: Held, words: Words): Option<View> {
-    const made = tableOf(held, words.suite, words.columns, "");
+    const extra = words.kinds.flatMap(k => k.suite !== undefined ? [k.suite!] : []);
+    const made = tableOf(held, words.suite, words.columns, "", extra, words.firstRun);
     if (made === undefined) { return undefined; }
     const board = words.board;
     return {
@@ -273,6 +352,8 @@ export function load(context: Table.Context): Vec<View> throws Model.Rejection {
         wanted.add(each.suite);
         if (each.board !== undefined) { wanted.add(each.board!.suite); }
         for (const column of each.columns) { if (column.suite !== undefined) { wanted.add(column.suite!); } }
+        for (const kind of each.kinds) { if (kind.suite !== undefined) { wanted.add(kind.suite!); } }
+        for (const fr of each.firstRun ?? []) { wanted.add(fr.suite); }
     }
     for (const row of Records.newestOnes(Records.documents(context))) {
         if (!wanted.has(row.suite)) { continue; }
