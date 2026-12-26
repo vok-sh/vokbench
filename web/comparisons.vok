@@ -596,15 +596,20 @@ export function shortVersion(raw: string, productName: string): string {
     if (s === "65d78aa66" || s.startsWith("65d78aa")) { return "0.6.1"; }
     if (s.startsWith("vok ")) {
         const base = s.split("(")[0].trim();
-        return productName.startsWith("VokDB") ? base.withoutPrefix("vok ").trim() : `${base} (--release)`;
+        if (productName.startsWith("VokDB") || productName === "Vok JS VM" || productName === "Vok native") {
+            return base.withoutPrefix("vok ").trim();
+        }
+        return `${base} (--release)`;
     }
     for (const mark of ["server v=", "version: nginx/", "caddy v", "deno "]) {
         if (s.startsWith(mark)) { return s.withoutPrefix(mark).split(" ")[0]; }
     }
     if (s.startsWith("DuckDB ")) { return s.withoutPrefix("DuckDB ").split(" ")[0]; }
-    if (s.startsWith("v2.") || s.startsWith("v1.")) { return s.withoutPrefix("v").split(" ")[0]; }
+    if (s.startsWith("v") && s.length > 1 && s.byteAt(1) >= 48 && s.byteAt(1) <= 57) { return s.withoutPrefix("v").split(" ")[0]; }
     if (s.startsWith("rustc ")) {
         const ver = s.split(" ")[1];
+        const tAt = s.indexOf("tokio ");
+        if (tAt >= 0) { return `rustc ${ver}, tokio ${s.slice(tAt + 6, s.length).split(" ")[0]}`; }
         if (s.includes("fat LTO")) { return `rustc ${ver} (fat LTO, native)`; }
         if (s.includes("cargo build --release")) { return `rustc ${ver} (--release)`; }
         return `rustc ${ver}`;

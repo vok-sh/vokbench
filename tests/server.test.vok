@@ -1385,6 +1385,65 @@ test("database and language area pages match every value in bench/results/*.json
     } finally { cleanupDb(dbPath); }
 });
 
+test("newly measured 0.6.1 suites (kv, search, pgbench, tasks, http, frameworks) render cleanly and match bench/results/*.json", () => {
+    const root = "../vok/bench/results";
+    const files = [
+        `${root}/db/kv.json`, `${root}/db/search.json`, `${root}/db/pgbench.json`,
+        `${root}/runtime/tasks.json`, `${root}/app/http.json`, `${root}/app/frameworks.json`
+    ];
+    if (!files.every(f => sys.exists(f))) { return; }
+    const { ctx, dbPath } = freshContext("compare-new6");
+    try {
+        let docs = new Map<string, Bench.Published>();
+        for (const path of files) {
+            const raw = string(sys.readFile(path)!);
+            void(Records.publish(ctx.db.trusted(), raw, 1735200000)!);
+            const parsed = Bench.decode(raw)!;
+            docs.set(parsed.suite, parsed);
+        }
+        const get = (path: string): Http.Response => ctx.answer(Request("GET", path, [], b""));
+        const retired = ["not measured", "the shop", "page-view"];
+        const routes = ["/databases/kv", "/databases/search", "/databases/pgbench", "/languages/tasks", "/web", "/web/http", "/web/frameworks"];
+        for (const p of routes) {
+            const res = get(p);
+            expect(res.status).toBe(200);
+            const html = string(res.body);
+            for (const bad of retired) { expect(`${p} !${bad}=${!html.includes(bad)}`).toBe(`${p} !${bad}=true`); }
+        }
+        expect(string(get("/languages/tasks").body).includes("tokio 1.55.0")).toBe(true);
+        expect(string(get("/web/frameworks").body).includes("not ranked")).toBe(true);
+        expect(Comparisons.menu(tableCtx(ctx))!.some(l => l.key === "web" && l.href === "/web")).toBe(true);
+
+        const held = Comparisons.loadHeld(tableCtx(ctx))!;
+        const pages: Vec<{ suite: string; page: Comparisons.AreaPage; }> = [
+            { suite: "db/kv", page: Comparisons.databaseView(held, "kv", "")! },
+            { suite: "db/search", page: Comparisons.databaseView(held, "search", "")! },
+            { suite: "db/pgbench", page: Comparisons.databaseView(held, "pgbench", "")! },
+            { suite: "runtime/tasks", page: Comparisons.languageView(held, "tasks", "", "")! },
+            { suite: "app/http", page: Comparisons.webView(held, "http")! },
+            { suite: "app/frameworks", page: Comparisons.webView(held, "frameworks")! }
+        ];
+        for (const each of pages) {
+            const src = docs.get(each.suite)!;
+            expect(each.page.matrixRows.length).toBe(src.rows.length);
+            for (const sr of each.page.summaryRows) {
+                expect(sr.version.length > 0 && sr.version.length <= 32 && !sr.version.includes("sha=") && !sr.version.includes("nginx version:") && !sr.version.includes("x86_64-unknown")).toBe(true);
+            }
+            const nameToId = new Map<string, string>();
+            for (const s of src.subjects) { nameToId.set(s.name, s.id); }
+            for (const [ri, srcRow] of src.rows.entries()) {
+                const shown = each.page.matrixRows[ri];
+                for (const [ci, colName] of each.page.matrixSystems.entries()) {
+                    const sid = nameToId.get(colName)!;
+                    const val = srcRow.values.find(v => v.subject === sid);
+                    if (val === undefined) { expect(shown.cells[ci].text).toBe("—"); }
+                    else { expect(shown.cells[ci].text !== "" && shown.cells[ci].text !== "—").toBe(true); }
+                }
+            }
+        }
+    } finally { cleanupDb(dbPath); }
+});
+
 test("leaderboard: neutral default pair rule, redirects with query, no empty query keys, sort order, units, and zero retired words", () => {
     const { ctx, dbPath } = freshContext("leaderboard-rules");
     try {

@@ -33,8 +33,14 @@ function verifyDesktop(b: mut Browser, shotDir: string, hasCompare: bool): void 
         paths.push("/databases/olap");
         paths.push("/databases/records");
         paths.push("/databases/records?mode=disk");
+        paths.push("/databases/kv");
+        paths.push("/databases/search");
+        paths.push("/databases/pgbench");
         paths.push("/compare/languages");
         paths.push("/languages/langarena?flags=best&open=compression");
+        paths.push("/languages/tasks");
+        paths.push("/web/http");
+        paths.push("/web/frameworks");
     }
     for (const path of paths) {
         b.goto(`http://${HOST}${path}`);
@@ -100,6 +106,11 @@ function verifyDesktop(b: mut Browser, shotDir: string, hasCompare: bool): void 
                 Task.sleep(150);
                 try { sys.replaceFile(`${shotDir}/desk-lang-langarena-best.png`, b.screenshot()); } catch {}
             }
+        }
+        if (shotDir !== "" && ["/databases/kv", "/databases/search", "/databases/pgbench", "/languages/tasks", "/web/http", "/web/frameworks"].includes(path)) {
+            Task.sleep(120);
+            const tag = path.withoutPrefix("/").replaceAll("/", "-");
+            try { sys.replaceFile(`${shotDir}/desk-${tag}.png`, b.screenshot()); } catch {}
         }
         const h1 = b.eval("document.querySelector('h1').textContent.trim()").valueOr(Json.string("")).text();
         console.log(`desktop ok ${path} -> "${h1}"`);
@@ -183,7 +194,12 @@ function auditMobileViewport(b: mut Browser, label: string, shotDir: string, has
         routes.push({ path: "/databases/clickbench", slug: "db-clickbench" });
         routes.push({ path: "/databases/tpch", slug: "db-tpch" });
         routes.push({ path: "/databases/records", slug: "db-records" });
+        routes.push({ path: "/databases/kv", slug: "db-kv" });
+        routes.push({ path: "/databases/pgbench", slug: "db-pgbench" });
         routes.push({ path: "/languages/langarena", slug: "lang-langarena" });
+        routes.push({ path: "/languages/tasks", slug: "lang-tasks" });
+        routes.push({ path: "/web/http", slug: "web-http" });
+        routes.push({ path: "/web/frameworks", slug: "web-frameworks" });
     }
     let issues: Vec<string> = [];
     for (const rt of routes) {
@@ -397,7 +413,12 @@ function main(): i64 {
     const resultsRoot = "../vok/bench/results";
     const hasCompare = sys.exists(`${resultsRoot}/db/clickbench.json`);
     if (hasCompare) {
-        for (const rel of ["db/clickbench.json", "db/tpch.json", "db/ssb.json", "db/olap.json", "db/records.json", "compiler/langarena.json", "compiler/langarena/board.json"]) {
+        for (const rel of [
+            "db/clickbench.json", "db/tpch.json", "db/ssb.json", "db/olap.json", "db/records.json",
+            "db/kv.json", "db/search.json", "db/pgbench.json",
+            "compiler/langarena.json", "compiler/langarena/board.json", "runtime/tasks.json",
+            "app/http.json", "app/frameworks.json"
+        ]) {
             void(Records.publish(bench.db.trusted(), string(sys.readFile(`${resultsRoot}/${rel}`)!), sys.time())!);
         }
     }
