@@ -3,11 +3,148 @@
 <script>
 // A comparison on its own page and on the first page. The order of a page: the question, what was compared and why that is fair, the
 // answer, the values, what they do not tell, and how to repeat them.
-import {Cell, ItemRow, Measured, ProductRow, Shown, View} from "../web/comparisons.vok";
+import {AreaPage, Cell, CitedBoard, ItemRow, Measured, ProductRow, Shown, SummaryRow, TintedCell, View} from "../web/comparisons.vok";
+import * as BenchKit from "./BenchKit.vhtml";
 
 /** A table shows this many products, and the others open on a click. */
 const SHORT = 10;
 function valueClass(cell: Cell): string { return cell.place === 0 ? "num c-none" : (cell.place === 1 ? "num c-best" : "num"); }
+function asTint(tone: string): BenchKit.Tint {
+    if (tone === "best") { return "best"; }
+    if (tone === "near") { return "near"; }
+    if (tone === "mid") { return "mid"; }
+    if (tone === "slow") { return "slow"; }
+    if (tone === "worse") { return "worse"; }
+    return "";
+}
+function areaTabs(p: AreaPage): Vec<BenchKit.Tab> {
+    return p.tabs.map((t): BenchKit.Tab => ({ key: t.slug, href: t.href, label: t.title }));
+}
+function switchTabs(p: AreaPage): Vec<BenchKit.Tab> {
+    return p.switches.map((s): BenchKit.Tab => ({ key: s.label, href: s.href, label: s.label }));
+}
+function activeSwitchKey(p: AreaPage): string {
+    const found = p.switches.find(s => s.active);
+    return found === undefined ? "" : found!.label;
+}
+function summaryCols(p: AreaPage): Vec<BenchKit.Col> {
+    let cols: Vec<BenchKit.Col> = [
+        { key: "entity", label: p.entityHead, rowHeader: true },
+        { key: "version", label: p.versionHead, wide: p.area === "languages" }
+    ];
+    for (const [i, h] of p.summaryHeads.entries()) {
+        cols.push({ key: `s${i}`, label: h, num: true });
+    }
+    return cols;
+}
+function summaryRows(p: AreaPage): Vec<BenchKit.Row> {
+    return p.summaryRows.map((row, idx): BenchKit.Row => {
+        let cells: Vec<BenchKit.Cell> = [
+            { text: row.name, title: row.fullVersion, bold: true },
+            { text: row.version, href: row.link, title: row.fullVersion, mono: true, muted: true, wide: p.area === "languages" }
+        ];
+        for (const c of row.cells) {
+            cells.push({ text: c.text, num: true, tint: asTint(c.tone), title: c.tip });
+        }
+        return { id: `sum-${idx}`, cells };
+    });
+}
+function matrixCols(p: AreaPage): Vec<BenchKit.Col> {
+    let cols: Vec<BenchKit.Col> = [
+        { key: "code", label: "#" },
+        { key: "q", label: p.matrixFirstHead, rowHeader: true }
+    ];
+    for (const [i, sys] of p.matrixSystems.entries()) {
+        cols.push({ key: `m${i}`, label: sys, num: true });
+    }
+    if (p.matrixHasRatio) {
+        cols.push({ key: "ratio", label: p.matrixRatioHead, num: true, wide: true, title: p.matrixRatioTip });
+    }
+    return cols;
+}
+function matrixRows(p: AreaPage): Vec<BenchKit.Row> {
+    return p.matrixRows.map((q, idx): BenchKit.Row => {
+        const hasSql = q.sql !== "";
+        let cells: Vec<BenchKit.Cell> = [
+            { text: q.code, href: q.sqlLink, mono: true, muted: true, title: `View source for ${q.code}` },
+            { text: q.label }
+        ];
+        for (const c of q.cells) {
+            cells.push({ text: c.text, num: true, tint: asTint(c.tone), title: c.tip });
+        }
+        if (p.matrixHasRatio) {
+            cells.push({ text: q.ratio, num: true, muted: true, wide: true });
+        }
+        return {
+            id: `q-${idx}`,
+            cells,
+            detailTitle: hasSql ? `SQL for ${q.code}` : "",
+            detailCode: q.sql,
+            detailHref: hasSql ? q.sqlLink : "",
+            detailLinkLabel: "View query source ↗"
+        };
+    });
+}
+function groupCols(p: AreaPage): Vec<BenchKit.Col> {
+    let cols: Vec<BenchKit.Col> = [{ key: "grp", label: p.matrixFirstHead, rowHeader: true }];
+    for (const [i, sys] of p.matrixSystems.entries()) {
+        cols.push({ key: `g${i}`, label: sys, num: true });
+    }
+    return cols;
+}
+function groupRows(p: AreaPage): Vec<BenchKit.Row> {
+    let out: Vec<BenchKit.Row> = [];
+    for (const [gi, g] of p.groups.entries()) {
+        let gCells: Vec<BenchKit.Cell> = [{
+            text: `${g.open ? "▾" : "▸"} ${g.title}`,
+            sub: `(${g.count})`,
+            href: g.href,
+            bold: true,
+            title: g.open ? "Collapse group" : "Expand programs in this group"
+        }];
+        for (const c of g.cells) {
+            gCells.push({ text: c.text, num: true, tint: asTint(c.tone), title: c.tip });
+        }
+        out.push({ id: `grp-${g.slug}`, cells: gCells, groupStart: gi > 0 });
+        if (g.open) {
+            for (const [pi, prog] of g.programs.entries()) {
+                let pCells: Vec<BenchKit.Cell> = [{
+                    text: `↳ ${prog.label}`,
+                    sub: prog.code,
+                    href: prog.sqlLink,
+                    title: `${prog.code} — view Vok source`
+                }];
+                for (const c of prog.cells) {
+                    pCells.push({ text: c.text, num: true, tint: asTint(c.tone), title: c.tip });
+                }
+                out.push({ id: `prog-${g.slug}-${pi}`, cells: pCells, muted: true });
+            }
+        }
+    }
+    return out;
+}
+function citedCols(b: CitedBoard): Vec<BenchKit.Col> {
+    let cols: Vec<BenchKit.Col> = [
+        { key: "lang", label: "Language", rowHeader: true },
+        { key: "ver", label: "Compiler", wide: true }
+    ];
+    for (const [i, h] of b.heads.entries()) {
+        cols.push({ key: `c${i}`, label: h, num: true });
+    }
+    return cols;
+}
+function citedRows(rows: Vec<SummaryRow>, prefix: string): Vec<BenchKit.Row> {
+    return rows.map((row, idx): BenchKit.Row => {
+        let cells: Vec<BenchKit.Cell> = [
+            { text: row.name, title: row.fullVersion, bold: true },
+            { text: row.version, title: row.fullVersion, mono: true, muted: true, wide: true }
+        ];
+        for (const c of row.cells) {
+            cells.push({ text: c.text, num: true, tint: asTint(c.tone), title: c.tip });
+        }
+        return { id: `${prefix}-${idx}`, cells };
+    });
+}
 /** The sum of each product that has one, with its name and the unit. */
 function sums(names: Vec<string>, row: ItemRow): Vec<{ text: string; best: bool; }> {
     return row.cells.flatMap((cell, i) => cell.place === 0 ? [] : [{ text: `${names[i]} ${cell.text} ${row.unit}`, best: cell.place === 1 }]);
@@ -101,5 +238,64 @@ function lineTitle(row: ItemRow): string { return row.unit === "" ? row.title : 
             {values(v.board!, false)}<template each={m of v.board!.measured}>{source(m)}</template>
             <p each={limit of v.words.board!.limits} class="hint">{limit}</p></section>
         <p if={v.words.more !== undefined}><a class="ui-button" href={v.words.more!.href}>{v.words.more!.title}</a></p>
+    </div>
+</template>
+
+<template fn="areaPage(p: AreaPage)" export>
+    <div class="bench-hub">
+        <template if={p.tabs.length > 1}>{BenchKit.subnav(areaTabs(p), p.slug, "Suites")}</template>
+        {BenchKit.pageHead(p.title, p.setup, "")}
+
+        <div if={p.switches.length > 0 || p.expandAllHref !== ""} class="lb-matrix-head">
+            <template if={p.switches.length > 0}>{BenchKit.switchBar(switchTabs(p), activeSwitchKey(p), p.switchLabel)}</template>
+            <a if={p.expandAllHref !== ""} class="small" href={p.expandAllHref} data-keep-scroll="">{p.expandAllLabel}</a>
+        </div>
+
+        <section class="c-part">
+            {BenchKit.dataTable(summaryCols(p), summaryRows(p), p.title)}
+        </section>
+
+        <section if={p.matrixRows.length > 0} class="c-part">
+            <div class="lb-matrix-head">
+                <h2>{p.matrixTitle}</h2>
+                <span class="small muted">{`Tint vs best: 1.00× best · ≤1.25× · ≤2× · ≤4× · >4×${p.matrixRatioTip !== "" ? ` · ${p.matrixRatioTip}` : ""}`}</span>
+            </div>
+            {BenchKit.dataTable(matrixCols(p), matrixRows(p), p.matrixTitle)}
+        </section>
+
+        <section if={p.groups.length > 0} class="c-part">
+            <div class="lb-matrix-head">
+                <h2>{p.matrixTitle}</h2>
+                <span class="small muted">Click a group to open its programs · Tint vs best: 1.00× best · ≤1.25× · ≤2× · ≤4× · &gt;4×</span>
+            </div>
+            {BenchKit.dataTable(groupCols(p), groupRows(p), p.matrixTitle)}
+        </section>
+
+        <section class="c-part">
+            <h2>Notes</h2>
+            <ul><li each={note of p.notes}>{note}</li></ul>
+            <p class="hint"><a href="/methodology">Methodology</a></p>
+            <details if={p.command !== ""} class="c-command">
+                <summary>Repeat command</summary>
+                <p if={p.repeatNote !== ""} class="hint">{p.repeatNote}</p>
+                <pre class="ui-code c-code"><code>{p.command}</code></pre>
+            </details>
+        </section>
+
+        <section if={p.board !== undefined} class="c-board">
+            <template const={b = p.board!}/>
+            <div class="lb-matrix-head">
+                <h2>{b.title}{" "}{BenchKit.badge({ text: "Cited", kind: "cited" })}</h2>
+            </div>
+            <p class="hint">
+                {`Published by ${b.source} (${b.date}, ${b.machine}). Separate machine from ours; do not mix tables.`}
+                <template if={b.link !== ""}>{" "}<a href={b.link} target="_blank" rel="noopener">Source ↗</a></template>
+            </p>
+            {BenchKit.dataTable(citedCols(b), citedRows(b.rows.slice(0, SHORT), "cited-top"), b.title)}
+            <details if={b.rows.length > SHORT} class="c-kind">
+                <summary><span class="c-name">{`${b.rows.length - SHORT} more languages (${b.rows.length} total)`}</span></summary>
+                {BenchKit.dataTable(citedCols(b), citedRows(b.rows.slice(SHORT, b.rows.length), "cited-more"), `${b.title} (more)`)}
+            </details>
+        </section>
     </div>
 </template>

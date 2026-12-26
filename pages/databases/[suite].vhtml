@@ -1,0 +1,23 @@
+<!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<script>
+import * as Http from "vok/http";
+import * as Pages from "@vok/app/pages";
+import * as Table from "@vok/app/table";
+import * as Comparisons from "../../web/comparisons.vok";
+import * as CompareView from "../../components/CompareView.vhtml";
+import * as EntityView from "../../components/EntityView.vhtml";
+
+export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
+
+function loadPage(c: Table.Context, suite: string, req: Http.Request): Option<Comparisons.AreaPage> {
+    const held = Comparisons.loadHeld(c)!;
+    const found = Comparisons.databaseView(held, suite, Http.queryOf(req).get("mode").trim());
+    if (found === undefined) { Pages.notFound(c); }
+    return found;
+}
+const page = loadPage(context, params.get("suite"), request);
+</script>
+<title>{page !== undefined ? `${page!.title} · VokBench` : "Not published · VokBench"}</title>
+<template if={page !== undefined}>{CompareView.areaPage(page!)}</template>
+<template if={page === undefined}>{EntityView.notFoundSection("Not published", "There is no such database suite", "Available suites are ClickBench, TPC-H, SSB, OLAP and Typed records.")}</template>

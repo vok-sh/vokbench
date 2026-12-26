@@ -10,8 +10,10 @@ import * as EntityView from "../../components/EntityView.vhtml";
 export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
 
 const key = params.get("key");
-/** The comparison KEY; an address of none answers 404. */
+/** The comparison KEY; old /compare/databases and /compare/languages redirect to the new area pages. */
 function at(c: Table.Context, wanted: string): Option<Comparisons.View> {
+    if (wanted === "databases") { Pages.redirect(c, "/databases/clickbench", 308); return undefined; }
+    if (wanted === "languages") { Pages.redirect(c, "/languages/langarena", 308); return undefined; }
     const found = Comparisons.load(c)!.find(each => each.words.key === wanted);
     if (found === undefined) { Pages.notFound(c); }
     return found;

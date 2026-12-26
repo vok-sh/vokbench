@@ -25,7 +25,17 @@ const HOST = "vokbench.localhost";
 function verifyDesktop(b: mut Browser, shotDir: string, hasCompare: bool): void throws string {
     // 1. Verify every core route loads cleanly with zero horizontal overflow + VokBench brand logo loaded.
     let paths = ["/", "/?view=pareto", "/?view=matrix", "/areas/database", "/llm", "/llm?model=qwen3.8-flash-next&gpu=nvidia-geforce-rtx-5090", "/llm?model=&gpu=", "/submit", "/methodology", "/models", "/engines", "/gpus", "/users", "/models/qwen4-35b-a3b", "/engines/vok", "/gpus/nvidia-geforce-rtx-5090", "/runs/cur-fs-q38fn-pro6000-c64"];
-    if (hasCompare) { paths.push("/compare/databases"); paths.push("/compare/languages"); }
+    if (hasCompare) {
+        paths.push("/compare/databases");
+        paths.push("/databases/clickbench?mode=first");
+        paths.push("/databases/tpch");
+        paths.push("/databases/ssb");
+        paths.push("/databases/olap");
+        paths.push("/databases/records");
+        paths.push("/databases/records?mode=disk");
+        paths.push("/compare/languages");
+        paths.push("/languages/langarena?flags=best&open=compression");
+    }
     for (const path of paths) {
         b.goto(`http://${HOST}${path}`);
         b.until("document.readyState === 'complete' && !!document.querySelector('h1')", 20000);
@@ -35,26 +45,60 @@ function verifyDesktop(b: mut Browser, shotDir: string, hasCompare: bool): void 
         b.require("!!document.querySelector('footer a[href=\"https://vok.sh\"]') && !!document.querySelector('footer a[href=\"https://github.com/vok-sh/vok\"]')");
         b.require("!document.querySelector('header a[href*=\"vok.sh/inference\"], footer a[href*=\"vok.sh/inference\"]')");
         if (path === "/compare/databases") {
+            b.require("location.pathname === '/databases/clickbench'");
             b.require("!document.body.innerText.includes('not measured')");
             b.require("!document.body.innerText.includes('PostgreSQL')");
-            b.require("document.body.innerText.includes('0.56×')");
-            b.require("document.body.innerText.includes('SSB SF10')");
-            b.require("document.body.innerText.includes('OLAP 10M')");
-            b.require("document.body.innerText.includes('Typed records (1M rows)')");
             b.require("!document.body.innerText.includes('the shop')");
+            b.require("document.body.innerText.includes('ClickBench — 10M rows, 43 queries')");
+            b.require("document.body.innerText.includes('29 / 41')");
+            b.require("!!document.querySelector('td.lb-tint-best')");
             if (shotDir !== "") {
                 Task.sleep(150);
-                try { sys.replaceFile(`${shotDir}/desk-compare-databases.png`, b.screenshot()); } catch {}
-                void(b.eval("const el = document.querySelector('.c-suite-block'); if (el) el.scrollIntoView({block: 'start'});"));
-                Task.sleep(150);
-                try { sys.replaceFile(`${shotDir}/desk-compare-databases-suites.png`, b.screenshot()); } catch {}
+                try { sys.replaceFile(`${shotDir}/desk-db-clickbench.png`, b.screenshot()); } catch {}
             }
         }
+        if (path === "/databases/clickbench?mode=first" && shotDir !== "") {
+            Task.sleep(120);
+            try { sys.replaceFile(`${shotDir}/desk-db-clickbench-first.png`, b.screenshot()); } catch {}
+        }
+        if (path === "/databases/tpch") {
+            b.require("!document.body.innerText.includes('the shop')");
+            b.require("document.body.innerText.includes('TPC-H — SF10')");
+            if (shotDir !== "") { Task.sleep(120); try { sys.replaceFile(`${shotDir}/desk-db-tpch.png`, b.screenshot()); } catch {} }
+        }
+        if (path === "/databases/ssb" && shotDir !== "") {
+            Task.sleep(120);
+            try { sys.replaceFile(`${shotDir}/desk-db-ssb.png`, b.screenshot()); } catch {}
+        }
+        if (path === "/databases/olap") {
+            b.require("document.body.innerText.includes('OLAP — 10M rows, 6 queries')");
+            b.tap(".lb-exp summary");
+            b.until("document.querySelector('.lb-exp').open === true && document.body.innerText.includes('SELECT sum(a)')", 5000);
+            if (shotDir !== "") { Task.sleep(120); try { sys.replaceFile(`${shotDir}/desk-db-olap.png`, b.screenshot()); } catch {} }
+        }
+        if (path === "/databases/records" && shotDir !== "") {
+            Task.sleep(120);
+            try { sys.replaceFile(`${shotDir}/desk-db-records.png`, b.screenshot()); } catch {}
+        }
+        if (path === "/databases/records?mode=disk" && shotDir !== "") {
+            Task.sleep(120);
+            try { sys.replaceFile(`${shotDir}/desk-db-records-disk.png`, b.screenshot()); } catch {}
+        }
         if (path === "/compare/languages") {
+            b.require("location.pathname === '/languages/langarena'");
             b.require("!document.body.innerText.includes('not measured')");
+            b.require("document.body.innerText.includes('LangArena — 50 programs, 4 languages')");
+            b.require("document.body.innerText.includes('Cited')");
             if (shotDir !== "") {
                 Task.sleep(150);
-                try { sys.replaceFile(`${shotDir}/desk-compare-languages.png`, b.screenshot()); } catch {}
+                try { sys.replaceFile(`${shotDir}/desk-lang-langarena.png`, b.screenshot()); } catch {}
+            }
+        }
+        if (path === "/languages/langarena?flags=best&open=compression") {
+            b.require("document.body.innerText.includes('compress-bwtencode')");
+            if (shotDir !== "") {
+                Task.sleep(150);
+                try { sys.replaceFile(`${shotDir}/desk-lang-langarena-best.png`, b.screenshot()); } catch {}
             }
         }
         const h1 = b.eval("document.querySelector('h1').textContent.trim()").valueOr(Json.string("")).text();
@@ -136,8 +180,10 @@ function auditMobileViewport(b: mut Browser, label: string, shotDir: string, has
         { path: "/runs/cur-fs-q38fn-pro6000-c64", slug: "detail" }
     ];
     if (hasCompare) {
-        routes.push({ path: "/compare/databases", slug: "compare-databases" });
-        routes.push({ path: "/compare/languages", slug: "compare-languages" });
+        routes.push({ path: "/databases/clickbench", slug: "db-clickbench" });
+        routes.push({ path: "/databases/tpch", slug: "db-tpch" });
+        routes.push({ path: "/databases/records", slug: "db-records" });
+        routes.push({ path: "/languages/langarena", slug: "lang-langarena" });
     }
     let issues: Vec<string> = [];
     for (const rt of routes) {
@@ -345,7 +391,7 @@ function main(): i64 {
     const resultsRoot = "../vok/bench/results";
     const hasCompare = sys.exists(`${resultsRoot}/db/clickbench.json`);
     if (hasCompare) {
-        for (const rel of ["db/clickbench.json", "db/tpch.json", "db/ssb.json", "db/olap.json", "db/records.json", "compiler/langarena.json"]) {
+        for (const rel of ["db/clickbench.json", "db/tpch.json", "db/ssb.json", "db/olap.json", "db/records.json", "compiler/langarena.json", "compiler/langarena/board.json"]) {
             void(Records.publish(bench.db.trusted(), string(sys.readFile(`${resultsRoot}/${rel}`)!), sys.time())!);
         }
     }

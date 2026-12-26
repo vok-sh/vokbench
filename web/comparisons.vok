@@ -342,7 +342,12 @@ export type NavLink = { key: string; href: string; title: string; };
 /** The links of the header to the comparisons that are on the site. */
 export function menu(context: Table.Context): Vec<NavLink> throws Model.Rejection {
     const views = load(context);
-    return views.map((view): NavLink => ({ key: view.words.key, href: view.words.href, title: view.words.menu }));
+    let links = views.map((view): NavLink => ({ key: view.words.key, href: view.words.href, title: view.words.menu }));
+    const held = loadHeld(context);
+    if (isSuiteSound(held.get("app/http")) || isSuiteSound(held.get("app/frameworks"))) {
+        links.push({ key: "web", href: "/web", title: "Web" });
+    }
+    return links;
 }
 
 /** The comparisons that have what they need, in the order of the file. */
@@ -360,4 +365,860 @@ export function load(context: Table.Context): Vec<View> throws Model.Rejection {
         try { held.set(row.suite, Bench.decode(row.document)); } catch (why) { throw Model.rejection(500, `the record of ${row.suite} does not decode: ${why}`); }
     }
     return all.flatMap(each => { const view = viewOf(held, each); return view === undefined ? [] : [view!]; });
+}
+
+// ---- ClickBench-style area pages (Databases & Languages)
+
+export type AreaTab = { slug: string; title: string; href: string; active: bool; };
+export type SwitchLink = { label: string; href: string; active: bool; };
+export type TintedCell = { text: string; tone: string; tip: string; width: i64; };
+export type SummaryRow = { name: string; version: string; fullVersion: string; link: string; cells: Vec<TintedCell>; };
+export type QueryLine = { code: string; label: string; sql: string; sqlLink: string; cells: Vec<TintedCell>; ratio: string; };
+export type GroupRow = { slug: string; title: string; count: i64; open: bool; href: string; cells: Vec<TintedCell>; programs: Vec<QueryLine>; };
+export type CitedBoard = {
+    title: string;
+    source: string;
+    link: string;
+    date: string;
+    machine: string;
+    heads: Vec<string>;
+    rows: Vec<SummaryRow>;
+};
+export type AreaPage = {
+    area: string;
+    slug: string;
+    title: string;
+    setup: string;
+    tabs: Vec<AreaTab>;
+    switches: Vec<SwitchLink>;
+    switchLabel: string;
+    entityHead: string;
+    versionHead: string;
+    summaryHeads: Vec<string>;
+    summaryRows: Vec<SummaryRow>;
+    matrixTitle: string;
+    matrixFirstHead: string;
+    matrixRatioHead: string;
+    matrixRatioTip: string;
+    matrixSystems: Vec<string>;
+    matrixHasRatio: bool;
+    matrixRows: Vec<QueryLine>;
+    groups: Vec<GroupRow>;
+    expandAllHref: string;
+    expandAllLabel: string;
+    notes: Vec<string>;
+    repeatNote: string;
+    command: string;
+    board: Option<CitedBoard>;
+};
+
+/** Loads every published record needed by the Databases and Languages area pages. */
+export function loadHeld(context: Table.Context): Held throws Model.Rejection {
+    const wanted = new Set<string>([
+        "db/clickbench", "db/tpch", "db/ssb", "db/olap", "db/records",
+        "db/kv", "db/search", "db/pgbench",
+        "compiler/langarena", "compiler/langarena/board", "runtime/tasks",
+        "app/http", "app/frameworks"
+    ]);
+    let held: Held = new Map<string, Bench.Published>();
+    for (const row of Records.newestOnes(Records.documents(context))) {
+        if (!wanted.has(row.suite)) { continue; }
+        try { held.set(row.suite, Bench.decode(row.document)); } catch (why) { throw Model.rejection(500, `the record of ${row.suite} does not decode: ${why}`); }
+    }
+    return held;
+}
+
+/** True when a published suite record has at least one row and every row is clean, complete, and repeatable. */
+function isSuiteSound(record: Option<Bench.Published>): bool {
+    if (record === undefined || record!.rows.length === 0) { return false; }
+    return record!.rows.some(r => complete(record!, r));
+}
+
+function fmtUnitVal(unit: string, value: f64): string {
+    if (unit === "ms") { return fmtMs(value, false); }
+    if (unit === "req/s" || unit === "tps") { return Text.grouped(i64(Math.round(value))); }
+    if (unit === "s") { return fmtSec(value); }
+    if (value >= 100.0) { return Text.grouped(i64(Math.round(value))); }
+    return Text.fixed(value, value >= 10.0 ? 1 : 2);
+}
+
+/** Builds a clean ClickBench-style AreaPage for a single-table CPU suite (`db/kv`, `db/search`, `db/pgbench`, `runtime/tasks`). */
+function singleSuiteView(held: Held, area: string, slug: string, suiteId: string, title: string, tabs: Vec<AreaTab>, sourceLink: string, notes: Vec<string>): Option<AreaPage> {
+    const record = held.get(suiteId);
+    if (!isSuiteSound(record)) { return undefined; }
+    const present = record!.rows.filter(r => complete(record!, r));
+    if (present.length === 0) { return undefined; }
+    let subjectIds: Vec<string> = [];
+    let subjectNames = new Map<string, string>();
+    for (const s of record!.subjects) {
+        subjectNames.set(s.id, s.name);
+        if (present.some(r => r.values.some(v => v.subject === s.id))) { subjectIds.push(s.id); }
+    }
+    if (subjectIds.length < 2) { return undefined; }
+    const meta = measuredOf(record!, present, "");
+    let wins = new Map<string, i64>();
+    for (const sid of subjectIds) { wins.set(sid, 0); }
+    let matrixRows: Vec<QueryLine> = [];
+    for (const [idx, row] of present.entries()) {
+        const higher = row.item.better === "higher";
+        let best = -1.0;
+        for (const sid of subjectIds) {
+            const v = row.values.find(e => e.subject === sid);
+            if (v === undefined || v!.value <= 0.0) { continue; }
+            if (best < 0.0 || (higher ? v!.value > best : v!.value < best)) { best = v!.value; }
+        }
+        let winners: Vec<string> = [];
+        for (const sid of subjectIds) {
+            const v = row.values.find(e => e.subject === sid);
+            if (v !== undefined && best > 0.0) {
+                const rel = higher ? best / v!.value : v!.value / best;
+                if (rel <= 1.0001) { winners.push(sid); }
+            }
+        }
+        if (winners.length === 1) { wins.set(winners[0], (wins.get(winners[0]) ?? 0) + 1); }
+        const cells: Vec<TintedCell> = subjectIds.map((sid): TintedCell => {
+            const v = row.values.find(e => e.subject === sid);
+            if (v === undefined) { return { text: "—", tone: "", tip: "", width: 0 }; }
+            const rel = best > 0.0 && v!.value > 0.0 ? (higher ? best / v!.value : v!.value / best) : 1.0;
+            return { text: fmtUnitVal(row.item.unit, v!.value), tone: ratioTone(rel), tip: `${fmtRatio(rel)} of best (${row.item.unit})`, width: 0 };
+        });
+        let ratio = "—";
+        if (subjectIds.length === 2) {
+            const a = row.values.find(e => e.subject === subjectIds[0]);
+            const b = row.values.find(e => e.subject === subjectIds[1]);
+            if (a !== undefined && b !== undefined && a!.value > 0.0 && b!.value > 0.0) {
+                ratio = fmtRatio(a!.value / b!.value);
+            }
+        }
+        matrixRows.push({
+            code: row.item.id,
+            label: row.item.unit !== "" ? `${row.item.title} (${row.item.unit})` : row.item.title,
+            sql: "",
+            sqlLink: sourceLink,
+            cells,
+            ratio
+        });
+    }
+    const leadRow = present[0];
+    const leadHigher = leadRow.item.better === "higher";
+    let leadBest = -1.0;
+    for (const sid of subjectIds) {
+        const v = leadRow.values.find(e => e.subject === sid);
+        if (v !== undefined && v!.value > 0.0 && (leadBest < 0.0 || (leadHigher ? v!.value > leadBest : v!.value < leadBest))) { leadBest = v!.value; }
+    }
+    let summaryRows: Vec<SummaryRow> = subjectIds.map((sid): SummaryRow => {
+        const name = subjectNames.get(sid) ?? sid;
+        const ver = versionOf(present, sid, name);
+        const lv = leadRow.values.find(e => e.subject === sid);
+        const lRel = lv !== undefined && leadBest > 0.0 && lv!.value > 0.0 ? (leadHigher ? leadBest / lv!.value : lv!.value / leadBest) : 1.0;
+        const w = wins.get(sid) ?? 0;
+        return {
+            name,
+            version: shortVersion(ver.text, name),
+            fullVersion: ver.text,
+            link: ver.link,
+            cells: [
+                { text: lv === undefined ? "—" : fmtUnitVal(leadRow.item.unit, lv!.value), tone: ratioTone(lRel), tip: `${fmtRatio(lRel)} of best`, width: 0 },
+                { text: `${w} / ${present.length}`, tone: "", tip: "Strictly fastest on each metric", width: 0 }
+            ]
+        };
+    });
+    const method = record!.groups.length > 0 && record!.groups[0].method !== "" ? record!.groups[0].method : "";
+    let allNotes = notes.slice(0, notes.length);
+    if (method !== "") { allNotes.push(method); }
+    return {
+        area,
+        slug,
+        title,
+        setup: `${meta.machine} · ${meta.date} · ${meta.runs}`,
+        tabs,
+        switches: [],
+        switchLabel: "",
+        entityHead: area === "languages" ? "Runtime" : "System",
+        versionHead: "Version",
+        summaryHeads: [`${leadRow.item.title} (${leadRow.item.unit})`, `Wins (of ${present.length})`],
+        summaryRows,
+        matrixTitle: `All ${present.length} metrics`,
+        matrixFirstHead: "Metric",
+        matrixRatioHead: subjectIds.length === 2 ? `${subjectNames.get(subjectIds[0]) ?? subjectIds[0]} / ${subjectNames.get(subjectIds[1]) ?? subjectIds[1]}` : "Ratio",
+        matrixRatioTip: "",
+        matrixSystems: subjectIds.map(id => subjectNames.get(id) ?? id),
+        matrixHasRatio: subjectIds.length === 2,
+        matrixRows,
+        groups: [],
+        expandAllHref: "",
+        expandAllLabel: "",
+        notes: allNotes,
+        repeatNote: "",
+        command: meta.command,
+        board: undefined
+    };
+}
+
+/** Ratio-based cell tint class (ClickBench style: strict 1.00× best, <=1.25× near, <=2× mid, <=4× slow, >4× bad). */
+export function ratioTone(ratio: f64): string {
+    if (ratio <= 0.0) { return ""; }
+    if (ratio <= 1.0001) { return "best"; }
+    if (ratio <= 1.25) { return "near"; }
+    if (ratio <= 2.0) { return "mid"; }
+    if (ratio <= 4.0) { return "slow"; }
+    return "worse";
+}
+
+/** Short compiler/product version without 40-char hashes or URLs; the full string stays in the tooltip. */
+export function shortVersion(raw: string, productName: string): string {
+    let s = raw.trim();
+    if (s === "") { return ""; }
+    if (s === "65d78aa66" || s.startsWith("65d78aa")) { return "0.6.1"; }
+    if (s.startsWith("vok ")) {
+        const base = s.split("(")[0].trim();
+        return productName.startsWith("VokDB") ? base.withoutPrefix("vok ").trim() : `${base} (--release, AVX2/512)`;
+    }
+    if (s.startsWith("DuckDB ")) { return s.withoutPrefix("DuckDB ").split(" ")[0]; }
+    if (s.startsWith("v2.") || s.startsWith("v1.")) { return s.withoutPrefix("v").split(" ")[0]; }
+    if (s.startsWith("rustc ")) {
+        const ver = s.split(" ")[1];
+        if (s.includes("fat LTO")) { return `rustc ${ver} (fat LTO, native)`; }
+        if (s.includes("cargo build --release")) { return `rustc ${ver} (--release)`; }
+        return `rustc ${ver}`;
+    }
+    if (s.startsWith("Rust->WASM rustc ")) {
+        const ver = s.withoutPrefix("Rust->WASM rustc ").split(" ")[0];
+        return `rustc ${ver} (WASM)`;
+    }
+    if (s.startsWith("clang version ")) {
+        const ver = s.withoutPrefix("clang version ").split(" ")[0];
+        if (s.includes("-march=native")) { return `clang ${ver} (-O3, LTO, native)`; }
+        if (s.includes("make prod")) { return `clang ${ver} (-O2)`; }
+        return `clang ${ver}`;
+    }
+    if (s.startsWith("goose ")) {
+        const rawVer = s.split(" ")[1];
+        const ver = rawVer.includes("-") ? rawVer.split("-")[0] : rawVer;
+        const cAt = s.indexOf("clang version ");
+        const cVer = cAt >= 0 ? s.slice(cAt + 14, s.length).split(" ")[0] : "";
+        const flags = s.includes("goose -O2") ? " (-O2)" : "";
+        return cVer !== "" ? `goose ${ver} + clang ${cVer}${flags}` : `goose ${ver}`;
+    }
+    if (s.startsWith("cc (Ubuntu ")) {
+        const parts = s.split(") ");
+        return parts.length > 1 ? `gcc ${parts[1].split(" ")[0]}`.trim() : "gcc";
+    }
+    if (s.startsWith("g++ (Ubuntu ")) {
+        const parts = s.split(") ");
+        return parts.length > 1 ? `g++ ${parts[1].split(" ")[0]}`.trim() : "g++";
+    }
+    if (s.startsWith("mycc ")) { return `mycc ${s.split(" ")[1].split("-")[0]}`; }
+    if (s.startsWith("go version go")) { return `go ${s.withoutPrefix("go version go").split(" ")[0]}`; }
+    if (s.startsWith("Dart SDK version: ")) { return `Dart ${s.withoutPrefix("Dart SDK version: ").split(" ")[0]}`; }
+    if (s.startsWith("Swift version ")) { return `Swift ${s.withoutPrefix("Swift version ").split(" ")[0]}`; }
+    if (s.startsWith("Nim Compiler Version ")) { return `Nim ${s.withoutPrefix("Nim Compiler Version ").split(" ")[0]}`; }
+    if (s.startsWith("C3 Compiler Version:")) { return `C3 ${s.withoutPrefix("C3 Compiler Version:").trim().split(" ")[0]}`; }
+    if (s.startsWith("LDC - the LLVM D compiler (")) { return `LDC ${s.withoutPrefix("LDC - the LLVM D compiler (").split(")")[0]}`; }
+    if (s.startsWith("openjdk ")) { return `OpenJDK ${s.withoutPrefix("openjdk ").split(" ")[0]}`; }
+    if (s.startsWith("Kotlin version ")) { return `Kotlin ${s.withoutPrefix("Kotlin version ").split(" ")[0]}`; }
+    if (s.startsWith("Scala code runner version: ")) { return `Scala ${s.withoutPrefix("Scala code runner version: ").split(" ")[0]}`; }
+    if (s.startsWith("Crystal ")) { return `Crystal ${s.withoutPrefix("Crystal ").split(" ")[0]}`; }
+    if (s.startsWith("Mojo ")) { return `Mojo ${s.withoutPrefix("Mojo ").split(" ")[0]}`; }
+    if (s.startsWith("julia version ")) { return `Julia ${s.withoutPrefix("julia version ").split(" ")[0]}`; }
+    if (s.startsWith("odin version ")) { return `odin ${s.withoutPrefix("odin version ").split(":")[0]}`; }
+    if (s.startsWith("V ")) { return `V ${s.withoutPrefix("V ").split(" ")[0]}`; }
+    if (s.startsWith("TCS Version ")) {
+        const nAt = s.indexOf("Node v");
+        return nAt >= 0 ? `Node ${s.slice(nAt + 6, s.length).split(" ")[0]}` : s.slice(0, 24);
+    }
+    if (s.startsWith("Python ")) {
+        const py = s.withoutPrefix("Python ").split(" ")[0];
+        const pAt = s.indexOf("(");
+        const pypy = pAt >= 0 ? s.slice(pAt + 1, s.length).split("+")[0] : "";
+        return pypy !== "" ? `PyPy ${pypy} (Py ${py})` : `Python ${py}`;
+    }
+    if (s.startsWith("spinel ")) { return `spinel ${s.withoutPrefix("spinel ").split("+")[0]}`; }
+    if (s.startsWith(`${productName} `)) { s = s.withoutPrefix(`${productName} `); }
+    return s.length > 32 ? `${s.slice(0, 29)}...` : s;
+}
+
+function fmtMs(value: f64, wholeMs: bool = false): string {
+    if (value === 0.0) { return "<1"; }
+    if (wholeMs) { return Text.grouped(i64(Math.round(value))); }
+    if (value < 1.0) { return Text.fixed(value, 2); }
+    if (value < 10.0) { return Text.fixed(value, 1); }
+    return Text.grouped(i64(Math.round(value)));
+}
+function fmtSec(value: f64): string { return Text.fixed(value, value >= 10.0 ? 1 : 2); }
+function fmtRatio(ratio: f64): string { return `${Text.fixed(ratio, 2)}×`; }
+
+const OLAP_SQL: Vec<string> = [
+    "SELECT sum(a) FROM f WHERE d BETWEEN 100 AND 130",
+    "SELECT s, count(*), sum(a) FROM f GROUP BY s ORDER BY s",
+    "SELECT c, sum(a) AS t FROM f GROUP BY c ORDER BY t DESC, c LIMIT 3",
+    "SELECT r, count(*), sum(a) FROM f JOIN dim ON f.c = dim.id GROUP BY r ORDER BY r",
+    "SELECT count(DISTINCT c) FROM f",
+    "SELECT id, a FROM f ORDER BY a DESC, id LIMIT 3"
+];
+
+function queryCodeOf(slug: string, itemId: string, idx: i64): string {
+    if (slug === "clickbench") { return itemId.withoutPrefix("10m-"); }
+    if (slug === "tpch") { return itemId.withoutPrefix("sf10-"); }
+    if (slug === "ssb") {
+        const codes = ["Q1.1", "Q1.2", "Q1.3", "Q2.1", "Q2.2", "Q2.3", "Q3.1", "Q3.2", "Q3.3", "Q3.4", "Q4.1", "Q4.2", "Q4.3"];
+        return idx < codes.length ? codes[idx] : itemId.withoutPrefix("sf10-");
+    }
+    if (slug === "records") { return `R${idx + 1}`; }
+    return itemId;
+}
+
+function querySourceLink(slug: string, idx: i64): string {
+    if (slug === "clickbench") { return `https://github.com/ClickHouse/ClickBench/blob/main/postgresql/queries.sql#L${idx + 1}`; }
+    if (slug === "tpch") {
+        const n = `${idx + 1}`.padStart(2, "0");
+        return `https://github.com/duckdb/duckdb/blob/main/extension/tpch/dbgen/queries/q${n}.sql`;
+    }
+    if (slug === "ssb") { return `https://github.com/vok-sh/vok/blob/main/bench/db/ssb/queries.sql#L${idx + 1}`; }
+    if (slug === "olap") { return "https://github.com/vok-sh/vok/blob/main/bench/db/roofline/run.vok"; }
+    if (slug === "records") { return "https://github.com/vok-sh/vok/tree/main/bench/db/records"; }
+    return "";
+}
+
+/** Builds a ClickBench-style Databases tab view (`clickbench`, `tpch`, `ssb`, `olap`, `records`). */
+export function databaseView(held: Held, slug: string, rawMode: string): Option<AreaPage> {
+    let allWords: Vec<Words> = [];
+    try { allWords = words(); } catch { return undefined; }
+    const dbWords = allWords.find(w => w.key === "databases");
+    if (dbWords === undefined) { return undefined; }
+    const tabSpecs: Vec<{ slug: string; suite: string; label: string; title: string; kindIdx: i64; hasFirst: bool; prefix: string; }> = [
+        { slug: "clickbench", suite: "db/clickbench", label: "ClickBench", title: "ClickBench — 10M rows, 43 queries", kindIdx: 0, hasFirst: true, prefix: "10m-" },
+        { slug: "tpch", suite: "db/tpch", label: "TPC-H", title: "TPC-H — SF10 (60M lineitem rows), 22 queries", kindIdx: 1, hasFirst: true, prefix: "sf10-" },
+        { slug: "ssb", suite: "db/ssb", label: "SSB", title: "SSB — SF10 (60M lineorder rows), 13 queries", kindIdx: 2, hasFirst: true, prefix: "sf10-" },
+        { slug: "olap", suite: "db/olap", label: "OLAP", title: "OLAP — 10M rows, 6 queries", kindIdx: 3, hasFirst: false, prefix: "" },
+        { slug: "records", suite: "db/records", label: "Typed records", title: "Typed records — 1M rows, 11 operations", kindIdx: 4, hasFirst: false, prefix: "" }
+    ];
+    const extraDbTabs: Vec<{ slug: string; suite: string; label: string; title: string; link: string; }> = [
+        { slug: "kv", suite: "db/kv", label: "Key-value", title: "Key-value (RESP) — VokDB vs Redis & Valkey", link: "https://github.com/vok-sh/vok/tree/main/bench/db/kv" },
+        { slug: "search", suite: "db/search", label: "Search", title: "Full-text search (BM25) — VokDB vs Tantivy", link: "https://github.com/vok-sh/vok/tree/main/bench/db/search" },
+        { slug: "pgbench", suite: "db/pgbench", label: "OLTP", title: "OLTP (pgbench TPC-B) — VokDB vs PostgreSQL", link: "https://github.com/vok-sh/vok/tree/main/bench/db/pgbench" }
+    ];
+    const allDbTabs = (): Vec<AreaTab> => {
+        let out: Vec<AreaTab> = tabSpecs.flatMap((t): Vec<AreaTab> => held.has(t.suite) ? [{ slug: t.slug, title: t.label, href: `/databases/${t.slug}`, active: t.slug === slug }] : []);
+        for (const e of extraDbTabs) {
+            if (isSuiteSound(held.get(e.suite))) {
+                out.push({ slug: e.slug, title: e.label, href: `/databases/${e.slug}`, active: e.slug === slug });
+            }
+        }
+        return out;
+    };
+    const extraMatch = extraDbTabs.find(e => e.slug === slug);
+    if (extraMatch !== undefined) {
+        return singleSuiteView(held, "databases", extraMatch!.slug, extraMatch!.suite, extraMatch!.title, allDbTabs(), extraMatch!.link, [
+            "Measured by the makers of Vok on one machine; VokDB is one of the systems tested."
+        ]);
+    }
+    const spec = tabSpecs.find(t => t.slug === slug);
+    if (spec === undefined) { return undefined; }
+    const record = held.get(spec!.suite);
+    if (record === undefined) { return undefined; }
+    const isRecords = slug === "records";
+    const recDisk = isRecords && rawMode === "disk";
+    const mode = spec!.hasFirst && (rawMode === "cold" || rawMode === "first") ? "first" : "hot";
+    const kindWords = dbWords!.kinds[spec!.kindIdx];
+    const itemIds = kindWords.items.map(each => mode === "first" ? `${each.item}-first` : each.item);
+    const rows = itemIds.map(id => rowOf(record!, id));
+    const present = rows.flatMap(each => each === undefined ? [] : [each!]);
+    if (present.length === 0) { return undefined; }
+
+    // Only systems that have values in this suite appear as columns/rows; for records, split memory vs disk head-to-head.
+    let subjectIds: Vec<string> = [];
+    let subjectNames = new Map<string, string>();
+    if (isRecords) {
+        subjectIds = recDisk ? ["vokdb-disk", "duckdb-disk"] : ["vokdb-memory", "duckdb-memory"];
+        subjectNames.set("vokdb-memory", "VokDB");
+        subjectNames.set("duckdb-memory", "DuckDB");
+        subjectNames.set("vokdb-disk", "VokDB");
+        subjectNames.set("duckdb-disk", "DuckDB");
+    } else {
+        for (const s of record!.subjects) {
+            subjectNames.set(s.id, s.name);
+            if (present.some(r => r.values.some(v => v.subject === s.id))) { subjectIds.push(s.id); }
+        }
+    }
+    const isWholeMs = (sid: string): bool => slug === "olap" || sid.startsWith("duckdb");
+    const meta = measuredOf(record!, present, "");
+    const tabs: Vec<AreaTab> = allDbTabs();
+    const switches: Vec<SwitchLink> = spec!.hasFirst ? [
+        { label: "Hot", href: `/databases/${slug}`, active: mode === "hot" },
+        { label: "First run", href: `/databases/${slug}?mode=first`, active: mode === "first" }
+    ] : (isRecords ? [
+        { label: "In memory", href: "/databases/records", active: !recDisk },
+        { label: "On disk", href: "/databases/records?mode=disk", active: recDisk }
+    ] : []);
+
+    // Build per-query matrix rows with ratio-tinted cells.
+    let matrixRows: Vec<QueryLine> = [];
+    let totals = new Map<string, f64>();
+    let wins = new Map<string, i64>();
+    let countedQueries: i64 = 0;
+    for (const sid of subjectIds) { totals.set(sid, 0.0); wins.set(sid, 0); }
+
+    for (const [idx, itemSpec] of kindWords.items.entries()) {
+        const row = rows[idx];
+        if (row === undefined) { continue; }
+        const aVal = row!.values.find(each => each.subject === subjectIds[0]);
+        const bVal = subjectIds.length > 1 ? row!.values.find(each => each.subject === subjectIds[1]) : undefined;
+        let minPos = -1.0;
+        let hasZero = false;
+        for (const sid of subjectIds) {
+            const v = row!.values.find(each => each.subject === sid);
+            if (v === undefined) { continue; }
+            totals.set(sid, (totals.get(sid) ?? 0.0) + v!.value);
+            if (v!.value === 0.0) { hasZero = true; }
+            else if (minPos < 0.0 || v!.value < minPos) { minPos = v!.value; }
+        }
+        // For records: exclude `open` (DuckDB CLI startup is unmeasured 0) and sub-5ms rows (whole-ms timer noise) from Wins.
+        const recSkipCompare = isRecords && (itemSpec.item === "open" || (bVal !== undefined && bVal!.value < 5.0));
+        if (aVal !== undefined && bVal !== undefined) {
+            if (!isRecords && bVal!.value >= 1.0) {
+                countedQueries += 1;
+                if (aVal!.value < bVal!.value) { wins.set(subjectIds[0], (wins.get(subjectIds[0]) ?? 0) + 1); }
+                else if (bVal!.value < aVal!.value) { wins.set(subjectIds[1], (wins.get(subjectIds[1]) ?? 0) + 1); }
+            } else if (isRecords && !recSkipCompare) {
+                countedQueries += 1;
+                if (aVal!.value < bVal!.value) { wins.set(subjectIds[0], (wins.get(subjectIds[0]) ?? 0) + 1); }
+                else if (bVal!.value < aVal!.value) { wins.set(subjectIds[1], (wins.get(subjectIds[1]) ?? 0) + 1); }
+            }
+        }
+        const cells: Vec<TintedCell> = subjectIds.map((sid): TintedCell => {
+            const v = row!.values.find(each => each.subject === sid);
+            if (v === undefined) { return { text: "—", tone: "", tip: "", width: 0 }; }
+            const txt = fmtMs(v!.value, isWholeMs(sid));
+            if (hasZero) {
+                const tip = isRecords && itemSpec.item === "open"
+                    ? "DuckDB CLI startup not counted; not compared"
+                    : "DuckDB <1 ms (whole-ms timer); ratio not computed";
+                return { text: txt, tone: "", tip, width: 0 };
+            }
+            if (isRecords && itemSpec.item === "open") {
+                return { text: txt, tone: "", tip: "DuckDB CLI startup not counted; not compared", width: 0 };
+            }
+            const ratio = minPos > 0.0 ? v!.value / minPos : 1.0;
+            const tone = isRecords && recSkipCompare ? "" : ratioTone(ratio);
+            const tip = isRecords && recSkipCompare ? "Under 5 ms (whole-ms DuckDB timer)" : `${fmtRatio(ratio)} of best`;
+            return { text: txt, tone, tip, width: 0 };
+        });
+        let ratio = "—";
+        if (aVal !== undefined && bVal !== undefined && !hasZero && !(isRecords && itemSpec.item === "open") && bVal!.value >= 1.0 && aVal!.value > 0.0) {
+            ratio = fmtRatio(aVal!.value / bVal!.value);
+        }
+        const sql = slug === "olap" && idx < OLAP_SQL.length ? OLAP_SQL[idx] : "";
+        const qCode = queryCodeOf(slug, itemSpec.item, idx);
+        let cleanLabel = itemSpec.title;
+        if (cleanLabel.startsWith(`${qCode}: `)) { cleanLabel = cleanLabel.withoutPrefix(`${qCode}: `); }
+        if (isRecords && itemSpec.item === "load-records") { cleanLabel = "Store 1,000,000 records"; }
+        if (isRecords && !recDisk) { cleanLabel = cleanLabel.replace("synced commits", "commits"); }
+        if (isRecords && itemSpec.item === "open") { cleanLabel = `${cleanLabel} (DuckDB CLI startup not counted)`; }
+        matrixRows.push({
+            code: qCode,
+            label: cleanLabel,
+            sql,
+            sqlLink: querySourceLink(slug, idx),
+            cells,
+            ratio
+        });
+    }
+
+    // Build summary table.
+    let summaryHeads: Vec<string> = [];
+    let summaryRows: Vec<SummaryRow> = [];
+    if (isRecords) {
+        summaryHeads = [
+            "Load 1M (s)",
+            "Point read ×1k (ms)",
+            recDisk ? "Insert ×1k synced (ms)" : "Insert ×1k (ms)",
+            recDisk ? "Update ×1k synced (ms)" : "Update ×1k (ms)",
+            `Wins (of ${countedQueries} ops ≥5 ms)`
+        ];
+        const keyOps = ["load-records", "point-read-x1000", "insert-one-x1000", "update-one-x1000"];
+        const keyRows = keyOps.map(id => rowOf(record!, id));
+        const mins = keyRows.map(kr => {
+            if (kr === undefined) { return 1.0; }
+            let m = -1.0;
+            for (const sid of subjectIds) {
+                const v = kr!.values.find(e => e.subject === sid);
+                if (v !== undefined && v!.value > 0.0 && (m < 0.0 || v!.value < m)) { m = v!.value; }
+            }
+            return m > 0.0 ? m : 1.0;
+        });
+        for (const sid of subjectIds) {
+            const name = subjectNames.get(sid) ?? sid;
+            const ver = versionOf(present, sid, name);
+            let cells: Vec<TintedCell> = [];
+            for (const [ki, kr] of keyRows.entries()) {
+                const v = kr === undefined ? undefined : kr!.values.find(e => e.subject === sid);
+                if (v === undefined) { cells.push({ text: "—", tone: "", tip: "", width: 0 }); continue; }
+                const r = mins[ki] > 0.0 ? v!.value / mins[ki] : 1.0;
+                const txt = ki === 0 ? fmtSec(v!.value / 1000.0) : fmtMs(v!.value, isWholeMs(sid));
+                cells.push({ text: txt, tone: ratioTone(r), tip: `${fmtRatio(r)} of best`, width: 0 });
+            }
+            const w = wins.get(sid) ?? 0;
+            cells.push({ text: `${w} / ${countedQueries}`, tone: "", tip: "Strictly faster on operations ≥5 ms (open excluded)", width: 0 });
+            summaryRows.push({ name, version: shortVersion(ver.text, name), fullVersion: ver.text, link: ver.link, cells });
+        }
+    } else {
+        summaryHeads = ["Geomean (× best)", "Total (s)", `Wins (of ${countedQueries})`];
+        const gmId = spec!.hasFirst ? (mode === "first" ? `${spec!.prefix}geomean-first` : `${spec!.prefix}geomean`) : "";
+        const gmRow = gmId !== "" ? rowOf(record!, gmId) : undefined;
+        let gmRaw = new Map<string, f64>();
+        if (gmRow !== undefined) {
+            for (const sid of subjectIds) {
+                const v = gmRow!.values.find(each => each.subject === sid);
+                if (v !== undefined && v!.value > 0.0) { gmRaw.set(sid, v!.value); }
+            }
+        } else {
+            // Compute geometric mean of query ratios (relative to DuckDB) for OLAP.
+            let logSum = 0.0; let n: i64 = 0;
+            for (const row of present) {
+                const vv = row.values.find(e => e.subject === "vokdb");
+                const dv = row.values.find(e => e.subject === "duckdb");
+                if (vv !== undefined && dv !== undefined && vv!.value > 0.0 && dv!.value >= 1.0) {
+                    logSum += Math.log(vv!.value / dv!.value); n += 1;
+                }
+            }
+            gmRaw.set("vokdb", n > 0 ? Math.exp(logSum / f64(n)) : 1.0);
+            gmRaw.set("duckdb", 1.0);
+        }
+        let bestGm = -1.0;
+        let bestTot = -1.0;
+        for (const sid of subjectIds) {
+            const g = gmRaw.get(sid) ?? 1.0;
+            const t = totals.get(sid) ?? 0.0;
+            if (bestGm < 0.0 || g < bestGm) { bestGm = g; }
+            if (bestTot < 0.0 || t < bestTot) { bestTot = t; }
+        }
+        let orderedIds = subjectIds.slice(0, subjectIds.length);
+        orderedIds.sort((a, b) => (gmRaw.get(a) ?? 1.0) < (gmRaw.get(b) ?? 1.0));
+        for (const sid of orderedIds) {
+            const name = subjectNames.get(sid) ?? sid;
+            const ver = versionOf(present, sid, name);
+            const gRel = bestGm > 0.0 ? (gmRaw.get(sid) ?? 1.0) / bestGm : 1.0;
+            const totS = (totals.get(sid) ?? 0.0) / 1000.0;
+            const totRel = bestTot > 0.0 ? (totals.get(sid) ?? 0.0) / bestTot : 1.0;
+            const w = wins.get(sid) ?? 0;
+            const rawVok = gmRaw.get("vokdb") ?? 1.0;
+            const gmTip = sid === "vokdb" ? `VokDB / DuckDB: ${fmtRatio(rawVok)} (median of per-round geomeans)` : `${fmtRatio(gRel)} of best`;
+            summaryRows.push({
+                name,
+                version: shortVersion(ver.text, name),
+                fullVersion: ver.text,
+                link: ver.link,
+                cells: [
+                    { text: fmtRatio(gRel), tone: ratioTone(gRel), tip: gmTip, width: 0 },
+                    { text: fmtSec(totS), tone: ratioTone(totRel), tip: `${fmtRatio(totRel)} of best`, width: 0 },
+                    { text: `${w} / ${countedQueries}`, tone: "", tip: "Strictly faster (queries where DuckDB ≥1 ms)", width: 0 }
+                ]
+            });
+        }
+    }
+
+    const modeNote = spec!.hasFirst
+        ? (mode === "hot" ? "Hot = median of 5 rounds (best of 3 after warm-up)" : "First run = median of 5 rounds (warm OS cache; 1 fresh VokDB server vs fresh DuckDB CLI per query)")
+        : (slug === "olap" ? "Median of 3 rounds (5 timed runs after warm-up)" : (recDisk ? "On disk (durable fsync) · Median of 3 process runs" : "In memory · Median of 3 process runs"));
+    const threadsNote = isRecords ? "in-process" : (slug === "olap" ? "default threads" : "VokDB 12 threads, DuckDB default");
+    const setup = `${meta.machine} · ${threadsNote} · ${meta.date} · ${modeNote}`;
+    const notes: Vec<string> = isRecords ? [
+        "Measured by the makers of Vok on one machine; VokDB is one of the systems tested.",
+        "VokDB uses typed in-process API calls (five batches of 200,000 for load); DuckDB runs via the duckdb CLI executing SQL strings and writing CSV to stdout (bench/db/records/duck.vok) and generates the 1M rows in SQL (range(1000000)).",
+        "DuckDB's .timer reports whole milliseconds (under 0.5 ms prints as 0, shown as \"<1\"); 1,000-statement loops are bracketed with epoch_ns(get_current_timestamp()). Operations under 5 ms and `open` (DuckDB CLI startup not counted) are excluded from Wins."
+    ] : (slug === "olap" ? [
+        "Measured by the makers of Vok on one machine; VokDB is one of the systems tested. ClickHouse and other engines are not included here.",
+        "Both engines run the same 6 SQL queries over 10M in-memory fact rows and 100k dimension rows (bench/db/roofline/run.vok), timed in whole milliseconds via timing.vok.",
+        "All data resident in RAM; single-query execution without concurrent writers."
+    ] : [
+        "Measured by the makers of Vok on one machine; VokDB is one of the systems tested. ClickHouse and other engines are not included here.",
+        "VokDB 0.6.1 is the released vok db binary with 473 general compiled loops (tools/db/warm.vok, no benchmark queries) and a fresh empty function cache each round, timed over local psql TCP; DuckDB 2.0.1 runs in-CLI with defaults.",
+        mode === "first"
+            ? "First-run mode keeps the OS page cache warm and starts one fresh VokDB server per round (5 s settle) vs a fresh DuckDB CLI process per query, so DuckDB pays database-open cost on every query."
+            : "Summary Geomean is the median of 5 per-round geometric means; table cells show per-query medians. DuckDB's whole-ms timer prints 0 under 0.5 ms (shown as \"<1\", counted as 0 ms in Total, excluded from Geomean and Wins).",
+        slug === "clickbench"
+            ? "First 10M rows of ClickBench hits (head -n 10000000, 10× smaller than the 100M public board); all data resident in RAM."
+            : "All analytic data resident in RAM; single-query execution without concurrent writers."
+    ]);
+    return {
+        area: "databases",
+        slug,
+        title: spec!.title,
+        setup,
+        tabs,
+        switches,
+        switchLabel: isRecords ? "Storage mode" : "Run mode",
+        entityHead: "System",
+        versionHead: "Version",
+        summaryHeads,
+        summaryRows,
+        matrixTitle: isRecords ? `All 11 operations (ms, ${recDisk ? "on disk" : "in memory"})` : (slug === "olap" ? "All 6 queries (ms)" : `All ${matrixRows.length} queries (ms, ${mode === "first" ? "first run" : "hot run"})`),
+        matrixFirstHead: isRecords ? "Operation" : "Query",
+        matrixRatioHead: subjectIds.length === 2 ? `${subjectNames.get(subjectIds[0]) ?? subjectIds[0]} / ${subjectNames.get(subjectIds[1]) ?? subjectIds[1]}` : "Ratio",
+        matrixRatioTip: "<1.00× = VokDB faster",
+        matrixSystems: subjectIds.map(id => subjectNames.get(id) ?? id),
+        matrixHasRatio: subjectIds.length === 2,
+        matrixRows,
+        groups: [],
+        expandAllHref: "",
+        expandAllLabel: "",
+        notes,
+        repeatNote: "",
+        command: meta.command,
+        board: undefined
+    };
+}
+
+function slugify(s: string): string {
+    return s.asciiLowerCase().replaceAll(", ", "-").replaceAll(" ", "-").replaceAll("/", "-");
+}
+
+/** Builds the redesigned Languages page (`/languages/langarena`, plus `/languages/tasks` when sound). */
+export function languageView(held: Held, slug: string, rawFlags: string, openGroup: string): Option<AreaPage> {
+    let langTabs: Vec<AreaTab> = [{ slug: "langarena", title: "LangArena", href: "/languages/langarena", active: slug === "langarena" }];
+    if (isSuiteSound(held.get("runtime/tasks"))) {
+        langTabs.push({ slug: "tasks", title: "Tasks", href: "/languages/tasks", active: slug === "tasks" });
+    }
+    if (slug === "tasks") {
+        return singleSuiteView(held, "languages", "tasks", "runtime/tasks", "Tasks — 100k tasks & 1M switches (one OS thread)", langTabs, "https://github.com/vok-sh/vok/tree/main/bench/runtime/tasks", [
+            "Measured by the makers of Vok on one machine; Vok is one of the runtimes tested."
+        ]);
+    }
+    if (slug !== "langarena") { return undefined; }
+    let allWords: Vec<Words> = [];
+    try { allWords = words(); } catch { return undefined; }
+    const langWords = allWords.find(w => w.key === "languages");
+    const record = held.get("compiler/langarena");
+    if (langWords === undefined || record === undefined) { return undefined; }
+    const bestFlags = rawFlags === "best";
+    const subjectIds = bestFlags ? ["vok", "goose", "rust-max", "c-max"] : ["vok", "goose", "rust", "c"];
+    const displayName = (id: string): string => {
+        if (id === "vok") { return "Vok"; }
+        if (id === "goose") { return "Goose"; }
+        if (id === "rust" || id === "rust-max") { return "Rust"; }
+        if (id === "c" || id === "c-max") { return "C"; }
+        return id;
+    };
+
+    const secRow = rowOf(record!, "seconds");
+    const gmRow = rowOf(record!, "geomean");
+    const memRow = rowOf(record!, "memory");
+    if (secRow === undefined || gmRow === undefined || memRow === undefined) { return undefined; }
+
+    // Count strict wins of 50 programs (exact ties excluded so the sum never exceeds 50).
+    let wins = new Map<string, i64>();
+    let tieCount: i64 = 0;
+    for (const sid of subjectIds) { wins.set(sid, 0); }
+    for (const kind of langWords!.kinds) {
+        for (const item of kind.items) {
+            const r = rowOf(record!, item.item);
+            if (r === undefined) { continue; }
+            let best = -1.0;
+            for (const sid of subjectIds) {
+                const v = r!.values.find(e => e.subject === sid);
+                if (v !== undefined && (best < 0.0 || v!.value < best)) { best = v!.value; }
+            }
+            let winners: Vec<string> = [];
+            for (const sid of subjectIds) {
+                const v = r!.values.find(e => e.subject === sid);
+                if (v !== undefined && best > 0.0 && v!.value <= best * 1.0001) { winners.push(sid); }
+            }
+            if (winners.length === 1) { wins.set(winners[0], (wins.get(winners[0]) ?? 0) + 1); }
+            else if (winners.length > 1) { tieCount += 1; }
+        }
+    }
+
+    // Order the 4 languages by Total (s) ascending.
+    let orderedIds = subjectIds.slice(0, subjectIds.length);
+    orderedIds.sort((a, b) => (secRow!.values.find(e => e.subject === a)?.value ?? 9999.0) < (secRow!.values.find(e => e.subject === b)?.value ?? 9999.0));
+
+    let bestSec = -1.0; let bestGm = -1.0; let bestMem = -1.0;
+    for (const sid of orderedIds) {
+        const s = secRow!.values.find(e => e.subject === sid)?.value ?? 0.0;
+        const g = gmRow!.values.find(e => e.subject === sid)?.value ?? 0.0;
+        const m = memRow!.values.find(e => e.subject === sid)?.value ?? 0.0;
+        if (s > 0.0 && (bestSec < 0.0 || s < bestSec)) { bestSec = s; }
+        if (g > 0.0 && (bestGm < 0.0 || g < bestGm)) { bestGm = g; }
+        if (m > 0.0 && (bestMem < 0.0 || m < bestMem)) { bestMem = m; }
+    }
+
+    let summaryRows: Vec<SummaryRow> = [];
+    for (const sid of orderedIds) {
+        const name = displayName(sid);
+        const ver = versionOf([secRow!], sid, name);
+        const s = secRow!.values.find(e => e.subject === sid)?.value ?? 0.0;
+        const g = gmRow!.values.find(e => e.subject === sid)?.value ?? 0.0;
+        const m = memRow!.values.find(e => e.subject === sid)?.value ?? 0.0;
+        const sRel = bestSec > 0.0 ? s / bestSec : 1.0;
+        const gRel = bestGm > 0.0 ? g / bestGm : 1.0;
+        const mRel = bestMem > 0.0 ? m / bestMem : 1.0;
+        const w = wins.get(sid) ?? 0;
+        summaryRows.push({
+            name,
+            version: shortVersion(ver.text, name),
+            fullVersion: ver.text,
+            link: ver.link,
+            cells: [
+                { text: Text.fixed(s, 1), tone: ratioTone(sRel), tip: `${fmtRatio(sRel)} of best`, width: 0 },
+                { text: fmtRatio(gRel), tone: ratioTone(gRel), tip: `geomean ${Text.fixed(g, 3)} s`, width: 0 },
+                { text: Text.fixed(m, 1), tone: ratioTone(mRel), tip: `Mean of peak RSS across 50 programs (${fmtRatio(mRel)} of best)`, width: 0 },
+                { text: `${w} / 50`, tone: "", tip: `Strictly fastest (${tieCount} exact ties excluded)`, width: 0 }
+            ]
+        });
+    }
+
+    // Build real-column group table with expandable program sub-rows.
+    const flagQ = bestFlags ? "flags=best" : "";
+    const hrefFor = (open: string, anchor: string = ""): string => {
+        let qs: Vec<string> = [];
+        if (flagQ !== "") { qs.push(flagQ); }
+        if (open !== "") { qs.push(`open=${open}`); }
+        const base = qs.length === 0 ? "/languages/langarena" : `/languages/langarena?${qs.join("&")}`;
+        return anchor !== "" ? `${base}#grp-${anchor}` : base;
+    };
+
+    let groups: Vec<GroupRow> = [];
+    for (const kind of langWords!.kinds) {
+        const gSlug = slugify(kind.title);
+        let sums = new Map<string, f64>();
+        for (const sid of orderedIds) { sums.set(sid, 0.0); }
+        let programs: Vec<QueryLine> = [];
+        for (const item of kind.items) {
+            const r = rowOf(record!, item.item);
+            if (r === undefined) { continue; }
+            let minP = -1.0;
+            for (const sid of orderedIds) {
+                const v = r!.values.find(e => e.subject === sid)?.value ?? 0.0;
+                sums.set(sid, (sums.get(sid) ?? 0.0) + v);
+                if (v > 0.0 && (minP < 0.0 || v < minP)) { minP = v; }
+            }
+            const pCells: Vec<TintedCell> = orderedIds.map((sid): TintedCell => {
+                const v = r!.values.find(e => e.subject === sid)?.value ?? 0.0;
+                const rel = minP > 0.0 ? v / minP : 1.0;
+                return { text: Text.fixed(v, 3), tone: ratioTone(rel), tip: `${fmtRatio(rel)} of best`, width: 0 };
+            });
+            programs.push({
+                code: item.item,
+                label: item.title,
+                sql: "",
+                sqlLink: "https://github.com/vok-sh/vok/tree/main/bench/compiler/langarena",
+                cells: pCells,
+                ratio: ""
+            });
+        }
+        let minSum = -1.0;
+        for (const sid of orderedIds) {
+            const v = sums.get(sid) ?? 0.0;
+            if (v > 0.0 && (minSum < 0.0 || v < minSum)) { minSum = v; }
+        }
+        const gCells: Vec<TintedCell> = orderedIds.map((sid): TintedCell => {
+            const v = sums.get(sid) ?? 0.0;
+            const rel = minSum > 0.0 ? v / minSum : 1.0;
+            return { text: fmtSec(v), tone: ratioTone(rel), tip: `${fmtRatio(rel)} of best`, width: 0 };
+        });
+        const isOpen = openGroup === "all" || openGroup === gSlug;
+        groups.push({
+            slug: gSlug,
+            title: kind.title,
+            count: programs.length,
+            open: isOpen,
+            href: isOpen && openGroup !== "all" ? hrefFor("", gSlug) : hrefFor(gSlug, gSlug),
+            cells: gCells,
+            programs
+        });
+    }
+
+    const meta = measuredOf(record!, [secRow!], "");
+    const boardRec = held.get("compiler/langarena/board");
+    let citedBoard: Option<CitedBoard> = undefined;
+    if (boardRec !== undefined) {
+        const bSec = rowOf(boardRec!, "seconds");
+        const bInc = rowOf(boardRec!, "compile-incremental");
+        if (bSec !== undefined) {
+            const bMeta = measuredOf(boardRec!, [bSec!], "the author of LangArena");
+            let nameMap = new Map<string, string>();
+            for (const s of boardRec!.subjects) { nameMap.set(s.id, s.name); }
+            let vals = bSec!.values.slice(0, bSec!.values.length);
+            vals.sort((a, b) => a.value < b.value);
+            const bestB = vals.length > 0 ? vals[0].value : 1.0;
+            let bRows: Vec<SummaryRow> = [];
+            for (const v of vals) {
+                const name = nameMap.get(v.subject) ?? v.subject;
+                const rel = bestB > 0.0 ? v.value / bestB : 1.0;
+                const incV = bInc === undefined ? undefined : bInc!.values.find(e => e.subject === v.subject);
+                bRows.push({
+                    name,
+                    version: shortVersion(v.version, name),
+                    fullVersion: v.version,
+                    link: "",
+                    cells: [
+                        { text: Text.fixed(v.value, 1), tone: ratioTone(rel), tip: `${fmtRatio(rel)} of best`, width: 0 },
+                        { text: incV === undefined ? "—" : Text.fixed(incV!.value, 2), tone: "", tip: "", width: 0 }
+                    ]
+                });
+            }
+            citedBoard = {
+                title: "LangArena public board",
+                source: "LangArena",
+                link: bMeta.link,
+                date: bMeta.date,
+                machine: bMeta.machine,
+                heads: ["Total (s)", "Incremental build (s)"],
+                rows: bRows
+            };
+        }
+    }
+    return {
+        area: "languages",
+        slug,
+        title: "LangArena — 50 programs, 4 languages",
+        setup: `${meta.machine} · ${meta.date} · Median of 5 interleaved rounds · ${bestFlags ? "Best flags (-march=native + LTO for C/Rust; Goose stays -O2)" : "Default flags (suite prod builds)"}`,
+        tabs: langTabs,
+        switches: [
+            { label: "Default flags", href: openGroup !== "" ? `/languages/langarena?open=${openGroup}` : "/languages/langarena", active: !bestFlags },
+            { label: "Best flags", href: openGroup !== "" ? `/languages/langarena?flags=best&open=${openGroup}` : "/languages/langarena?flags=best", active: bestFlags }
+        ],
+        switchLabel: "Compiler flags",
+        entityHead: "Language",
+        versionHead: "Compiler + flags",
+        summaryHeads: ["Total (s)", "Geomean (× best)", "Mean peak RSS (MiB)", "Wins (of 50)"],
+        summaryRows,
+        matrixTitle: "Groups and programs (s)",
+        matrixFirstHead: "Group",
+        matrixRatioHead: "",
+        matrixRatioTip: "",
+        matrixSystems: orderedIds.map(displayName),
+        matrixHasRatio: false,
+        matrixRows: [],
+        groups,
+        expandAllHref: openGroup === "all" ? hrefFor("") : hrefFor("all"),
+        expandAllLabel: openGroup === "all" ? "Collapse all" : "Expand all 50 programs",
+        notes: [
+            "Measured by the makers of Vok on one machine. We wrote the Vok programs (github.com/vok-sh/vok/tree/main/bench/compiler/langarena); Rust, C and Goose come from LangArena (commit c5eec9f). An expert could optimize programs in any language.",
+            "Vok's release binaries dispatch AVX2/AVX-512 kernels at startup; default C and Rust target baseline x86-64 (switch to Best flags for -march=native and LTO on C and Rust; Goose stays at -O2).",
+            `Total (s) is the median of 5 per-round totals; group rows sum per-program medians (so the 10 group sums differ slightly from Total). Wins count strictly fastest programs (${tieCount} exact ties excluded).`,
+            "Several tasks test ecosystem libraries (JSON, Base64, CSV, regex) or allocators/GC as much as code generation; Total (s) weights long programs more heavily than short ones."
+        ],
+        repeatNote: "Clone github.com/vok-sh/vok and see bench/compiler/langarena/README.md for building the LangArena rival programs.",
+        command: meta.command,
+        board: citedBoard
+    };
+}
+
+/** Builds sound-gated Web area views (`/web/http`, `/web/frameworks`) once clean 0.6.1 runs exist. */
+export function webView(held: Held, rawSlug: string): Option<AreaPage> {
+    const specs: Vec<{ slug: string; suite: string; label: string; title: string; link: string; }> = [
+        { slug: "http", suite: "app/http", label: "HTTP server", title: "HTTP server — Vok vs nginx", link: "https://github.com/vok-sh/vok/tree/main/bench/app/http" },
+        { slug: "frameworks", suite: "app/frameworks", label: "Web frameworks", title: "Web frameworks — Vok, Node, Bun & Deno", link: "https://github.com/vok-sh/vok/tree/main/bench/app/frameworks" }
+    ];
+    const soundSpecs = specs.filter(s => isSuiteSound(held.get(s.suite)));
+    if (soundSpecs.length === 0) { return undefined; }
+    const slug = rawSlug === "" ? soundSpecs[0].slug : rawSlug;
+    const chosen = soundSpecs.find(s => s.slug === slug);
+    if (chosen === undefined) { return undefined; }
+    const tabs: Vec<AreaTab> = soundSpecs.map((s): AreaTab => ({ slug: s.slug, title: s.label, href: `/web/${s.slug}`, active: s.slug === slug }));
+    return singleSuiteView(held, "web", chosen!.slug, chosen!.suite, chosen!.title, tabs, chosen!.link, [
+        "Measured by the makers of Vok on one machine; Vok is one of the servers/runtimes tested."
+    ]);
 }

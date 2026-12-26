@@ -101,7 +101,7 @@
     {
       "key": "languages",
       "menu": "Languages",
-      "href": "/compare/languages",
+      "href": "/languages",
       "suite": "compiler/langarena",
       "question": "Which language gives me the fastest program, and what memory does it need?",
       "about": "50 programs of LangArena",
@@ -433,7 +433,7 @@
     {
       "key": "databases",
       "menu": "Databases",
-      "href": "/compare/databases",
+      "href": "/databases",
       "suite": "db/clickbench",
       "question": "Which database is faster on ClickBench, TPC-H SF10, SSB SF10, OLAP and typed records?",
       "about": "ClickBench 10M, TPC-H SF10, SSB SF10, OLAP 10M, and typed records (1M rows)",

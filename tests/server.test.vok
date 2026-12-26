@@ -1196,8 +1196,10 @@ test("a row that lacks its command, its runs, a version or a clean commit never 
 });
 test("the comparisons of the file are sound, and one without measurements is neither in the menu nor at its address", () => {
     const all = Comparisons.words()!;
-    expect(all.map(each => each.href)).toEqual(all.map(each => `/compare/${each.key}`));
-    for (const each of all) { expect(`${each.key} ${each.question.endsWith("?")} ${each.fair !== ""} ${each.limits.length > 0} ${each.columns.length > 0}`).toBe(`${each.key} true true true true`); }
+    for (const each of all) {
+        expect(each.href === `/compare/${each.key}` || each.href === `/${each.key}`).toBe(true);
+        expect(`${each.key} ${each.question.endsWith("?")} ${each.fair !== ""} ${each.limits.length > 0} ${each.columns.length > 0}`).toBe(`${each.key} true true true true`);
+    }
     const { ctx, dbPath } = freshContext("compare");
     try {
         const get = (path: string): Http.Response => ctx.answer(Request("GET", path, [], b""));
@@ -1234,12 +1236,13 @@ test("sub-millisecond 0 ms values show as < 1 without dropping totals, and empty
     expect(view.kinds[0].total !== undefined).toBe(true);
 });
 
-test("database and language comparison pages match every value in bench/results/*.json", () => {
+test("database and language area pages match every value in bench/results/*.json and redirect legacy /compare/*", () => {
     const root = "../vok/bench/results";
     if (!sys.exists(`${root}/db/clickbench.json`)) { return; }
     const files = [
         `${root}/db/clickbench.json`, `${root}/db/tpch.json`, `${root}/db/ssb.json`,
-        `${root}/db/olap.json`, `${root}/db/records.json`, `${root}/compiler/langarena.json`
+        `${root}/db/olap.json`, `${root}/db/records.json`, `${root}/compiler/langarena.json`,
+        `${root}/compiler/langarena/board.json`
     ];
     const { ctx, dbPath } = freshContext("compare-live");
     try {
@@ -1251,53 +1254,131 @@ test("database and language comparison pages match every value in bench/results/
             docs.set(parsed.suite, parsed);
         }
         const get = (path: string): Http.Response => ctx.answer(Request("GET", path, [], b""));
-        const dbRes = get("/compare/databases");
-        expect(dbRes.status).toBe(200);
-        const dbHtml = string(dbRes.body);
-        expect(dbHtml.includes(Comparisons.MISSING)).toBe(false);
-        expect(dbHtml.includes("PostgreSQL")).toBe(false);
-        expect(dbHtml.includes("&lt; 1")).toBe(true);
 
-        const langRes = get("/compare/languages");
-        expect(langRes.status).toBe(200);
-        const langHtml = string(langRes.body);
-        expect(langHtml.includes(Comparisons.MISSING)).toBe(false);
+        // Legacy /compare/databases and /compare/languages redirect permanently to the new area pages.
+        const redDb = get("/compare/databases");
+        expect(redDb.status).toBe(308);
+        expect(Http.header(redDb.headers, "location") ?? "").toBe("/databases/clickbench");
+        const redLang = get("/compare/languages");
+        expect(redLang.status).toBe(308);
+        expect(Http.header(redLang.headers, "location") ?? "").toBe("/languages/langarena");
 
-        const views = Comparisons.load(tableCtx(ctx))!;
-        const dbView = views.find(v => v.words.key === "databases")!;
-        const langView = views.find(v => v.words.key === "languages")!;
+        // All Databases tabs + first run / disk modes + unknown 404.
+        const dbPaths = ["/databases", "/databases/clickbench", "/databases/clickbench?mode=first", "/databases/tpch", "/databases/tpch?mode=first", "/databases/ssb", "/databases/ssb?mode=first", "/databases/olap", "/databases/records", "/databases/records?mode=disk"];
+        const retired = ["not measured", "PostgreSQL", "the shop", "page-view", "Which database", "Which language"];
+        for (const p of dbPaths) {
+            const res = get(p);
+            expect(res.status).toBe(200);
+            const html = string(res.body);
+            for (const bad of retired) { expect(`${p} !${bad}=${!html.includes(bad)}`).toBe(`${p} !${bad}=true`); }
+        }
+        expect(get("/databases/no-such-suite").status).toBe(404);
+        const cbHtml = string(get("/databases/clickbench").body);
+        expect(cbHtml.includes("ClickBench — 10M rows, 43 queries")).toBe(true);
+        expect(cbHtml.includes("&lt;1")).toBe(true);
+        expect(string(get("/databases/olap").body).includes("SELECT sum(a) FROM f")).toBe(true);
 
-        // Verify all 5 DB suites appear in kinds and in measured metadata.
-        expect(dbView.kinds.length).toBe(5);
-        expect(dbView.table.measured.length).toBe(5);
-        expect(dbView.names).toEqual(["VokDB", "DuckDB"]);
-        expect(dbView.table.answer.length).toBe(3);
-        expect(dbView.table.answer[0].includes("0.56×") && dbView.table.answer[0].includes("29 of 41")).toBe(true);
-        expect(dbView.table.answer[1].includes("1.30×") && dbView.table.answer[1].includes("3 of 22")).toBe(true);
-        expect(dbView.table.answer[2].includes("1.53×") && dbView.table.answer[2].includes("1 of 13")).toBe(true);
-        expect(dbView.table.firstRun.includes("0.65×") && dbView.table.firstRun.includes("1.77×") && dbView.table.firstRun.includes("0.91×")).toBe(true);
+        // Languages page: Default flags, Best flags, expanded group, all 50 programs, Cited board, unknown 404.
+        for (const p of ["/languages", "/languages/langarena", "/languages/langarena?flags=best", "/languages/langarena?open=compression", "/languages/langarena?open=all", "/languages/langarena?flags=best&open=all"]) {
+            const res = get(p);
+            expect(res.status).toBe(200);
+            const html = string(res.body);
+            for (const bad of retired) { expect(`${p} !${bad}=${!html.includes(bad)}`).toBe(`${p} !${bad}=true`); }
+        }
+        expect(get("/languages/no-such-suite").status).toBe(404);
+        const langHtml = string(get("/languages/langarena").body);
+        expect(langHtml.includes("LangArena — 50 programs, 4 languages")).toBe(true);
+        expect(langHtml.includes("Mean peak RSS (MiB)")).toBe(true);
+        expect(langHtml.includes("vok 0.6.1 (--release, AVX2/512)")).toBe(true);
+        expect(langHtml.includes("Cited")).toBe(true);
+        expect(langHtml.includes("Default flags") && langHtml.includes("Best flags")).toBe(true);
+        expect(string(get("/languages/langarena?open=compression").body).includes("compress-bwtencode")).toBe(true);
 
-        // Programmatically check EVERY value cell across all 5 DB suites and LangArena against the source JSONs.
-        const fmtCell = (unit: string, v: f64): string => {
-            if (unit === "ms" && v === 0.0) { return "< 1"; }
-            return v >= 100.0 ? Text.grouped(i64(Math.round(v))) : Text.fixed(v, v >= 10.0 ? 1 : 2);
+        // Programmatically verify EVERY cell on Databases and Languages pages against bench/results/*.json.
+        const held = Comparisons.loadHeld(tableCtx(ctx))!;
+        const fmtMs = (v: f64, wholeMs: bool): string => {
+            if (v === 0.0) { return "<1"; }
+            if (wholeMs) { return Text.grouped(i64(Math.round(v))); }
+            if (v < 1.0) { return Text.fixed(v, 2); }
+            if (v < 10.0) { return Text.fixed(v, 1); }
+            return Text.grouped(i64(Math.round(v)));
         };
-        for (const view of [dbView, langView]) {
-            for (const [ki, kind] of view.words.kinds.entries()) {
-                const shownKind = view.kinds[ki];
-                const src = docs.get(kind.suite ?? view.words.suite)!;
-                const nameToId = new Map<string, string>();
-                for (const s of src.subjects) { nameToId.set(s.name, s.id); }
-                expect(shownKind.items.length).toBe(kind.items.length);
-                for (const [ii, spec] of kind.items.entries()) {
-                    const row = src.rows.find(r => r.item.id === spec.item)!;
-                    const shownRow = shownKind.items[ii];
-                    for (const [ci, colName] of shownKind.names.entries()) {
-                        const sid = nameToId.get(colName)!;
-                        const val = row.values.find(v => v.subject === sid)!;
-                        expect(shownRow.cells[ci].text).toBe(fmtCell(row.item.unit, val.value));
+        const dbSuites: Vec<{ slug: string; suite: string; modes: Vec<string>; count: i64; }> = [
+            { slug: "clickbench", suite: "db/clickbench", modes: ["hot", "first"], count: 43 },
+            { slug: "tpch", suite: "db/tpch", modes: ["hot", "first"], count: 22 },
+            { slug: "ssb", suite: "db/ssb", modes: ["hot", "first"], count: 13 },
+            { slug: "olap", suite: "db/olap", modes: ["hot"], count: 6 },
+            { slug: "records", suite: "db/records", modes: ["memory", "disk"], count: 11 }
+        ];
+        const dbWords = Comparisons.words()!.find(w => w.key === "databases")!;
+        for (const [si, spec] of dbSuites.entries()) {
+            const src = docs.get(spec.suite)!;
+            const nameToId = new Map<string, string>();
+            for (const s of src.subjects) { nameToId.set(s.name, s.id); }
+            for (const mode of spec.modes) {
+                const page = Comparisons.databaseView(held, spec.slug, mode)!;
+                expect(page.matrixRows.length).toBe(spec.count);
+                for (const sr of page.summaryRows) {
+                    expect(sr.version.length <= 32 && !sr.version.includes("https://")).toBe(true);
+                }
+                const kindSpec = dbWords.kinds[si];
+                for (const [ii, itemSpec] of kindSpec.items.entries()) {
+                    const rowId = mode === "first" ? `${itemSpec.item}-first` : itemSpec.item;
+                    const srcRow = src.rows.find(r => r.item.id === rowId)!;
+                    const shownRow = page.matrixRows[ii];
+                    for (const [ci, colName] of page.matrixSystems.entries()) {
+                        const sid = spec.slug === "records"
+                            ? (colName === "VokDB" ? (mode === "disk" ? "vokdb-disk" : "vokdb-memory") : (mode === "disk" ? "duckdb-disk" : "duckdb-memory"))
+                            : nameToId.get(colName)!;
+                        const val = srcRow.values.find(v => v.subject === sid)!;
+                        const whole = spec.slug === "olap" || sid.startsWith("duckdb");
+                        expect(shownRow.cells[ci].text).toBe(fmtMs(val.value, whole));
                     }
                 }
+            }
+        }
+
+        // LangArena: check every summary row and every one of 50 programs for both default and best flags.
+        const langSrc = docs.get("compiler/langarena")!;
+        for (const flagMode of ["default", "best"]) {
+            const page = Comparisons.languageView(held, "langarena", flagMode, "all")!;
+            expect(page.summaryRows.length).toBe(4);
+            // Strict wins never sum above 50, and Goose (37.4s) is sole best (Vok 38.1s is near, not bold best).
+            let winSum: i64 = 0;
+            for (const sr of page.summaryRows) {
+                expect(sr.version.length <= 36 && !sr.version.includes("https://") && !sr.version.includes("8bd1f7f0e77138b8")).toBe(true);
+                winSum += parseInt(sr.cells[3].text.split(" ")[0]) ?? 0;
+            }
+            expect(winSum <= 50).toBe(true);
+            expect(page.summaryRows[0].name).toBe("Goose");
+            expect(page.summaryRows[0].cells[0].tone).toBe("best");
+            expect(page.summaryRows[1].cells[0].tone).toBe("near");
+            const idForName = (name: string): string => {
+                if (name === "Vok") { return "vok"; }
+                if (name === "Goose") { return "goose"; }
+                if (name === "Rust") { return flagMode === "best" ? "rust-max" : "rust"; }
+                return flagMode === "best" ? "c-max" : "c";
+            };
+            let totalProgs: i64 = 0;
+            for (const g of page.groups) {
+                for (const prog of g.programs) {
+                    totalProgs += 1;
+                    const srcRow = langSrc.rows.find(r => r.item.id === prog.code)!;
+                    for (const [ci, name] of page.matrixSystems.entries()) {
+                        const sid = idForName(name);
+                        const val = srcRow.values.find(v => v.subject === sid)!;
+                        expect(prog.cells[ci].text).toBe(Text.fixed(val.value, 3));
+                    }
+                }
+            }
+            expect(totalProgs).toBe(50);
+            // Cited board rows match board.json and have clean short versions (no raw hashes or Compiler/SDK Version prefixes).
+            const b = page.board!;
+            const bSrc = docs.get("compiler/langarena/board")!;
+            const bSec = bSrc.rows.find(r => r.item.id === "seconds")!;
+            expect(b.rows.length).toBe(bSec.values.length);
+            for (const br of b.rows) {
+                expect(br.version.length <= 36 && !br.version.includes("not measured") && !br.version.includes("Compiler Version:") && !br.version.includes("SDK version:") && !br.version.includes("[3462c0774]") && !br.version.includes("(2016d0cd)")).toBe(true);
             }
         }
     } finally { cleanupDb(dbPath); }
