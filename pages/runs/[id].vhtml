@@ -6,18 +6,20 @@ import * as Text from "vok/text";
 import * as Pages from "@vok/app/pages";
 import * as Table from "@vok/app/table";
 import {
-    BenchFlag,
-    workloadLabel, trackLabel,
-    parseConditions, conditionLabel, conditionSummary, conditionRestrictsStandard,
-    engineLineageShort, measuredByUs, MEASURED_BY_US, flagReasons, statusLabel, exactLabel, methodLabel
+    BenchFlag, BenchRun,
+    workloadLabel, trackLabel, specDecodingLabel,
+    parseConditions, conditionLabel, conditionSummary,
+    engineLineageShort, measuredByUs, flagReasons, statusLabel, exactLabel, methodLabel
 } from "../../web/schema.vok";
 import * as Catalog from "../../web/catalog_query.vok";
+import * as Ranking from "../../web/ranking.vok";
 import * as Store from "../../web/store.vok";
 import {resolveContextUser} from "../../web/auth.vok";
 import {runtimeFor, throttle, clientHash, invalidateCatalog} from "../../web/api_util.vok";
 import {
-    modelHref, engineHref, gpuHref, revsHref,
-    provenanceBadgeClass, provenanceBadgeLabel, formatPowerDetail, formatTokensTriple, displaySourceText
+    modelHref, engineHref, gpuHref, revsHref, runHref,
+    provenanceBadgeClass, provenanceBadgeLabel, gapBadgeLabel, sourceTooltip,
+    formatTokensTriple, displaySourceText
 } from "../../web/format.vok";
 import * as EntityView from "../../components/EntityView.vhtml";
 
@@ -44,7 +46,7 @@ function reportFlag(): void {
         void(Store.flagRun(context.scoped!.trusted(), runId, flagReason, flagDetail, clientHash(request), sys.time()));
         invalidateCatalog(context);
         flagDetail = "";
-        banner = "Thank you. We will check this run.";
+        banner = "Report submitted for moderation review.";
         bannerKind = "note";
     } catch (why) {
         banner = `Could not record flag report: ${why}`;
@@ -82,6 +84,36 @@ function loadRun(c: Table.Context, catalog: Catalog.Catalog, id: string, admin: 
     Pages.notFound(c);
     return undefined;
 }
+
+function measureText(r: BenchRun): string {
+    if (!r.attested && r.sourceKind === "internal" && r.suiteVersion === "suite-v1") {
+        return "Pre-attestation lab run (suite-v1, imported before signed submission)";
+    }
+    return `${trackLabel(r.track)} · ${methodLabel(r.suiteVersion)}`;
+}
+
+function isCircularSource(url: string): bool {
+    const lo = url.trim().toLowerCase();
+    return lo === "" || lo === "https://vok.sh/inference" || lo === "https://vok.sh/inference/";
+}
+
+function loadNeighbours(cat: Catalog.Catalog, v: Option<Catalog.RunView>): Option<Ranking.UnifiedTable> {
+    if (v === undefined) { return undefined; }
+    const r = v!.run;
+    const f: Catalog.Filter = {
+        ...Catalog.entityFilter("", ""),
+        model: r.modelSlug,
+        gpu: Catalog.gpuSlug(v!.hw.gpuModel),
+        workload: r.workload,
+        concurrency: r.slots,
+        allVersions: true
+    };
+    const rows = Ranking.comparable(cat, f).filter(each => each.hw.gpuCount === v!.hw.gpuCount);
+    if (rows.length <= 1) { return undefined; }
+    const b = Ranking.boards(cat, f, rows);
+    return Ranking.unifiedTable(cat, f, rows, b);
+}
+
 const cat = Catalog.loadCatalog(context, isAdmin)!;
 const v = loadRun(context, cat, runId, isAdmin);
 const r = v !== undefined ? v!.run : undefined;
@@ -90,13 +122,14 @@ const condList = r !== undefined ? parseConditions(r!.conditions) : [];
 const parentEngineName = v !== undefined ? Catalog.engineBaseName(cat, v!.engine) : "";
 const lineage = v !== undefined ? engineLineageShort(v!.engine.engineKind, parentEngineName) : "";
 const flags: Vec<BenchFlag> = (v !== undefined && isAdmin) ? Catalog.flagsOf(context.scoped!, v!.run.id) : [];
+const neighbours = loadNeighbours(cat, v);
 </script>
 
-<title>{v !== undefined ? `${v!.model.name} · ${v!.engine.name} · VokBench` : "Benchmark run not found · VokBench"}</title>
+<title>{v !== undefined ? `${v!.engine.name} · ${v!.model.name} · VokBench` : "Benchmark run not found · VokBench"}</title>
 <template if={v === undefined}>{EntityView.notFoundSection("404 · Not Found", "Benchmark run not found", "This benchmark run does not exist or has been removed.")}</template>
 <div if={v !== undefined} class="bench-hub">
     <nav class="b-crumbs" aria-label="Breadcrumb">
-        <a href="/llm">Runs by GPU</a>{" / "}
+        <a href="/">LLM</a>{" / "}
         <a href={modelHref(v!)}>{v!.model.name}</a>{" / "}
         <a href={engineHref(v!)}>{v!.engine.name}</a>{" / "}
         <a href={gpuHref(v!)}>{Catalog.gpuShortLabel(v!.hw)}</a>
@@ -104,7 +137,7 @@ const flags: Vec<BenchFlag> = (v !== undefined && isAdmin) ? Catalog.flagsOf(con
 
     <div if={banner !== ""} class={bannerKind === "warning" ? "b-callout warn" : "b-callout"} role="status"><p>{banner}</p></div>
 
-    <div if={v!.gap !== ""} class="b-callout warn" role="note"><p>{"This run is not ranked. " + v!.gap}</p></div>
+    <div if={v!.gap !== ""} class="b-callout warn" role="note"><p><strong>Not ranked:</strong>{" " + v!.gap}</p></div>
 
     <section class="ui-card b-detail-hero">
         <div class="in">
@@ -112,93 +145,181 @@ const flags: Vec<BenchFlag> = (v !== undefined && isAdmin) ? Catalog.flagsOf(con
                 <div>
                     <div class="b-badges">
                         <span class={provenanceBadgeClass(r!)}>{provenanceBadgeLabel(r!)}</span>
-                        <span if={measuredByUs(r!) && r!.status === "flagged"} class="b-pill b-src-internal">{MEASURED_BY_US}</span>
-                        <span if={measuredByUs(r!) && r!.attested} class="b-pill b-attested">Signed</span>
-                        <span if={v!.gap !== ""} class="b-pill b-unverified">Not ranked</span>
+                        <span if={r!.attested && measuredByUs(r!)} class="b-pill b-src-internal">Lab</span>
+                        <span if={gapBadgeLabel(v!) !== ""} class="b-pill b-gap">{gapBadgeLabel(v!)}</span>
                         <a if={lineage !== "" && v!.engine.baseEngine !== ""} class="b-lineage-tag b-chip-link" href={Catalog.entityHref("engine", v!.engine.baseEngine)}>{lineage}</a>
-                        <span if={r!.flagCount > 0} class="b-pill b-flagged">{"Reported " + string(r!.flagCount) + (r!.flagCount === 1 ? " time" : " times")}</span>
+                        <span if={r!.flagCount > 0} class="b-pill b-flagged">{"Flagged " + string(r!.flagCount) + "×"}</span>
                     </div>
-                    <h1>{v!.engine.name + " with " + v!.model.name + " on " + Catalog.gpuShortLabel(v!.hw)}</h1>
-                    <p class="b-lede">{v!.engine.name + (r!.engineVersion !== "" ? " " + r!.engineVersion : "") + " · " + v!.hw.os + " · " + v!.hw.backend + " · " + workloadLabel(r!.workload) + " · measured " + r!.measuredDay}</p>
+                    <h1>{v!.engine.name + (r!.engineVersion !== "" ? " " + r!.engineVersion : "") + " · " + v!.model.name + " on " + Catalog.gpuShortLabel(v!.hw)}</h1>
+                    <p class="b-lede">{workloadLabel(r!.workload) + " · Concurrency " + string(r!.slots) + " · " + r!.quant + " · " + v!.hw.os + " · " + v!.hw.backend + " · " + r!.measuredDay}</p>
                 </div>
                 <div class="b-hero-actions">
-                    <a class="ui-button pri" href={"/llm?model=" + Http.encode(v!.model.slug) + "&gpu=" + Http.encode(Catalog.gpuSlug(v!.hw.gpuModel))}>Other engines on this GPU</a>
-                    <a class="ui-button" href={revsHref(v!)}>Older versions</a>
+                    <a class="ui-button pri" href={"/?model=" + Http.encode(v!.model.slug) + "&gpu=" + Http.encode(Catalog.gpuSlug(v!.hw.gpuModel))}>Compare on this GPU</a>
+                    <a class="ui-button" href={revsHref(v!)}>All versions</a>
                 </div>
-            </div>
-
-            <div if={condList.length > 0} class="b-callout b-cond-callout" role="note">
-                <p><strong>What was special in this run</strong></p>
-                <ul class="b-cond-list"><li each={cid of condList}><strong>{conditionLabel(cid) + ". "}</strong>{conditionSummary(cid)}</li></ul>
             </div>
 
             <div class="b-detail-kpis">
-                <div class="b-dkpi"><span>{r!.slots > 1 ? "Each of " + string(r!.slots) + " users" : "One user alone"}</span><strong>{Catalog.fmtTpsX10(r!.decodeSoloX10)}</strong></div>
-                <div if={r!.slots > 1} class="b-dkpi"><span>{"All " + string(r!.slots) + " users together"}</span><strong>{Catalog.fmtTpsX10(r!.decodeAggX10)}</strong></div>
-                <div class="b-dkpi"><span>Reading the prompt</span><strong>{Catalog.fmtTpsX10(r!.prefillX10)}</strong></div>
-                <div class="b-dkpi"><span>First word after</span><strong>{r!.ttftMs > 0 ? string(r!.ttftMs) + " ms" : "—"}</strong></div>
-                <div class="b-dkpi"><span>The whole run took</span><strong>{r!.wallMs > 0 ? Text.fixed(f64(r!.wallMs) / 1000.0, 1) + " s" : "not given"}</strong></div>
-                <div class="b-dkpi"><span>Answers checked</span><strong>{exactLabel(r!.exactPass)}</strong></div>
-                <div if={r!.watts > 0 || r!.tokPerWX10 > 0} class="b-dkpi"><span>Power</span><strong>{formatPowerDetail(r!.watts, r!.tokPerWX10)}</strong></div>
-                <div if={r!.vramUsedMib > 0} class="b-dkpi"><span>GPU memory used</span><strong>{Catalog.fmtMib(r!.vramUsedMib)}</strong></div>
-                <div if={r!.ramUsedMib > 0} class="b-dkpi"><span>Computer memory used</span><strong>{Catalog.fmtMib(r!.ramUsedMib)}</strong></div>
+                <div class="b-dkpi" title={r!.slots > 1 ? "Mean per-request output tok/s (Throughput / Concurrency, end-to-end wall time including TTFT)" : "Output tokens per second after first token (excludes TTFT)"}>
+                    <span>Decode (tok/s per request)</span>
+                    <strong>{Catalog.fmtTpsShort(r!.decodeSoloX10) + (r!.decodeSoloX10 > 0 ? " tok/s" : "")}</strong>
+                    <span class="small muted">{r!.slots > 1 ? "mean across C=" + string(r!.slots) + " (wall time)" : "after first token"}</span>
+                </div>
+                <div if={r!.slots > 1} class="b-dkpi" title="Total output tokens of all concurrent requests per second (end-to-end wall time including TTFT)">
+                    <span>Throughput (tok/s, all requests)</span>
+                    <strong>{Catalog.fmtTpsShort(r!.decodeAggX10) + (r!.decodeAggX10 > 0 ? " tok/s" : "")}</strong>
+                    <span class="small muted">{"C=" + string(r!.slots) + " end-to-end"}</span>
+                </div>
+                <div class="b-dkpi">
+                    <span>TTFT (ms)</span>
+                    <strong>{r!.ttftMs > 0 ? Text.grouped(r!.ttftMs) + " ms" : "—"}</strong>
+                </div>
+                <div if={r!.prefillX10 > 0} class="b-dkpi">
+                    <span>Prefill (tok/s)</span>
+                    <strong>{Catalog.fmtTpsShort(r!.prefillX10) + " tok/s"}</strong>
+                </div>
+                <div class="b-dkpi">
+                    <span>VRAM (GB)</span>
+                    <strong>{r!.vramUsedMib > 0 ? Catalog.fmtVramGb(r!.vramUsedMib) + " GB" : "—"}</strong>
+                </div>
+                <div if={r!.watts > 0} class="b-dkpi">
+                    <span>Power (W)</span>
+                    <strong>{string(r!.watts) + " W"}</strong>
+                </div>
+                <div if={r!.tokPerWX10 > 0} class="b-dkpi">
+                    <span>Efficiency (tok/s/W)</span>
+                    <strong>{Catalog.fmtTokPerW(r!.tokPerWX10)}</strong>
+                </div>
+                <div class="b-dkpi">
+                    <span>Wall time</span>
+                    <strong>{r!.wallMs > 0 ? Text.fixed(f64(r!.wallMs) / 1000.0, 1) + " s" : "Not stored"}</strong>
+                </div>
+                <div class="b-dkpi">
+                    <span>Correctness</span>
+                    <strong>{exactLabel(r!.exactPass)}</strong>
+                </div>
             </div>
         </div>
     </section>
 
-    <div class="b-detail-grid">
-        <section class="ui-card">
-            <div class="in">
-                <h2>The machine</h2>
-                <dl class="b-dl">
-                    <div><dt>GPU</dt><dd><a class="b-cell-link" href={gpuHref(v!)}>{Catalog.gpuShortLabel(v!.hw)}</a><span if={v!.hw.gpuArch !== ""}>{" (" + v!.hw.gpuArch + ")"}</span></dd></div>
-                    <div><dt>GPU maker</dt><dd>{v!.hw.gpuVendor}</dd></div>
-                    <div><dt>GPU memory</dt><dd>{Catalog.fmtVram(v!.hw.vramPerGpuMib, v!.hw.gpuCount) + (v!.hw.vramTotalMib > 0 ? " (" + Text.grouped(v!.hw.vramTotalMib) + " MiB)" : "")}</dd></div>
-                    <div><dt>System and GPU interface</dt><dd><a class="b-cell-link" href={"/llm?os=" + Http.encode(v!.hw.os)}>{v!.hw.os}</a><span if={v!.hw.osVersion !== ""}>{" (" + v!.hw.osVersion + ")"}</span>{" · "}<a class="b-cell-link" href={"/llm?backend=" + Http.encode(v!.hw.backend)}>{v!.hw.backend}</a></dd></div>
-                    <div><dt>CPU</dt><dd>{r!.cpuModel !== "" ? r!.cpuModel : "not kept"}</dd></div>
-                    <div><dt>Computer memory</dt><dd>{r!.hostRamMib > 0 ? Catalog.fmtMib(r!.hostRamMib) : "not kept"}</dd></div>
-                    <div if={r!.topology !== ""}><dt>About this machine</dt><dd>{r!.topology}</dd></div>
-                    <div><dt>Power limit of the card</dt><dd>not kept</dd></div>
-                </dl>
-            </div>
-        </section>
-
-        <section class="ui-card">
-            <div class="in">
-                <h2>The model, the engine and who measured</h2>
-                <dl class="b-dl">
-                    <div><dt>Model</dt><dd><a class="b-cell-link" href={modelHref(v!)}>{v!.model.name}</a><span if={v!.model.paramsTotalM > 0}>{" · " + Catalog.fmtParams(v!.model.paramsTotalM, v!.model.paramsActiveM)}</span></dd></div>
-                    <div><dt>Engine and version</dt><dd><a class="b-cell-link" href={engineHref(v!)}>{v!.engine.name}</a><span if={r!.engineVersion !== ""}>{" · " + r!.engineVersion}</span><span if={lineage !== ""}>{" (" + lineage + ")"}</span></dd></div>
-                    <div><dt>Number format, cache format, draft model</dt><dd><a class="b-cell-link" href={"/llm?quant=" + Http.encode(r!.quant)}>{r!.quant}</a>{" · KV " + r!.kvFormat + " · " + r!.draftMethod}</dd></div>
-                    <div><dt>Work</dt><dd><a class="b-cell-link" href={"/llm?workload=" + Http.encode(r!.workload)}>{workloadLabel(r!.workload)}</a></dd></div>
-                    <div><dt>Measured how</dt><dd>{trackLabel(r!.track) + ", " + methodLabel(r!.suiteVersion)}</dd></div>
-                    <div><dt>Tokens for each user: read, kept from before, written</dt><dd class="mono small">{formatTokensTriple(r!.promptTokens, r!.cachedTokens, r!.outputTokens)}</dd></div>
-                    <div><dt>Longest context</dt><dd class="mono small">{r!.contextLen > 0 ? Text.grouped(r!.contextLen) + " tokens" : "—"}</dd></div>
-                    <div>
-                        <dt>Sent by</dt>
-                        <dd class="b-who-dd">
+    <section class="ui-card b-section">
+        <div class="in">
+            <h2>Configuration &amp; environment</h2>
+            <table class="lb-setup-table">
+                <tbody>
+                    <tr><th scope="row">Model</th><td><a class="b-cell-link" href={modelHref(v!)}>{v!.model.name}</a><span if={v!.model.paramsTotalM > 0}>{" · " + Catalog.fmtParams(v!.model.paramsTotalM, v!.model.paramsActiveM)}</span></td></tr>
+                    <tr><th scope="row">Engine &amp; version</th><td><a class="b-cell-link" href={engineHref(v!)}>{v!.engine.name}</a><span if={r!.engineVersion !== ""}>{" " + r!.engineVersion}</span><span if={lineage !== ""}>{" (" + lineage + ")"}</span></td></tr>
+                    <tr><th scope="row">Quantization</th><td><a if={r!.quant !== ""} class="b-cell-link mono" href={"/?quant=" + Http.encode(r!.quant)}>{r!.quant}</a><span if={r!.quant === ""}>—</span></td></tr>
+                    <tr><th scope="row">KV cache</th><td class="mono">{r!.kvFormat !== "" ? r!.kvFormat : "auto"}</td></tr>
+                    <tr><th scope="row">Speculative decoding</th><td>{specDecodingLabel(r!.draftMethod)}</td></tr>
+                    <tr><th scope="row">Workload</th><td><a class="b-cell-link" href={"/?workload=" + Http.encode(r!.workload)}>{workloadLabel(r!.workload)}</a></td></tr>
+                    <tr><th scope="row">Concurrency</th><td class="mono">{string(r!.slots)}</td></tr>
+                    <tr><th scope="row">Context</th><td class="mono">{r!.contextLen > 0 ? Text.grouped(r!.contextLen) + " tokens" : "—"}</td></tr>
+                    <tr><th scope="row">Tokens (prompt / cached / output)</th><td class="mono">{formatTokensTriple(r!.promptTokens, r!.cachedTokens, r!.outputTokens)}</td></tr>
+                    <tr><th scope="row">Measurement method</th><td>{measureText(r!)}</td></tr>
+                    <tr><th scope="row">GPU</th><td><a class="b-cell-link" href={gpuHref(v!)}>{Catalog.gpuShortLabel(v!.hw)}</a><span if={v!.hw.gpuArch !== ""}>{" (" + v!.hw.gpuArch + ")"}</span></td></tr>
+                    <tr><th scope="row">VRAM capacity</th><td>{Catalog.fmtVram(v!.hw.vramPerGpuMib, v!.hw.gpuCount) + (v!.hw.vramTotalMib > 0 ? " (" + Text.grouped(v!.hw.vramTotalMib) + " MiB)" : "")}</td></tr>
+                    <tr><th scope="row">OS &amp; Backend</th><td><a class="b-cell-link" href={"/?os=" + Http.encode(v!.hw.os)}>{v!.hw.os}</a><span if={v!.hw.osVersion !== ""}>{" (" + v!.hw.osVersion + ")"}</span>{" · "}<a class="b-cell-link" href={"/?backend=" + Http.encode(v!.hw.backend)}>{v!.hw.backend}</a></td></tr>
+                    <tr><th scope="row">CPU</th><td>{r!.cpuModel !== "" ? r!.cpuModel : "Not recorded"}</td></tr>
+                    <tr><th scope="row">Host RAM</th><td>{r!.hostRamMib > 0 ? Catalog.fmtMib(r!.hostRamMib) : "Not recorded"}</td></tr>
+                    <tr if={r!.ramUsedMib > 0}><th scope="row">Host RAM used</th><td class="mono">{Catalog.fmtMib(r!.ramUsedMib)}</td></tr>
+                    <tr if={r!.topology !== ""}><th scope="row">Topology</th><td>{r!.topology}</td></tr>
+                    <tr>
+                        <th scope="row">Source</th>
+                        <td class="b-who-dd">
                             <a if={login !== ""} class="b-who-link" href={Catalog.entityHref("user", login)}>
                                 <img if={r!.submitterAvatar !== ""} class="gb-avatar-xs" src={r!.submitterAvatar} alt={login} width="15" height="15"/>
                                 <span>{r!.submitter}</span>
                             </a>
                             <span if={login === ""}>{r!.submitter !== "" ? r!.submitter : displaySourceText(r!)}</span>
-                        </dd>
-                    </div>
-                    <div if={r!.sourceUrl !== ""}>
-                        <dt>Source</dt>
-                        <dd><a href={r!.sourceUrl} rel="noopener nofollow" target="_blank">{displaySourceText(r!) + " ↗"}</a></dd>
-                    </div>
-                </dl>
-            </div>
-        </section>
-    </div>
+                            <a if={!isCircularSource(r!.sourceUrl)} href={r!.sourceUrl} rel="noopener nofollow" target="_blank">{" · " + displaySourceText(r!) + " ↗"}</a>
+                        </td>
+                    </tr>
+                    <tr if={condList.length > 0}>
+                        <th scope="row">Conditions</th>
+                        <td>
+                            <ul class="b-cond-list"><li each={cid of condList}><strong>{conditionLabel(cid)}:</strong>{" " + conditionSummary(cid)}</li></ul>
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    </section>
 
     <section if={r!.command !== "" || r!.notes !== ""} class="ui-card b-section">
         <div class="in">
-            <h2>The command and the notes</h2>
+            <h2>Reproduce</h2>
             <div if={r!.command !== ""} class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{r!.command}</code></pre></div>
             <p if={r!.notes !== ""} class="b-notes">{r!.notes}</p>
             <p if={r!.moderationNote !== ""} class="muted small"><strong>Moderation note:</strong> {r!.moderationNote}</p>
+        </div>
+    </section>
+
+    <section if={neighbours !== undefined} class="b-section">
+        <h2>{"Neighbours — " + v!.model.name + " · " + Catalog.gpuShortLabel(v!.hw) + " · " + workloadLabel(r!.workload) + " (C=" + string(r!.slots) + ")"}</h2>
+        <div class="lb-table-wrap scrollx">
+            <table class="lb-table" aria-label="Neighbour runs for the same model, GPU, workload, and concurrency">
+                <thead>
+                    <tr>
+                        <th scope="col" class="lb-rank">Rank</th>
+                        <th scope="col">Engine</th>
+                        <th scope="col" class="num">Decode (tok/s per request)</th>
+                        <th if={r!.slots > 1} scope="col" class="num">Throughput (tok/s, all requests)</th>
+                        <th if={r!.workload.startsWith("prefill-")} scope="col" class="num">Prefill (tok/s)</th>
+                        <th scope="col" class="num c-wide">TTFT (ms)</th>
+                        <th scope="col" class="c-wide">Quantization</th>
+                        <th scope="col" class="c-wide">Spec. decoding</th>
+                        <th scope="col" class="num c-wide">VRAM (GB)</th>
+                        <th scope="col" class="num c-wide">tok/s/W</th>
+                        <th scope="col" class="c-wide">Source</th>
+                        <th scope="col" class="c-wide">Date</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr each={nr of neighbours!.ranked} class={"lb-row" + (nr.view.run.id === r!.id ? " lb-row-current" : "")}>
+                        <td class={nr.place === 1 ? "lb-rank lb-best" : "lb-rank"}>{nr.place > 0 ? string(nr.place) : "—"}</td>
+                        <th scope="row">
+                            <a class="lb-eng-name" href={runHref(nr.view.run)}>{nr.view.engine.name}</a>
+                            <span if={nr.view.run.engineVersion !== ""} class="lb-ver mono">{" " + nr.view.run.engineVersion}</span>
+                            <span if={nr.view.run.id === r!.id} class="b-pill b-verified">This run</span>
+                        </th>
+                        <td class="num mono">{Catalog.fmtTpsShort(nr.view.run.decodeSoloX10)}</td>
+                        <td if={r!.slots > 1} class="num mono">{Catalog.fmtTpsShort(nr.view.run.decodeAggX10)}</td>
+                        <td if={r!.workload.startsWith("prefill-")} class="num mono">{Catalog.fmtTpsShort(nr.view.run.prefillX10)}</td>
+                        <td class="num mono c-wide">{nr.view.run.ttftMs > 0 ? Text.grouped(nr.view.run.ttftMs) : "—"}</td>
+                        <td class="mono c-wide">{nr.view.run.quant !== "" ? nr.view.run.quant : "—"}</td>
+                        <td class="c-wide">{specDecodingLabel(nr.view.run.draftMethod)}</td>
+                        <td class="num mono c-wide">{Catalog.fmtVramGb(nr.view.run.vramUsedMib)}</td>
+                        <td class="num mono c-wide">{Catalog.fmtTokPerWShort(nr.view.run.tokPerWX10)}</td>
+                        <td class="c-wide" title={sourceTooltip(nr.view)}><span class={provenanceBadgeClass(nr.view.run)}>{provenanceBadgeLabel(nr.view.run)}</span></td>
+                        <td class="mono c-wide"><a href={runHref(nr.view.run)}>{nr.view.run.measuredDay}</a></td>
+                    </tr>
+                    <tr if={neighbours!.unranked.length > 0} class="lb-divider">
+                        <td colspan={string(10 + (r!.slots > 1 ? 1 : 0) + (r!.workload.startsWith("prefill-") ? 1 : 0))}>Unranked runs (other machine, missing metadata, or cited)</td>
+                    </tr>
+                    <tr each={nr of neighbours!.unranked} class={"lb-row lb-muted" + (nr.view.run.id === r!.id ? " lb-row-current" : "")}>
+                        <td class="lb-rank">—</td>
+                        <th scope="row">
+                            <a class="lb-eng-name" href={runHref(nr.view.run)}>{nr.view.engine.name}</a>
+                            <span if={nr.view.run.engineVersion !== ""} class="lb-ver mono">{" " + nr.view.run.engineVersion}</span>
+                            <span if={nr.view.run.id === r!.id} class="b-pill b-verified">This run</span>
+                        </th>
+                        <td class="num mono">{Catalog.fmtTpsShort(nr.view.run.decodeSoloX10)}</td>
+                        <td if={r!.slots > 1} class="num mono">{Catalog.fmtTpsShort(nr.view.run.decodeAggX10)}</td>
+                        <td if={r!.workload.startsWith("prefill-")} class="num mono">{Catalog.fmtTpsShort(nr.view.run.prefillX10)}</td>
+                        <td class="num mono c-wide">{nr.view.run.ttftMs > 0 ? Text.grouped(nr.view.run.ttftMs) : "—"}</td>
+                        <td class="mono c-wide">{nr.view.run.quant !== "" ? nr.view.run.quant : "—"}</td>
+                        <td class="c-wide">{specDecodingLabel(nr.view.run.draftMethod)}</td>
+                        <td class="num mono c-wide">{Catalog.fmtVramGb(nr.view.run.vramUsedMib)}</td>
+                        <td class="num mono c-wide">{Catalog.fmtTokPerWShort(nr.view.run.tokPerWX10)}</td>
+                        <td class="c-wide" title={sourceTooltip(nr.view)}>
+                            <span class={provenanceBadgeClass(nr.view.run)}>{provenanceBadgeLabel(nr.view.run)}</span>
+                            <span if={gapBadgeLabel(nr.view) !== ""} class="b-pill b-gap">{gapBadgeLabel(nr.view)}</span>
+                        </td>
+                        <td class="mono c-wide"><a href={runHref(nr.view.run)}>{nr.view.run.measuredDay}</a></td>
+                    </tr>
+                </tbody>
+            </table>
         </div>
     </section>
 
@@ -233,16 +354,16 @@ const flags: Vec<BenchFlag> = (v !== undefined && isAdmin) ? Catalog.flagsOf(con
             <details class="b-flag-fold">
                 <summary>Report a wrong result</summary>
                 <form onsubmit={reportFlag()} class="b-form b-flag-form">
-                    <p class="hint">Is the speed impossible, the machine wrong, or is it spam? Tell us. A run that two people report is not ranked until we have checked it.</p>
+                    <p class="hint">Report impossible throughput, wrong hardware specs, or spam. A run flagged by two distinct reporters is unranked pending review.</p>
                     <label>Reason
                         <select value={flagReason}>
                             <option each={fr of flagReasons()} value={fr.id}>{fr.label}</option>
                         </select>
                     </label>
                     <label>Details (optional)
-                        <textarea value={flagDetail} rows="2" maxlength="380" placeholder="What is wrong, or a link that shows it"></textarea>
+                        <textarea value={flagDetail} rows="2" maxlength="380" placeholder="What is wrong, or a link to evidence"></textarea>
                     </label>
-                    <div><button class="ui-button sm" type="submit">Send the report</button></div>
+                    <div><button class="ui-button sm" type="submit">Submit report</button></div>
                 </form>
             </details>
         </div>

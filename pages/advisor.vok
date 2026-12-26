@@ -1,18 +1,22 @@
 // SPDX-FileCopyrightText: 2026 Giz Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// The engine advisor was a page of its own. The ranking of the runs answers the same question, so its links open that.
+// Legacy /advisor route redirects permanently to `/` with non-empty query keys preserved.
 import * as Http from "vok/http";
 import * as Pages from "@vok/app/pages";
 
 type Asked = { model?: string; gpu?: string; vram_max?: string; os?: string; backend?: string; scope?: string; };
 
 export function GET(props: Pages.Props): Http.Response {
-    const q = Http.queryOf(props.request); const given = (name: string): Option<string> => { const v = q.get(name).trim(); return v !== "" && v !== "all" ? v : undefined; };
+    const q = Http.queryOf(props.request);
+    const given = (name: string): Option<string> => {
+        const v = q.get(name).trim();
+        return v !== "" && v !== "all" ? v : undefined;
+    };
     const use = q.get("use_case").trim();
     const to: Asked = {
         model: given("model"), gpu: given("gpu"), vram_max: given("vram"), os: given("os"), backend: given("backend"),
         scope: use === "solo" ? "solo" : use === "batched" || use === "agents" ? "batched" : undefined
     };
-    return Http.redirect(308, Pages.href("/llm", to));
+    return Http.redirect(308, Pages.href("/", to));
 }

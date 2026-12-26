@@ -1,239 +1,540 @@
 <!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script>
-// The LLM runs of a page: the choices, what they answer at once, then one table for each kind of work, and the runs that no table shows.
+// Unified LLM leaderboard views: one-row filter bar, quick picks, dense single-line table,
+// Throughput vs latency Pareto chart + table, GPU × engine pivot matrix, and head-to-head table.
+import * as Http from "vok/http";
 import * as Text from "vok/text";
-import {workloads, workloadLabel, measuredByUs, conditionLabel, parseConditions} from "../web/schema.vok";
-import {RunView, CatalogMeta, entityHref, fmtTpsShort, userHandle} from "../web/catalog_query.vok";
-import {apart, computerOf, effortOf} from "../web/computers.vok";
-import {Board, Boards, Entry, better, level, valueOf} from "../web/ranking.vok";
-import {Asked, osOptions, backendOptions, displaySourceText, filterHref, hasActiveFilters, hiddenChoices, memorySizes, plural, runHref} from "../web/format.vok";
-import {Choice, Curves, Match, Shown, WIDTH, HEIGHT, LEFT, RIGHT, BOTTOM, effortWords} from "../web/answers.vok";
+import {
+    workloads, workloadLabel, workloadShort, specDecodingLabel, measuredByUs,
+    conditionLabel, parseConditions
+} from "../web/schema.vok";
+import {
+    Filter, RunView, CatalogMeta, entityHref, fmtTpsShort, fmtTokPerWShort, fmtVramGb, fmtCtxShort,
+    gpuShortLabel, gpuSlug, userHandle
+} from "../web/catalog_query.vok";
+import {effortOf} from "../web/computers.vok";
+import {UnifiedRow, UnifiedTable, valueOf} from "../web/ranking.vok";
+import {
+    Asked, osOptions, backendOptions, displaySourceText, filterHref, sortHref,
+    hasActiveFilters, hiddenChoices, memorySizes, plural, runHref,
+    provenanceBadgeClass, provenanceBadgeLabel, gapBadgeLabel, sourceTooltip
+} from "../web/format.vok";
+import {
+    Choice, Match, MatrixView, ParetoChart, ParetoDot, Shown, Tick,
+    P_WIDTH, P_HEIGHT, P_LEFT, P_RIGHT, P_TOP, P_BOTTOM, effortWords
+} from "../web/answers.vok";
+import * as BenchKit from "./BenchKit.vhtml";
 
-/** A part shows this many tables; the others need a choice of model and GPU. */
-const MOST = 12;
+const MAX_TABLE_ROWS: i64 = 36;
 
-/** `wide`: a phone leaves it out. */
-type Column = { title: string; text: (v: RunView) => string; wide: bool; };
-function speed(x10: i64): string { return x10 > 0 ? fmtTpsShort(x10) : "not measured"; }
+const TIP_RANK = "Rank: same-machine rank within model, GPU, workload, and concurrency. Engines within 2% share a rank.";
+const TIP_DECODE = "Decode (tok/s per request): output tokens of one request per second after its first token (excludes TTFT for C=1; mean per-request tok/s = Throughput / Concurrency over wall time for C>1).";
+const TIP_THROUGHPUT = "Throughput (tok/s, all requests): total output tokens of all concurrent requests per second (end-to-end wall time, including TTFT).";
+const TIP_TTFT = "TTFT (ms): time to first token in milliseconds, from request start to first output token.";
+const TIP_PREFILL = "Prefill (tok/s): prompt processing rate in tokens/s, excluding cached prefix tokens: (prompt_tokens - cached_tokens) / TTFT.";
+const TIP_QUANT = "Quantization: weight quantization format (e.g. NVFP4, MXFP4, FP8, Q4_K_M).";
+const TIP_SPEC = "Speculative decoding: drafting method (DFlash 2, MTP, n-gram, or none).";
+const TIP_VRAM = "VRAM (GB): measured GPU VRAM used in GiB.";
+const TIP_EFF = "Efficiency (tok/s/W): tokens per second per watt.";
+const TIP_SOURCE = "Verified = attested vok bench run; Lab = makers of Vok internal run; Cited = quoted from external source.";
+
+function workloadCategories(): Vec<{ id: string; label: string; }> {
+    return [
+        { id: "chat", label: "Chat" },
+        { id: "prose", label: "Prose" },
+        { id: "code", label: "Code" },
+        { id: "json", label: "JSON" },
+        { id: "jsonl", label: "JSONL" },
+        { id: "concurrent", label: "Concurrent" },
+        { id: "prefill", label: "Prefill" },
+        { id: "prefix-cache", label: "Prefix cache" },
+        { id: "solo-ar", label: "Autoregressive" }
+    ];
+}
+
+function isKnownCategory(id: string): bool {
+    return workloadCategories().some(c => c.id === id);
+}
+
+function sortArrow(active: string, col: string): string {
+    if (active !== col) { return ""; }
+    return (col === "ttft" || col === "vram") ? " ▲" : " ▼";
+}
+
+function ariaSort(active: string, col: string): string {
+    if (active !== col) { return "none"; }
+    return (col === "ttft" || col === "vram") ? "ascending" : "descending";
+}
+
 function seconds(ms: i64): string { return Text.fixed(f64(ms) / 1000.0, ms < 10000 ? 1 : 0); }
-/** The tokens of V and the time they took: "32 × 256 tokens in 2.8 s". */
-function workOf(v: RunView, read: bool): string {
-    const r = v.run; const made = read ? r.promptTokens : r.outputTokens;
-    if (made <= 0) { return "not given"; }
-    if (r.wallMs <= 0) { return `${r.slots > 1 ? `${r.slots} × ` : ""}${Text.grouped(made)} tokens, time not kept`; }
-    return `${r.slots > 1 ? `${r.slots} × ` : ""}${Text.grouped(made)} tokens ${read ? "read " : ""}in ${seconds(r.wallMs)} s`;
+
+function workSummary(v: RunView): string {
+    const r = v.run;
+    const isPre = r.workload.startsWith("prefill-");
+    const made = isPre ? r.promptTokens : r.outputTokens;
+    if (made <= 0) { return ""; }
+    const count = `${r.slots > 1 ? `${r.slots}×` : ""}${Text.grouped(made)} tok`;
+    return r.wallMs > 0 ? `${count} in ${seconds(r.wallMs)} s` : `${count} (wall time not stored)`;
 }
-/** The columns of BOARD after the engine: what it orders by comes first, and a column that no run fills is left out. */
-function columnsOf(board: Board, main: bool): Vec<Column> {
-    const some = (has: (v: RunView) => bool): bool => [...board.entries, ...board.others].some(each => has(each.view));
-    let out: Vec<Column> = []; const add = (title: string, text: (v: RunView) => string, wide: bool): void => { out.push({ title, text, wide }); };
-    if (board.measure === "first") { add("First word after, ms", v => v.run.ttftMs > 0 ? Text.grouped(v.run.ttftMs) : "not measured", false); }
-    if (board.measure === "all") { add("All users together, tokens/s", v => speed(v.run.decodeAggX10), false); }
-    if (board.measure === "read" || (board.measure === "first" && some(v => v.run.prefillX10 > 0))) { add("Reading the prompt, tokens/s", v => speed(v.run.prefillX10), board.measure === "first"); }
-    if (board.measure === "all" || board.measure === "one") { add(board.users > 1 ? "Each user, tokens/s" : "Speed, tokens/s", v => speed(v.run.decodeSoloX10), false); }
-    if (board.measure !== "first" && some(v => v.run.ttftMs > 0)) { add("First word after, ms", v => v.run.ttftMs > 0 ? Text.grouped(v.run.ttftMs) : "not measured", true); }
-    if (some(v => v.run.watts > 0)) { add("Power, W", v => v.run.watts > 0 ? `${v.run.watts}` : "not measured", true); }
-    if ((board.measure === "all" || board.measure === "one") && some(v => v.run.tokPerWX10 > 0)) { add("Tokens/s per watt", v => v.run.tokPerWX10 > 0 ? `${v.run.tokPerWX10 / 10}.${v.run.tokPerWX10 % 10}` : "not measured", true); }
-    if (main) { add("What was measured", v => workOf(v, board.measure === "read"), true); }
-    return out;
+
+function colSpanOf(t: UnifiedTable): i64 {
+    let n: i64 = 10; // Rank, Engine, Workload, Decode, TTFT, Quant, Spec, VRAM, Eff, Source, Date = 11 base
+    n = 11;
+    if (t.hasMultiConcurrency) { n += 1; }
+    if (t.hasPrefill) { n += 1; }
+    return n;
 }
-function senderOf(v: RunView): string {
-    if (measuredByUs(v.run)) { return "the makers of Vok"; }
-    const login = userHandle(v.run);
-    return login !== "" ? `@${login}` : displaySourceText(v.run);
+
+function workloadCell(v: RunView): string {
+    const sh = workloadShort(v.run.workload);
+    if (v.run.workload.startsWith("prefill-") || v.run.workload === "prefix-cache") { return sh; }
+    return `${sh} · C=${v.run.slots}`;
 }
-function titleOf(board: Board, short: bool): string { return short ? board.work : `${board.work} · ${board.model} · ${board.machine}`; }
-/** Who sent the runs of a ranking: the makers of one of the engines must be easy to see. */
-function sentBy(board: Board): string {
-    const n = board.whole; const shown = board.entries.length < n ? ` The page shows ${board.entries.length} of them.` : "";
-    if (n === 0) { return "No ranking: it needs runs of two engines that can be ranked and come from one computer. Each row says what is missing."; }
-    const who = board.ours === 0 ? "none of them sent by the makers of Vok" : board.ours === n ? "all sent by the makers of Vok" : `${board.ours} of them sent by the makers of Vok`;
-    return `${n} runs of one computer are ranked, ${who}.${shown}`;
+
+function unitOf(m: Match): string {
+    return m.measure === "first" ? "TTFT (ms)" : m.measure === "read" ? "Prefill (tok/s)" : m.measure === "all" ? "Throughput (tok/s, all requests)" : "Decode (tok/s per request)";
 }
-function pick(v: Option<RunView>, many: bool): string { return v === undefined ? "not measured" : `${fmtTpsShort(many ? v!.run.decodeAggX10 : v!.run.decodeSoloX10)}`; }
-/** Whether EACH, a run without a place, is faster than the first ranked run of BOARD. */
-function ahead(board: Board, each: Entry): bool {
-    const value = valueOf(each.view, board.measure);
-    return board.lead > 0 && better(value, board.lead, board.measure) && !level(value, board.lead);
+function valued(m: Match, v: RunView): string {
+    return m.measure === "first" ? `${valueOf(v, m.measure)} ms` : `${fmtTpsShort(valueOf(v, m.measure))} tok/s`;
 }
-function pickNote(v: RunView): string { return `${v.engine.name}, ${v.run.workload.startsWith("solo-") ? workloadLabel(v.run.workload).replace("One user, ", "") : workloadLabel(v.run.workload)}${v.run.sourceKind === "curated" ? ", quoted" : v.gap === "" ? "" : ", not ranked"}${v.run.conditions.includes("ram-offload") ? (v.hw.gpuVendor === "Apple" ? ", partly loaded as needed" : ", partly in the computer's memory") : ""}`; }
-/** Why pairs of LIST do not compare, each reason once. */
-function reasons(list: Vec<Match>): Vec<string> { return [...new Set<string>(list.flatMap(m => m.gaps))]; }
-/** Why lines of C are dashed, the engines of one reason together. */
-function dashed(c: Curves): Vec<string> {
-    let out: Vec<string> = [];
-    for (const gap of new Set<string>(c.names.map(l => l.gap).filter(why => why !== ""))) { out.push(`${c.names.filter(l => l.gap === gap).map(l => l.engine).join(" and ")}: ${gap}`); }
-    return out;
+function outcome(m: Match): string {
+    if (!m.fair) { return m.first === "" ? "Tie (different machines)" : `${m.first} (different machines)`; }
+    if (m.first === "") { return "Tie (≤2%)"; }
+    return `${m.first} (${Text.fixed(m.times, m.times < 1.1 ? 2 : m.times < 10.0 ? 1 : 0)}×)`;
 }
-function unitOf(m: Match): string { return m.measure === "first" ? "first word after" : m.measure === "read" ? "reading" : m.measure === "all" ? "all users together" : ""; }
-function valued(m: Match, v: RunView): string { return m.measure === "first" ? `${valueOf(v, m.measure)} ms` : `${fmtTpsShort(valueOf(v, m.measure))} tokens/s`; }
-function outcome(m: Match): string { return !m.fair ? `${m.first === "" ? "level" : m.first}, but ${computerOf(m.a.run) !== "" && computerOf(m.b.run) !== "" ? "on two computers" : "their computers are not known"}` : m.first === "" ? "level" : `${m.first}, ${Text.fixed(m.times, m.times < 1.1 ? 2 : m.times < 10.0 ? 1 : 0)} times`; }
-function small(label: string): string { return `${label.byteSlice(0, 1).toLowerCase()}${label.byteSlice(1, label.byteLength)}`; }
-function efforts(board: Board): bool { return [...board.entries, ...board.others].some(each => effortOf(each.view.run) !== ""); }
-function extras(v: RunView, effort: bool): string {
-    const drafted = ["", "none", "auto"].includes(v.run.draftMethod.toLowerCase()) ? [] : [`guesses ahead with ${v.run.draftMethod.replace("DFlash2", "DFlash 2")}`];
-    return [...drafted, ...[effortWords(v.run, effort), keptWords(v)].filter(word => word !== ""), ...parseConditions(v.run.conditions).map(id => small(conditionLabel(id)))].join(", ");
+function pickVal(v: Option<RunView>, many: bool): string {
+    return v === undefined ? "—" : fmtTpsShort(many ? v!.run.decodeAggX10 : v!.run.decodeSoloX10);
 }
-function keptWords(v: RunView): string {
-    return v.run.cachedTokens > 0 && v.run.promptTokens > 0 && v.run.workload !== "prefix-cache" ? `${v.run.cachedTokens} of ${v.run.promptTokens} prompt tokens were read before` : "";
+function paretoDotTitle(engine: string, d: ParetoDot): string {
+    const r = d.view.run;
+    const ttft = r.ttftMs > 0 ? ` · TTFT: ${Text.grouped(r.ttftMs)} ms` : "";
+    const fr = d.frontier ? " · Pareto frontier" : "";
+    return `${engine} ${r.engineVersion} · C=${d.slots} · Decode: ${fmtTpsShort(d.soloX10)} tok/s/req · Throughput: ${fmtTpsShort(d.aggX10)} tok/s${ttft}${fr}`;
+}
+function moreFiltersCount(f: Filter, lock: string): i64 {
+    let n: i64 = 0;
+    if (f.engine !== "" && lock !== "engine") { n += 1; }
+    if (f.versus !== "") { n += 1; }
+    if (f.vramMaxGb > 0 && lock !== "gpu") { n += 1; }
+    if (f.os !== "") { n += 1; }
+    if (f.backend !== "") { n += 1; }
+    if (f.q !== "") { n += 1; }
+    if (f.allVersions) { n += 1; }
+    if (f.scope !== "") { n += 1; }
+    return n;
+}
+function chartTicks(list: Vec<Tick>): Vec<BenchKit.ChartTick> {
+    return list.map((t): BenchKit.ChartTick => ({ at: t.at, text: t.text }));
+}
+function paretoSeries(p: ParetoChart): Vec<BenchKit.ChartSeries> {
+    return p.lines.map((l): BenchKit.ChartSeries => ({
+        name: l.engine, setup: l.setup, slot: l.slot, dashed: !l.comparable,
+        dashedNote: "dashed: not comparable",
+        path: l.path, labelX: l.labelX, labelY: l.labelY,
+        points: l.dots.map((d): BenchKit.ChartPoint => ({
+            x: d.x, y: d.y, label: `C=${d.slots}`, title: paretoDotTitle(l.engine, d),
+            href: runHref(d.view.run), frontier: d.frontier
+        }))
+    }));
+}
+function matrixMetricTabs(x: Asked): Vec<BenchKit.Tab> {
+    return [
+        { key: "solo", label: "Decode (tok/s per request)", href: filterHref({ ...x, f: { ...x.f, view: "matrix", sort: "solo" } }) },
+        { key: "agg", label: "Throughput (tok/s, all requests)", href: filterHref({ ...x, f: { ...x.f, view: "matrix", sort: "agg" } }) },
+        { key: "prefill", label: "Prefill (tok/s)", href: filterHref({ ...x, f: { ...x.f, view: "matrix", sort: "prefill" } }) }
+    ];
+}
+function rowDetailMeta(v: RunView): string {
+    const r = v.run;
+    let parts: Vec<string> = [];
+    if (r.kvFormat !== "" && r.kvFormat !== "auto") { parts.push(`KV cache: ${r.kvFormat}`); }
+    if (r.contextLen > 0) { parts.push(`Context: ${fmtCtxShort(r.contextLen)}`); }
+    if (r.watts > 0) { parts.push(`Power: ${r.watts} W`); }
+    const eff = effortWords(r, false);
+    if (eff !== "") { parts.push(eff); }
+    const ws = workSummary(v);
+    if (ws !== "") { parts.push(ws); }
+    return parts.join(" · ");
 }
 </script>
 
-<template fn="sender(v: RunView)">
-    <template const={login = userHandle(v.run)}/>
-    <a if={v.run.sourceKind === "curated" && v.run.sourceUrl !== ""} href={v.run.sourceUrl} target="_blank" rel="noopener nofollow">{displaySourceText(v.run) + " ↗"}</a>
-    <template if={v.run.sourceKind !== "curated" || v.run.sourceUrl === ""}><a if={login !== ""} href={entityHref("user", login)}>{senderOf(v)}</a><span if={login === ""}>{senderOf(v)}</span></template>
-    <span class="c-version c-day">{(v.run.measuredDay !== "" ? v.run.measuredDay : "no date") + " · "}<a href={runHref(v.run)}>details</a></span>
-</template>
-
-<template fn="row(board: Board, each: Entry, columns: Vec<Column>, places: bool, ranked: bool)">
-    <tr data-k={each.view.run.id} class={ranked ? "" : "c-other"}>
-        <td if={places} class={each.place === 1 ? "c-place c-best" : "c-place"}>{each.place > 0 ? string(each.place) : ""}</td>
-        <th scope="row"><a class="c-name" href={entityHref("engine", each.view.engine.slug)}>{each.view.engine.name}</a>
-            <span class="c-version">{each.view.run.engineVersion !== "" ? each.view.run.engineVersion : "version not given"}</span>
-            <span if={extras(each.view, efforts(board)) !== ""} class="c-version">{extras(each.view, efforts(board))}</span>
-            <span if={!ranked} class="c-why">{(ahead(board, each) ? "Faster than every ranked run, but not ranked. " : "Not ranked. ") + each.view.gap}</span>
-            <div class="c-phone">{each.view.run.quant !== "" ? each.view.run.quant : "number format not given"}<br/>{[each.view.run.ttftMs > 0 && board.measure !== "first" ? `first word after ${Text.grouped(each.view.run.ttftMs)} ms` : "", each.view.run.watts > 0 ? `${each.view.run.watts} W` : ""].filter(word => word !== "").join(", ")}<br/>{sender(each.view)}</div>
-            <details if={each.view.run.command !== ""} class="c-command"><summary>Command</summary><div class="ui-code"><div class="bar"><span>{each.view.run.command.startsWith("giz") ? "starts the engine (giz is the older name of vok)" : "starts the engine"}</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{each.view.run.command}</code></pre></div></details></th>
-        <td class="c-wide">{each.view.run.quant !== "" ? each.view.run.quant : "not given"}</td>
-        <td each={column, i of columns} class={(i === 0 && each.place === 1 ? "num c-best" : "num") + (column.wide ? " c-wide" : "")}>{column.text(each.view)}<span if={i === 0 && valueOf(each.view, board.measure) > 0 && board.measure !== "first"} class="c-bar" aria-hidden="true"><i style={`--fill: ${each.width}%`}></i></span></td>
-        <td class="c-wide">{sender(each.view)}</td>
+<template fn="denseRow(row: UnifiedRow, t: UnifiedTable, activeSort: string, isFirstRow: bool)">
+    <template const={v = row.view}/>
+    <template const={r = v.run}/>
+    <template const={gapLbl = gapBadgeLabel(v)}/>
+    <template const={conds = parseConditions(r.conditions)}/>
+    <template const={spec = specDecodingLabel(r.draftMethod)}/>
+    <template const={showSoloBar = activeSort !== "" ? (activeSort === "solo" && r.decodeSoloX10 > 0) : (row.measure === "one" && r.decodeSoloX10 > 0)}/>
+    <template const={showAggBar = activeSort !== "" ? (activeSort === "agg" && r.slots > 1 && r.decodeAggX10 > 0) : (row.measure === "all" && r.decodeAggX10 > 0)}/>
+    <template const={showPreBar = activeSort !== "" ? (activeSort === "prefill" && r.prefillX10 > 0) : (row.measure === "read" && r.prefillX10 > 0)}/>
+    <template const={isLead = activeSort === "" ? row.place === 1 : isFirstRow}/>
+    <tr data-k={r.id} class={(row.ranked ? "lb-row" : "lb-row lb-muted") + (row.groupStart && activeSort === "" ? " lb-grp" : "")}>
+        <td class={row.place === 1 ? "lb-rank lb-best" : "lb-rank"} title={row.ranked ? `Rank #${row.place} of ${row.groupSize} on same machine` : v.gap}>{row.place > 0 ? string(row.place) : "—"}</td>
+        <th scope="row" class="lb-eng-cell">
+            <div class="lb-eng-line">
+                <a class="lb-eng-name" href={entityHref("engine", v.engine.slug)}>{v.engine.name}</a>
+                <span if={r.engineVersion !== ""} class="lb-ver mono">{r.engineVersion}</span>
+                <details class="lb-exp">
+                    <summary aria-label={"Details for " + v.engine.name + " " + r.engineVersion} title="Command, conditions, and notes">▸</summary>
+                    <div class="lb-drawer">
+                        <div if={v.gap !== ""} class="lb-drawer-gap">{v.gap}</div>
+                        <div if={rowDetailMeta(v) !== ""} class="lb-drawer-meta">{rowDetailMeta(v)}</div>
+                        <div if={conds.length > 0} class="lb-drawer-conds"><span each={cid of conds} class="b-cond-chip">{conditionLabel(cid)}</span></div>
+                        <p if={r.notes !== ""} class="lb-drawer-notes">{r.notes}</p>
+                        <div if={r.command !== ""} class="lb-drawer-cmd"><code class="mono">{r.command}</code><button type="button" class="ui-button sm lb-copy-inline" data-copy-prev="">Copy</button></div>
+                        <div class="lb-drawer-links">
+                            <a href={runHref(r)}>Run details →</a>
+                            <a if={r.sourceKind === "curated" && r.sourceUrl !== ""} href={r.sourceUrl} target="_blank" rel="noopener nofollow">{displaySourceText(r) + " ↗"}</a>
+                            <a if={userHandle(r) !== ""} href={entityHref("user", userHandle(r))}>{"@" + userHandle(r)}</a>
+                        </div>
+                    </div>
+                </details>
+            </div>
+            <div class="lb-phone-sub">
+                <span>{workloadCell(v)}</span>
+                <span if={r.quant !== ""}>{" · " + r.quant}</span>
+                <span if={spec !== "none"}>{" · " + spec}</span>
+                <span if={r.vramUsedMib > 0}>{" · " + fmtVramGb(r.vramUsedMib) + " GB"}</span>
+                <span>{" · "}<a href={runHref(r)}>{r.measuredDay !== "" ? r.measuredDay : "run"}</a></span>
+            </div>
+        </th>
+        <td class="lb-wl c-wide">
+            <span>{workloadCell(v)}</span>
+            <span if={t.hasMultiModel || t.hasMultiGpu} class="lb-wl-sub">
+                <a if={t.hasMultiModel} href={entityHref("model", v.model.slug)}>{v.model.name}</a>
+                <span if={t.hasMultiModel && t.hasMultiGpu}>{" · "}</span>
+                <a if={t.hasMultiGpu} href={entityHref("gpu", gpuSlug(v.hw.gpuModel))}>{gpuShortLabel(v.hw)}</a>
+            </span>
+        </td>
+        <td class={"num mono lb-metric" + (isLead && showSoloBar ? " lb-best" : "")}>
+            <span class="lb-val">{fmtTpsShort(r.decodeSoloX10)}</span>
+            <span if={showSoloBar} class="lb-bar" aria-hidden="true"><i style={`--fill: ${row.width}%`}></i></span>
+        </td>
+        <td if={t.hasMultiConcurrency} class={"num mono lb-metric" + (isLead && showAggBar ? " lb-best" : "")}>
+            <span class="lb-val">{r.slots > 1 ? fmtTpsShort(r.decodeAggX10) : "—"}</span>
+            <span if={showAggBar && r.slots > 1} class="lb-bar" aria-hidden="true"><i style={`--fill: ${row.width}%`}></i></span>
+        </td>
+        <td class="num mono c-wide">{r.ttftMs > 0 ? Text.grouped(r.ttftMs) : "—"}</td>
+        <td if={t.hasPrefill} class={"num mono c-wide" + (isLead && showPreBar ? " lb-best" : "")}>
+            <span class="lb-val">{fmtTpsShort(r.prefillX10)}</span>
+            <span if={showPreBar} class="lb-bar" aria-hidden="true"><i style={`--fill: ${row.width}%`}></i></span>
+        </td>
+        <td class="mono lb-quant c-wide">{r.quant !== "" ? r.quant : "—"}</td>
+        <td class="lb-spec c-wide">{spec}</td>
+        <td class="num mono c-wide">{fmtVramGb(r.vramUsedMib)}</td>
+        <td class="num mono c-wide" title={r.watts > 0 ? `${r.watts} W` : ""}>{fmtTokPerWShort(r.tokPerWX10)}</td>
+        <td class="lb-src c-wide" title={sourceTooltip(v)}>
+            <span class={provenanceBadgeClass(r)}>{provenanceBadgeLabel(r)}</span>
+            <span if={r.attested && measuredByUs(r)} class="b-pill b-src-internal">Lab</span>
+            <span if={gapLbl !== ""} class="b-pill b-gap">{gapLbl}</span>
+        </td>
+        <td class="mono lb-date c-wide"><a href={runHref(r)} title="Open full run page">{r.measuredDay !== "" ? r.measuredDay : "—"}</a></td>
     </tr>
 </template>
 
-<template fn="table(board: Board, short: bool, main: bool)">
-    <template const={columns = columnsOf(board, main)}/>
-    <template const={places = main && board.entries.some(each => each.place > 0)}/>
-    <section class="c-board">
-        <h3>{titleOf(board, short)}</h3>
-        <div class="scrollx"><table class="b-table b-table-plain c-table">
-            <thead><tr><th if={places} scope="col" class="c-place">Place</th><th scope="col">Engine</th><th scope="col" class="c-wide">Number format</th><th each={column of columns} scope="col" class={column.wide ? "num c-wide" : "num"}>{column.title}</th><th scope="col" class="c-wide">Who measured</th></tr></thead>
+<template fn="denseTable(t: UnifiedTable, x: Asked)" export>
+    <template const={f = x.f}/>
+    <template const={showAll = f.all || f.allVersions}/>
+    <template const={rankedList = t.ranked.slice(0, showAll ? t.ranked.length : MAX_TABLE_ROWS)}/>
+    <template const={remBudget = showAll ? t.unranked.length : Math.maxI64(0, MAX_TABLE_ROWS - rankedList.length)}/>
+    <template const={unrankedList = t.unranked.slice(0, remBudget)}/>
+    <template const={hiddenCount = (t.ranked.length - rankedList.length) + (t.unranked.length - unrankedList.length)}/>
+    <template const={span = colSpanOf(t)}/>
+    <div class="lb-table-wrap scrollx">
+        <table class="lb-table" aria-label="LLM inference benchmark runs">
+            <thead>
+                <tr>
+                    <th scope="col" class="lb-rank" title={TIP_RANK}>Rank</th>
+                    <th scope="col" class="lb-eng-col">Engine</th>
+                    <th scope="col" class="c-wide">Workload</th>
+                    <th scope="col" class="num" aria-sort={ariaSort(f.sort, "solo")} title={TIP_DECODE}>
+                        <a class={f.sort === "solo" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "solo")} data-keep-scroll=""><span>{"Decode" + sortArrow(f.sort, "solo")}</span><span class="lb-th-unit">(tok/s per request)</span></a>
+                    </th>
+                    <th if={t.hasMultiConcurrency} scope="col" class="num" aria-sort={ariaSort(f.sort, "agg")} title={TIP_THROUGHPUT}>
+                        <a class={f.sort === "agg" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "agg")} data-keep-scroll=""><span>{"Throughput" + sortArrow(f.sort, "agg")}</span><span class="lb-th-unit">(tok/s, all requests)</span></a>
+                    </th>
+                    <th scope="col" class="num c-wide" aria-sort={ariaSort(f.sort, "ttft")} title={TIP_TTFT}>
+                        <a class={f.sort === "ttft" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "ttft")} data-keep-scroll=""><span>{"TTFT" + sortArrow(f.sort, "ttft")}</span><span class="lb-th-unit">(ms)</span></a>
+                    </th>
+                    <th if={t.hasPrefill} scope="col" class="num c-wide" aria-sort={ariaSort(f.sort, "prefill")} title={TIP_PREFILL}>
+                        <a class={f.sort === "prefill" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "prefill")} data-keep-scroll=""><span>{"Prefill" + sortArrow(f.sort, "prefill")}</span><span class="lb-th-unit">(tok/s)</span></a>
+                    </th>
+                    <th scope="col" class="c-wide" title={TIP_QUANT}>Quantization</th>
+                    <th scope="col" class="c-wide" title={TIP_SPEC}>Spec. decoding</th>
+                    <th scope="col" class="num c-wide" aria-sort={ariaSort(f.sort, "vram")} title={TIP_VRAM}>
+                        <a class={f.sort === "vram" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "vram")} data-keep-scroll=""><span>{"VRAM" + sortArrow(f.sort, "vram")}</span><span class="lb-th-unit">(GB)</span></a>
+                    </th>
+                    <th scope="col" class="num c-wide" aria-sort={ariaSort(f.sort, "tok_per_w")} title={TIP_EFF}>
+                        <a class={f.sort === "tok_per_w" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "tok_per_w")} data-keep-scroll=""><span>{"Efficiency" + sortArrow(f.sort, "tok_per_w")}</span><span class="lb-th-unit">(tok/s/W)</span></a>
+                    </th>
+                    <th scope="col" class="c-wide" title={TIP_SOURCE}>Source</th>
+                    <th scope="col" class="c-wide" aria-sort={ariaSort(f.sort, "newest")}>
+                        <a class={f.sort === "newest" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "newest")} data-keep-scroll="">{"Date" + sortArrow(f.sort, "newest")}</a>
+                    </th>
+                </tr>
+            </thead>
             <tbody>
-                <template each={each of board.entries}>{row(board, each, columns, places, main)}</template>
-                <template each={each of board.others}>{row(board, each, columns, places, false)}</template>
+                <template each={row, ri of rankedList}>{denseRow(row, t, f.sort, ri === 0)}</template>
+                <tr if={unrankedList.length > 0} class="lb-divider">
+                    <td colspan={string(span)}>
+                        {rankedList.length > 0 ? "Unranked runs (other machine, missing metadata, or cited)" : "Unranked runs — no two engines ranked on one machine for this selection"}
+                    </td>
+                </tr>
+                <template each={row, ui of unrankedList}>{denseRow(row, t, f.sort, rankedList.length === 0 && ui === 0)}</template>
             </tbody>
-        </table></div>
-        <p if={main} class="hint">{sentBy(board)}</p>
-    </section>
+        </table>
+    </div>
+    <p if={hiddenCount > 0} class="lb-more-foot">
+        <a class="ui-button sm" href={filterHref({ ...x, f: { ...f, all: true } })} data-keep-scroll="">{"Show " + Text.grouped(hiddenCount) + " more runs"}</a>
+    </p>
 </template>
 
-<template fn="some(list: Vec<Board>, short: bool, main: bool)">
-    <template each={board of short ? list : list.slice(0, MOST)}>{table(board, short, main)}</template>
-    <p if={!short && list.length > MOST} class="hint">{`${plural(list.length - MOST, "more table")}. Choose a model and a GPU above to see all of theirs.`}</p>
+<template fn="paretoView(p: ParetoChart)">
+    {BenchKit.lineChart(
+        P_WIDTH, P_HEIGHT, P_LEFT, P_RIGHT, P_TOP, P_BOTTOM,
+        { label: "Decode (tok/s per request)", ticks: chartTicks(p.xTicks) },
+        { label: "Throughput (tok/s, all requests)", ticks: chartTicks(p.yTicks) },
+        paretoSeries(p), p.frontierPath,
+        "Throughput vs latency Pareto chart: X is Decode tok/s per request, Y is Throughput tok/s all requests"
+    )}
+    <div class="lb-table-wrap scrollx b-top-gap">
+        <table class="lb-table" aria-label="Throughput vs latency values">
+            <thead>
+                <tr>
+                    <th scope="col">Engine</th>
+                    <th scope="col" class="num">Concurrency</th>
+                    <th scope="col" class="num" title={TIP_DECODE}><span>Decode</span><span class="lb-th-unit">(tok/s per request)</span></th>
+                    <th scope="col" class="num" title={TIP_THROUGHPUT}><span>Throughput</span><span class="lb-th-unit">(tok/s, all requests)</span></th>
+                    <th scope="col" class="num c-wide" title={TIP_TTFT}><span>TTFT</span><span class="lb-th-unit">(ms)</span></th>
+                    <th scope="col" class="c-wide">Quantization</th>
+                    <th scope="col" class="c-wide">Spec. decoding</th>
+                    <th scope="col" class="num c-wide"><span>VRAM</span><span class="lb-th-unit">(GB)</span></th>
+                    <th scope="col" class="num c-wide"><span>Efficiency</span><span class="lb-th-unit">(tok/s/W)</span></th>
+                    <th scope="col" class="c-wide">Source</th>
+                    <th scope="col" class="c-wide">Date</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr each={d of p.points} class={d.comparable ? "lb-row" : "lb-row lb-muted"}>
+                    <th scope="row">
+                        <a class="lb-eng-name" href={entityHref("engine", d.view.engine.slug)}>{d.view.engine.name}</a>
+                        <span if={d.view.run.engineVersion !== ""} class="lb-ver mono">{" " + d.view.run.engineVersion}</span>
+                        <span if={d.frontier} class="b-pill b-verified">Frontier</span>
+                    </th>
+                    <td class="num mono">{"C=" + string(d.slots)}</td>
+                    <td class="num mono">{fmtTpsShort(d.soloX10)}</td>
+                    <td class="num mono">{fmtTpsShort(d.aggX10)}</td>
+                    <td class="num mono c-wide">{d.view.run.ttftMs > 0 ? Text.grouped(d.view.run.ttftMs) : "—"}</td>
+                    <td class="mono c-wide">{d.view.run.quant !== "" ? d.view.run.quant : "—"}</td>
+                    <td class="c-wide">{specDecodingLabel(d.view.run.draftMethod)}</td>
+                    <td class="num mono c-wide">{fmtVramGb(d.view.run.vramUsedMib)}</td>
+                    <td class="num mono c-wide">{fmtTokPerWShort(d.view.run.tokPerWX10)}</td>
+                    <td class="c-wide" title={sourceTooltip(d.view)}>
+                        <span class={provenanceBadgeClass(d.view.run)}>{provenanceBadgeLabel(d.view.run)}</span>
+                        <span if={!d.comparable} class="b-pill b-gap">Not comparable</span>
+                    </td>
+                    <td class="mono c-wide"><a href={runHref(d.view.run)}>{d.view.run.measuredDay !== "" ? d.view.run.measuredDay : "—"}</a></td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+</template>
+
+<template fn="matrixSection(m: MatrixView, x: Asked)">
+    <div class="lb-matrix-head">
+        <h2>{m.modelName + " — " + m.metricHeading}</h2>
+        {BenchKit.switchBar(matrixMetricTabs(x), m.metric, "Matrix metric")}
+    </div>
+    <div class="lb-table-wrap scrollx">
+        <table class="lb-table lb-matrix" aria-label={m.modelName + " GPU by engine matrix (" + m.metricHeading + ")"}>
+            <thead>
+                <tr>
+                    <th scope="col">GPU</th>
+                    <th each={e of m.engines} scope="col" class="num">
+                        <a class="lb-th-sort" href={entityHref("engine", e.slug)}>{e.name}</a>
+                        <span if={e.lineage !== ""} class="lb-th-sub">{e.lineage}</span>
+                    </th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr each={mr of m.rows} data-k={"m-" + mr.hw.slug} class="lb-row">
+                    <th scope="row" class="lb-mx-hw">
+                        <a class="lb-eng-name" href={entityHref("gpu", mr.gpuSlug)}>{mr.hwLabel}</a>
+                        <span class="lb-mx-sub">{mr.vramLabel + " · " + mr.hw.os + " · " + mr.hw.backend}</span>
+                    </th>
+                    <td each={cell of mr.cells} class={"num lb-mx-cell" + (cell.isBest ? " lb-mx-best" : "") + (cell.hasRun && !cell.ranked ? " lb-muted" : "")}>
+                        <a if={cell.hasRun} class="lb-mx-link" href={"/runs/" + cell.runId} title={cell.gap !== "" ? cell.gap : "Ranked same-machine run"}>
+                            <strong class="mono">{fmtTpsShort(cell.valueX10)}</strong>
+                            <span class="lb-mx-meta">{cell.workload + " · " + cell.quant + " · C=" + string(cell.slots)}</span>
+                        </a>
+                        <span if={!cell.hasRun} class="muted">—</span>
+                    </td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
 </template>
 
 <template fn="beside(list: Vec<Match>, short: bool)">
-    <p if={list.length === 0} class="c-answer">These two engines have no work in common for this choice. Choose another GPU or model.</p>
-    <div if={list.length > 0} class="scrollx"><table class="b-table b-table-plain c-table">
-        <thead><tr><th scope="col">Work</th><th scope="col" class="num">{list[0].a.engine.name}</th><th scope="col" class="num">{list[0].b.engine.name}</th><th scope="col">Faster</th></tr></thead>
-        <tbody><tr each={m of list}>
-            <th scope="row">{m.work}<span class="c-version">{[short ? "" : m.model, short ? "" : m.machine, unitOf(m)].filter(word => word !== "").join(", ")}</span></th>
-            <td class={m.first === m.a.engine.name ? "num c-best" : "num"}><a href={runHref(m.a.run)}>{valued(m, m.a)}</a><span class="c-version">{[m.a.run.engineVersion, m.a.run.quant, effortWords(m.a.run, effortOf(m.a.run) !== "" || effortOf(m.b.run) !== ""), keptWords(m.a)].filter(word => word !== "").join(", ")}</span></td>
-            <td class={m.first === m.b.engine.name ? "num c-best" : "num"}><a href={runHref(m.b.run)}>{valued(m, m.b)}</a><span class="c-version">{[m.b.run.engineVersion, m.b.run.quant, effortWords(m.b.run, effortOf(m.a.run) !== "" || effortOf(m.b.run) !== ""), keptWords(m.b)].filter(word => word !== "").join(", ")}</span></td>
-            <td>{outcome(m)}</td></tr></tbody></table></div>
-    <p each={why of reasons(list)} class="hint">{why}</p>
+    <p if={list.length === 0} class="hint">No shared workloads for these two engines under the current filter.</p>
+    <div if={list.length > 0} class="lb-table-wrap scrollx"><table class="lb-table">
+        <thead><tr><th scope="col">Workload</th><th scope="col" class="num">{list[0].a.engine.name}</th><th scope="col" class="num">{list[0].b.engine.name}</th><th scope="col">Winner</th></tr></thead>
+        <tbody><tr each={m of list} class="lb-row">
+            <th scope="row">{m.work}<span class="lb-ver">{[short ? "" : m.model, short ? "" : m.machine, unitOf(m)].filter(w => w !== "").join(" · ")}</span></th>
+            <td class={m.first === m.a.engine.name ? "num mono lb-best" : "num mono"}><a href={runHref(m.a.run)}>{valued(m, m.a)}</a><span class="lb-ver">{[m.a.run.engineVersion, m.a.run.quant].filter(w => w !== "").join(" · ")}</span></td>
+            <td class={m.first === m.b.engine.name ? "num mono lb-best" : "num mono"}><a href={runHref(m.b.run)}>{valued(m, m.b)}</a><span class="lb-ver">{[m.b.run.engineVersion, m.b.run.quant].filter(w => w !== "").join(" · ")}</span></td>
+            <td>{outcome(m)}</td>
+        </tr></tbody>
+    </table></div>
 </template>
 
 <template fn="choiceTable(list: Vec<Choice>, by: string)">
-    <p class="hint">The fastest run of each that wrote plain text, in tokens per second; other work only where there is none. Open one to see every engine.</p>
-    <div class="scrollx"><table class="b-table b-table-plain c-table">
-        <thead><tr><th scope="col">{by === "gpu" ? "GPU" : "Model"}</th><th scope="col" class="num">{by === "gpu" ? "Its memory" : "Memory of the GPUs"}</th><th scope="col" class="num">Memory used, at least</th><th scope="col" class="num">One user</th><th scope="col" class="num">Many users together</th></tr></thead>
-        <tbody><tr each={c of list}>
-            <th scope="row"><a class="c-name" href={c.href} data-keep-scroll="">{c.name}</a></th><td class="num">{c.memory}</td>
-            <td class="num">{c.used > 0 ? Text.fixed(f64(c.used) / 1024.0, 1) + " GB" : "not measured"}</td>
-            <td class="num">{pick(c.one, false)}<span if={c.one !== undefined} class="c-version">{pickNote(c.one!)}</span></td>
-            <td class="num">{pick(c.many, true)}<span if={c.many !== undefined} class="c-version">{pickNote(c.many!)}</span></td></tr></tbody></table></div>
-</template>
-
-<template fn="charts(c: Curves)">
-    <p class="hint">{c.computer !== "" ? "Solid lines ran on one computer: compare those. A dashed line does not compare with them." : "No two of these engines are known to have run on one computer, so every line is dashed."}{c.unranked.length > 0 ? " The runs of the solid lines have no place in a ranking. " + c.unranked.join(" ") : ""}</p>
-    <p each={why of dashed(c)} class="hint">{"Dashed: " + why}</p>
-    <p if={c.above.length > 0} class="hint">Faster in another set-up than the line shows: <template each={v, i of c.above}>{i > 0 ? "; " : ""}<a href={runHref(v.run)}>{`${v.engine.name} ${v.run.engineVersion} ${fmtTpsShort(v.run.decodeAggX10)} with ${v.run.slots} users`}</a>{apart(v.run, c.computer) === "" ? "" : ` (${small(apart(v.run, c.computer).split(". ")[0].withoutSuffix("."))})`}</template>.</p>
-    <div class="c-charts"><figure each={g of c.charts}>
-        <figcaption>{g.title}</figcaption>
-        <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} role="img" aria-label={g.title + " by number of users. The tables below hold the same numbers."}>
-            <g each={t of g.up}><line class="c-grid" x1={string(LEFT)} y1={string(t.at)} x2={string(RIGHT)} y2={string(t.at)}/><text class="c-tick" x={string(LEFT - 6)} y={string(t.at + 4)} text-anchor="end">{t.text}</text></g>
-            <text each={t of g.across} class="c-tick" x={string(t.at)} y={string(BOTTOM + 17)} text-anchor="middle">{t.text}</text>
-            <text class="c-tick" x={string((LEFT + RIGHT) / 2)} y={string(BOTTOM + 36)} text-anchor="middle">users at once</text>
-            <g each={l of g.lines} class={`c-line c-s${l.slot}${l.gap === "" ? "" : " c-quoted"}`}>
-                <path d={l.path} fill="none"/>
-                <a each={d of l.dots} href={runHref(d.view.run)}><title>{`${l.engine}, ${d.users} users: ${fmtTpsShort(d.value)} tokens/s`}</title><circle class="c-hit" cx={string(d.x)} cy={string(d.y)} r="12"/><circle class="c-dot" cx={string(d.x)} cy={string(d.y)} r="4.5"/></a>
-            </g>
-            <text each={l of g.lines} class="c-end" x={string(l.labelX)} y={string(l.labelY + 4)}>{l.engine}</text>
-        </svg></figure></div>
-    <p class="c-legend"><span each={l of c.names}><i class={`c-s${l.slot}${l.gap === "" ? "" : " c-dashed"}`}></i>{l.engine}<span class="muted">{" " + l.setup}</span></span></p>
+    <div class="lb-table-wrap scrollx"><table class="lb-table">
+        <thead><tr>
+            <th scope="col">{by === "gpu" ? "GPU" : "Model"}</th>
+            <th scope="col" class="num">VRAM (GB)</th>
+            <th scope="col" class="num">Min VRAM used</th>
+            <th scope="col" class="num" title={TIP_DECODE}>Decode (tok/s per request)</th>
+            <th scope="col" class="num" title={TIP_THROUGHPUT}>Throughput (tok/s, all requests)</th>
+        </tr></thead>
+        <tbody><tr each={c of list} class="lb-row">
+            <th scope="row"><a class="lb-eng-name" href={c.href} data-keep-scroll="">{c.name}</a></th>
+            <td class="num mono">{c.memory}</td>
+            <td class="num mono">{c.used > 0 ? fmtVramGb(c.used) + " GB" : "—"}</td>
+            <td class="num mono">{pickVal(c.one, false)}<span if={c.one !== undefined} class="lb-ver">{c.one!.engine.name}</span></td>
+            <td class="num mono">{pickVal(c.many, true)}<span if={c.many !== undefined} class="lb-ver">{c.many!.engine.name + " · C=" + string(c.many!.run.slots)}</span></td>
+        </tr></tbody>
+    </table></div>
 </template>
 
 <template fn="runs(meta: CatalogMeta, x: Asked, s: Shown)" export>
     <template const={f = x.f}/>
-    <template const={b = s.boards}/>
-    <template const={rows = s.rows}/>
     <template const={others = hiddenChoices(f)}/>
     <template const={short = f.model !== "" && f.gpu !== ""}/>
-    <form method="get" action={x.base} class="ui-card b-filters" data-keep-scroll="" aria-label="Choose the runs">
-        <div class="b-filter-row">
-            <label if={x.lock !== "model"} class="b-field b-field-model"><span>Model</span><select name="model" data-send="">
-                <option value="" selected={f.model === ""}>Every model</option>
-                <option each={m of meta.models} value={m.slug} selected={m.slug === f.model}>{m.name}</option>
-            </select></label>
-            <label if={x.lock !== "gpu"} class="b-field b-field-gpu"><span>GPU</span><select name="gpu" data-send="">
-                <option value="" selected={f.gpu === ""}>Every GPU</option>
-                <option each={g of meta.gpus} value={g.key} selected={g.key === f.gpu}>{g.label}</option>
-            </select></label>
-            <label if={x.lock !== "engine"} class="b-field b-field-engine"><span>Engine</span><select name="engine" data-send="">
-                <option value="" selected={f.engine === ""}>Every engine</option>
-                <option each={e of meta.engines} value={e.slug} selected={e.slug === f.engine}>{e.name}</option>
-            </select></label>
-            <label class="b-field b-field-versus"><span>Compare with</span><select name="versus" data-send="">
-                <option value="" selected={f.versus === ""}>No other engine</option>
-                <option each={e of meta.engines} value={e.slug} selected={e.slug === f.versus}>{e.name}</option>
-            </select></label>
-            <label if={x.lock !== "gpu"} class="b-field b-field-vram_max"><span>GPU memory</span><select name="vram_max" data-send="">
-                <option value="" selected={f.vramMaxGb === 0}>Any size</option>
-                <option each={gb of memorySizes()} value={string(gb)} selected={gb === f.vramMaxGb}>{string(gb) + " GB or less"}</option>
-            </select></label>
-            <label class="b-field b-field-scope"><span>Users</span><select name="scope" data-send="">
-                <option value="" selected={f.scope === ""}>One user or many</option>
-                <option value="solo" selected={f.scope === "solo"}>One user alone</option>
-                <option value="batched" selected={f.scope === "batched"}>Many users at once</option>
-            </select></label>
+    <template const={moreCount = moreFiltersCount(f, x.lock)}/>
+    <form method="get" action={x.base} class="lb-filters" data-keep-scroll="" aria-label="Filter benchmark runs">
+        <input if={f.view !== ""} type="hidden" name="view" value={f.view}/>
+        <input if={f.sort !== ""} type="hidden" name="sort" value={f.sort}/>
+        <div class="lb-filter-row">
+            <label if={x.lock !== "model"} class="lb-f lb-f-model">
+                <span>Model</span>
+                <select name="model" data-send="" aria-label="Model">
+                    <option value={x.lock === "" && f.gpu === "" ? "all" : ""} selected={f.model === ""}>All models</option>
+                    <option each={m of meta.models} value={m.slug} selected={m.slug === f.model}>{m.name}</option>
+                </select>
+            </label>
+            <label if={x.lock !== "gpu" && f.view !== "matrix"} class="lb-f lb-f-gpu">
+                <span>GPU</span>
+                <select name="gpu" data-send="" aria-label="GPU">
+                    <option value={x.lock === "" && f.model === "" ? "all" : ""} selected={f.gpu === ""}>All GPUs</option>
+                    <option each={g of meta.gpus} value={g.key} selected={g.key === f.gpu}>{g.label}</option>
+                </select>
+            </label>
+            <label if={f.view !== "pareto"} class="lb-f lb-f-wl">
+                <span>Workload</span>
+                <select name="workload" data-send="" aria-label="Workload">
+                    <option value="" selected={f.workload === ""}>All workloads</option>
+                    <option each={c of workloadCategories()} value={c.id} selected={c.id === f.workload}>{c.label}</option>
+                    <option if={f.workload !== "" && !isKnownCategory(f.workload)} value={f.workload} selected={true}>{workloadLabel(f.workload)}</option>
+                </select>
+            </label>
+            <label if={f.view !== "pareto"} class="lb-f lb-f-conc">
+                <span>Concurrency</span>
+                <select name="concurrency" data-send="" aria-label="Concurrency">
+                    <option value="" selected={f.concurrency === 0}>All</option>
+                    <option each={c of meta.concurrencies} value={string(c)} selected={c === f.concurrency}>{"C=" + string(c)}</option>
+                </select>
+            </label>
+            <label class="lb-f lb-f-quant">
+                <span>Quantization</span>
+                <select name="quant" data-send="" aria-label="Quantization">
+                    <option value="" selected={f.quant === ""}>All</option>
+                    <option each={q of meta.quants} value={q} selected={q === f.quant}>{q}</option>
+                </select>
+            </label>
+            <div class="lb-f-actions">
+                <details class="lb-more-wrap">
+                    <summary class="ui-button sm lb-more-btn">{moreCount > 0 ? `More filters (${moreCount})` : "More filters"}</summary>
+                    <div class="lb-more-panel">
+                        <label if={x.lock !== "engine"} class="lb-f"><span>Engine</span><select name="engine" data-send=""><option value="" selected={f.engine === ""}>All engines</option><option each={e of meta.engines} value={e.slug} selected={e.slug === f.engine}>{e.name}</option></select></label>
+                        <label class="lb-f"><span>Compare with</span><select name="versus" data-send=""><option value="" selected={f.versus === ""}>None</option><option each={e of meta.engines} value={e.slug} selected={e.slug === f.versus}>{e.name}</option></select></label>
+                        <label if={x.lock !== "gpu"} class="lb-f"><span>VRAM budget</span><select name="vram_max" data-send=""><option value="" selected={f.vramMaxGb === 0}>Any VRAM</option><option each={gb of memorySizes()} value={string(gb)} selected={gb === f.vramMaxGb}>{"≤ " + string(gb) + " GB"}</option></select></label>
+                        <label class="lb-f"><span>OS</span><select name="os" data-send=""><option value="" selected={f.os === ""}>All OS</option><option each={o of osOptions()} value={o} selected={o === f.os}>{o}</option></select></label>
+                        <label class="lb-f"><span>Backend</span><select name="backend" data-send=""><option value="" selected={f.backend === ""}>All backends</option><option each={k of backendOptions()} value={k} selected={k === f.backend}>{k}</option></select></label>
+                        <label class="lb-f lb-f-search"><span>Search</span><div class="lb-search-row"><input type="search" name="q" value={f.q} placeholder="Model, engine, GPU, quant…"/><button type="submit" class="ui-button sm">Search</button></div></label>
+                        <label class="b-check lb-more-check"><input type="checkbox" name="versions" value="all" checked={f.allVersions} data-send=""/><span>Include older versions</span></label>
+                        <a if={hasActiveFilters(x)} class="ui-button sm" href={x.base} data-keep-scroll="">Reset</a>
+                    </div>
+                </details>
+                <a if={moreCount > 0} class="ui-button sm" href={x.base} data-keep-scroll="">Reset</a>
+                <button type="button" class="ui-button sm lb-copy-url" data-copy-url="" aria-label="Copy link to current view" title="Copy link">
+                    <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M7.775 3.275a.75.75 0 001.06 1.06l1.25-1.25a2 2 0 112.83 2.83l-2.5 2.5a2 2 0 01-2.83 0 .75.75 0 00-1.06 1.06 3.5 3.5 0 004.95 0l2.5-2.5a3.5 3.5 0 00-4.95-4.95l-1.25 1.25zm-4.69 9.64a2 2 0 010-2.83l2.5-2.5a2 2 0 012.83 0 .75.75 0 001.06-1.06 3.5 3.5 0 00-4.95 0l-2.5 2.5a3.5 3.5 0 004.95 4.95l1.25-1.25a.75.75 0 00-1.06-1.06l-1.25 1.25a2 2 0 01-2.83 0z"/></svg>
+                </button>
+                <noscript><button class="ui-button pri sm" type="submit">Apply</button></noscript>
+            </div>
         </div>
-        <details class="b-more" open={f.workload !== "" || f.quant !== "" || f.os !== "" || f.backend !== "" || f.sort !== ""}><summary>More choices</summary><div class="b-filter-row">
-            <label class="b-field"><span>Kind of work</span><select name="workload" data-send=""><option value="" selected={f.workload === ""}>Every kind</option><option each={w of workloads()} value={w.id} selected={w.id === f.workload}>{w.label}</option></select></label>
-            <label class="b-field"><span>Number format</span><select name="quant" data-send=""><option value="" selected={f.quant === ""}>Every format</option><option each={q of meta.quants} value={q} selected={q === f.quant}>{q}</option></select></label>
-            <label class="b-field"><span>System</span><select name="os" data-send=""><option value="" selected={f.os === ""}>Every system</option><option each={o of osOptions()} value={o} selected={o === f.os}>{o}</option></select></label>
-            <label class="b-field"><span>GPU interface</span><select name="backend" data-send=""><option value="" selected={f.backend === ""}>Every interface</option><option each={k of backendOptions()} value={k} selected={k === f.backend}>{k}</option></select></label>
-            <label class="b-field"><span>Order inside a table</span><select name="sort" data-send=""><option value="" selected={!["ttft", "tok_per_w", "newest"].includes(f.sort)}>Speed</option><option value="ttft" selected={f.sort === "ttft"}>First word</option><option value="tok_per_w" selected={f.sort === "tok_per_w"}>Tokens per watt</option><option value="newest" selected={f.sort === "newest"}>Newest</option></select></label>
-        </div></details>
         <input each={h of others} type="hidden" name={h.name} value={h.value}/>
-        <p if={others.length > 0} class="hint">{"Only: " + others.map(h => h.words).join(", ") + "."}</p>
-        <div class="b-filter-foot">
-            <input type="search" name="q" value={f.q} placeholder="Search" aria-label="Search the runs"/>
-            <label class="b-check"><input type="checkbox" name="versions" value="all" checked={f.allVersions} data-send=""/><span>Older versions too</span></label>
-            <button class="ui-button pri sm" type="submit">Show</button>
-            <a if={hasActiveFilters(x)} class="ui-button sm" href={x.base} data-keep-scroll="">Start again</a>
-        </div>
-        <p if={x.lock === ""} class="hint c-try">Try <a href="/llm?vram_max=24" data-keep-scroll="">what runs in 24 GB</a>, <a href="/llm?os=macOS" data-keep-scroll="">Apple computers</a> or <a href="/llm?backend=ROCm%2FHIP" data-keep-scroll="">AMD GPUs</a>.</p>
-        <p class="hint c-share">Link to this choice: <code class="c-link">{s.link}</code> <button type="button" class="ui-button sm" data-copy=".c-link">Copy</button></p>
     </form>
 
+    <div if={x.lock === ""} class="lb-picks" aria-label="Quick picks">
+        <a each={qp of s.quickPicks} class={(f.model === qp.model && f.gpu === qp.gpu && f.view === "") ? "lb-pick active" : "lb-pick"} href={`/?model=${Http.encode(qp.model)}&gpu=${Http.encode(qp.gpu)}`} data-keep-scroll="">{qp.modelName + " · " + qp.gpuLabel}</a>
+        <span class="lb-pick-sep" aria-hidden="true">|</span>
+        <a class={f.vramMaxGb === 8 ? "lb-pick active" : "lb-pick"} href="/?vram_max=8" data-keep-scroll="">Fits 8 GB</a>
+        <a class={f.vramMaxGb === 16 ? "lb-pick active" : "lb-pick"} href="/?vram_max=16" data-keep-scroll="">16 GB</a>
+        <a class={f.vramMaxGb === 24 ? "lb-pick active" : "lb-pick"} href="/?vram_max=24" data-keep-scroll="">24 GB</a>
+        <a class={f.os === "macOS" ? "lb-pick active" : "lb-pick"} href="/?os=macOS" data-keep-scroll="">Apple</a>
+        <a class={f.backend === "ROCm/HIP" ? "lb-pick active" : "lb-pick"} href="/?backend=ROCm%2FHIP" data-keep-scroll="">AMD</a>
+    </div>
+
     <div class="b-results-wrap" data-k="results">
-        <section if={rows === 0} class="ui-card b-empty"><h2>No run fits this choice</h2>
-            <p class="hint">Choose another model or GPU, or measure your own server.</p>
-            <p><a if={x.lock === "" && (f.model !== "" || f.gpu !== "")} class="ui-button" href={filterHref({ f: { ...f, model: "", gpu: "" }, base: x.base, lock: x.lock })} data-keep-scroll="">Try every model and GPU</a> <a class="ui-button" href={x.base} data-keep-scroll="">Start again</a> <a class="ui-button pri" href="/submit">Send a run</a></p></section>
-        <section if={f.engine !== "" && f.versus !== "" && rows > 0} class="c-part"><h2>Side by side</h2>{beside(s.matches, short)}</section>
-        <section if={s.choices.length > 0} class="c-part"><h2>{s.by === "gpu" ? "Which GPUs ran it" : f.gpu !== "" ? "Which models ran on it" : f.vramMaxGb > 0 ? "Which models ran in " + string(f.vramMaxGb) + " GB or less" : "Which models were measured"}</h2>
-            <p if={!s.choices.some(c => !c.larger)} class="c-answer">None was measured on such a GPU.</p>
-            <template if={s.choices.some(c => !c.larger)}>{choiceTable(s.choices.filter(c => !c.larger), s.by)}</template></section>
-        <section if={s.choices.some(c => c.larger)} class="c-part"><h2>{"May fit in " + string(f.vramMaxGb) + " GB, but nobody tried it"}</h2>
-            <p class="hint">These ran on a larger GPU and used no more than that memory there. The speeds are those of the larger GPU.</p>{choiceTable(s.choices.filter(c => c.larger), s.by)}</section>
-        <section if={s.curves !== undefined} class="c-part"><h2>More users at once</h2>{charts(s.curves!)}</section>
-        <section if={b.boards.length > 0} class="c-part"><h2>Engine against engine</h2>
-            <p class="hint">Compare engines only inside one table: the same model, kind of GPU, work and number of users. A run is ranked when our signed tool measured it, it says its version, its number format and its command, and the same computer ran another engine too. Two cards of one kind are not equally fast: <a href="/methodology#known">what we know about it</a>. The best other run of each engine stands below, with the reason. Text that is easy to guess, such as lines of JSON, runs faster than prose on an engine that guesses ahead. Engines within 2% share a place.{b.boards.some(board => board.entries.some(each => each.view.run.wallMs <= 0)) ? " \"Time not kept\" stands at older runs: the site checked that their tokens, time and speed agree when they came in, but it did not store the time." : ""}</p>
-            {some(b.boards, short, true)}</section>
-        <section if={b.rest.length > 0} class="c-part"><h2>All other runs</h2>
-            <p class="hint">Slower runs of the engines above, and runs that somebody reported.</p>
-            <details class="c-kind"><summary><span class="c-name">{plural(b.rest.reduce((n, each) => n + each.entries.length, 0), "run")}</span></summary>{some(b.rest, short, false)}</details></section>
+        <template if={f.view === "pareto"}>
+            <section if={s.pareto === undefined} class="ui-card b-empty">
+                <h2>No multi-concurrency curve for this selection</h2>
+                <p class="hint">Choose a model and GPU with concurrent runs to plot Throughput vs latency.</p>
+                <p><a class="ui-button" href="/" data-keep-scroll="">Back to leaderboard</a></p>
+            </section>
+            <template if={s.pareto !== undefined}>{paretoView(s.pareto!)}</template>
+        </template>
+
+        <template if={f.view === "matrix"}>
+            <section if={s.matrix === undefined} class="ui-card b-empty">
+                <h2>No GPU × engine matrix data for this selection</h2>
+                <p class="hint">Select a model to compare engines across GPUs.</p>
+                <p><a class="ui-button" href="/?view=matrix" data-keep-scroll="">Default model matrix</a></p>
+            </section>
+            <template if={s.matrix !== undefined}>{matrixSection(s.matrix!, x)}</template>
+        </template>
+
+        <template if={f.view === ""}>
+            <section if={s.rows === 0} class="ui-card b-empty">
+                <h2>No runs match this filter</h2>
+                <p class="hint">Loosen a filter or submit a benchmark run from your own server.</p>
+                <p>
+                    <a if={x.lock === "" && (f.model !== "" || f.gpu !== "")} class="ui-button" href={filterHref({ f: { ...f, model: "", gpu: "", all: true }, base: x.base, lock: x.lock })} data-keep-scroll="">All models and GPUs</a>
+                    <a class="ui-button" href={x.base} data-keep-scroll="">Reset</a>
+                    <a class="ui-button pri" href="/submit">Submit a run</a>
+                </p>
+            </section>
+
+            <section if={f.engine !== "" && f.versus !== "" && s.rows > 0} class="lb-sub-part">
+                <h2>Head-to-head comparison</h2>
+                {beside(s.matches, short)}
+            </section>
+
+            <section if={s.choices.length > 0 && f.vramMaxGb > 0} class="lb-sub-part">
+                <h2>{"Models measured in ≤" + string(f.vramMaxGb) + " GB VRAM"}</h2>
+                <p if={!s.choices.some(c => !c.larger)} class="hint">No runs recorded directly on a GPU with ≤{string(f.vramMaxGb)} GB VRAM.</p>
+                <template if={s.choices.some(c => !c.larger)}>{choiceTable(s.choices.filter(c => !c.larger), s.by)}</template>
+                <template if={s.choices.some(c => c.larger)}>
+                    <h3 class="b-top-gap">{"Measured ≤" + string(f.vramMaxGb) + " GB VRAM used (on larger GPUs)"}</h3>
+                    {choiceTable(s.choices.filter(c => c.larger), s.by)}
+                </template>
+            </section>
+
+            <template if={s.rows > 0 && (s.table.totalRanked + s.table.totalUnranked) > 0}>
+                {denseTable(s.table, x)}
+            </template>
+        </template>
     </div>
 </template>

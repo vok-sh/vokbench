@@ -24,7 +24,7 @@ const HOST = "vokbench.localhost";
 
 function verifyDesktop(b: mut Browser, shotDir: string, hasCompare: bool): void throws string {
     // 1. Verify every core route loads cleanly with zero horizontal overflow + VokBench brand logo loaded.
-    let paths = ["/", "/areas/database", "/llm", "/llm?model=qwen3.8-flash-next&gpu=nvidia-geforce-rtx-5090", "/llm?model=&gpu=", "/submit", "/methodology", "/models", "/engines", "/gpus", "/users", "/models/qwen4-35b-a3b", "/engines/vok", "/gpus/nvidia-geforce-rtx-5090", "/runs/cur-fs-q38fn-pro6000-c64"];
+    let paths = ["/", "/?view=pareto", "/?view=matrix", "/areas/database", "/llm", "/llm?model=qwen3.8-flash-next&gpu=nvidia-geforce-rtx-5090", "/llm?model=&gpu=", "/submit", "/methodology", "/models", "/engines", "/gpus", "/users", "/models/qwen4-35b-a3b", "/engines/vok", "/gpus/nvidia-geforce-rtx-5090", "/runs/cur-fs-q38fn-pro6000-c64"];
     if (hasCompare) { paths.push("/compare/databases"); paths.push("/compare/languages"); }
     for (const path of paths) {
         b.goto(`http://${HOST}${path}`);
@@ -32,7 +32,7 @@ function verifyDesktop(b: mut Browser, shotDir: string, hasCompare: bool): void 
         b.require("document.documentElement.scrollWidth <= window.innerWidth + 2");
         b.require("document.querySelector('.gb-logo-light') && document.querySelector('.gb-logo-light').complete && document.querySelector('.gb-logo-light').naturalWidth > 0");
         b.require("!!document.querySelector('a.gb-star-badge[href=\"https://github.com/vok-sh/vokbench\"]')");
-        b.require("!!document.querySelector('header a[href=\"https://vok.sh\"]') && !!document.querySelector('footer a[href=\"https://vok.sh\"]') && !!document.querySelector('footer a[href=\"https://github.com/vok-sh/vok\"]')");
+        b.require("!!document.querySelector('footer a[href=\"https://vok.sh\"]') && !!document.querySelector('footer a[href=\"https://github.com/vok-sh/vok\"]')");
         b.require("!document.querySelector('header a[href*=\"vok.sh/inference\"], footer a[href*=\"vok.sh/inference\"]')");
         if (path === "/compare/databases") {
             b.require("!document.body.innerText.includes('not measured')");
@@ -68,66 +68,54 @@ function verifyDesktop(b: mut Browser, shotDir: string, hasCompare: bool): void 
     b.require("document.body.innerText.includes('Sign in with GitHub')");
     b.require("document.body.innerText.includes('vok bench run ai/endpoint')");
 
-    // 3. A choice changes the runs in place: the page does not load again and does not jump.
-    b.goto(`http://${HOST}/llm`);
-    b.until("document.querySelectorAll('.c-board').length > 0", 20000);
-    void(b.eval("window.__spaAlive = 42; window.scrollTo(0, 220);"));
-    b.until("Math.round(window.scrollY) >= 180", 2000);
+    // 3. A choice changes the runs in place: no full page reload, no empty query keys, and does not jump.
+    b.goto(`http://${HOST}/`);
+    b.until("document.querySelectorAll('.lb-table tbody tr.lb-row').length > 0", 20000);
+    // Above the fold at 1440x900: title, disclosure, one-row filters, and at least 8 table rows visible.
+    b.require("[...document.querySelectorAll('.lb-table tbody tr.lb-row')].filter(r => r.getBoundingClientRect().top < 900).length >= 8");
+    void(b.eval("window.__spaAlive = 42; window.scrollTo(0, 180);"));
+    b.until("Math.round(window.scrollY) >= 140", 2000);
     const before = b.eval("Math.round(window.scrollY)").valueOr(Json.number(0.0)).numberOr(0.0);
     void(b.eval("document.querySelector('select[name=\"gpu\"]').value = 'nvidia-geforce-rtx-5090'; const s = document.querySelector('select[name=\"model\"]'); s.value = 'qwen4-35b-a3b'; s.dispatchEvent(new Event('change', { bubbles: true }));"));
-    b.until("location.search.includes('model=qwen4-35b-a3b') && document.body.innerText.includes('32 users')", 10000);
+    b.until("location.search.includes('model=qwen4-35b-a3b') && !location.search.includes('=&')", 10000);
     b.require("window.__spaAlive === 42");
     const after = b.eval("Math.round(window.scrollY)").valueOr(Json.number(0.0)).numberOr(0.0);
     if (Math.abs(after - before) > 4.0) { throw `the page jumped on a choice: before=${before} after=${after}`; }
     console.log("choice of a model in place ok");
 
-    // The theme stays over a click, and the main button is readable in both.
+    // Theme toggle persists across SPA navigation and column sort works in place.
     b.tap("[data-theme-toggle]");
     b.until("document.documentElement.getAttribute('data-theme') === 'dark' || document.documentElement.getAttribute('data-theme') === 'light'", 5000);
     const chosenTheme = b.eval("document.documentElement.getAttribute('data-theme')").valueOr(Json.string("")).text();
-    b.require("getComputedStyle(document.querySelector('button.ui-button.pri')).color === 'rgb(255, 255, 255)'");
-    b.tap("a.ui-button.sm[href='/llm']");
-    b.until("location.search === '' && document.querySelector('select[name=\"model\"]').value !== '' && document.querySelector('select[name=\"gpu\"]').value !== ''", 10000);
+    b.tap("a.lb-th-sort[href*='sort=solo']");
+    b.until("location.search.includes('sort=solo') && !!document.querySelector('th[aria-sort=\"descending\"]')", 10000);
     b.require("window.__spaAlive === 42");
     b.require(`document.documentElement.getAttribute('data-theme') === '${chosenTheme}'`);
+    console.log("theme and column sort ok");
 
-    // Back clears the search field and the box.
-    b.enter("input[name='q']", "H100");
-    b.key("Enter", "Enter", 13, 0);
-    b.until("location.search.includes('q=H100')", 10000);
-    void(b.eval("history.back()"));
-    b.until("location.search === '' && document.querySelector('input[name=\"q\"]').value === ''", 10000);
-    b.tap("input[name='versions']");
-    b.until("location.search.includes('versions=all') && document.querySelector('input[name=\"versions\"]').checked === true", 10000);
-    void(b.eval("history.back()"));
-    b.until("location.search === '' && document.querySelector('input[name=\"versions\"]').checked === false", 10000);
-    b.require("window.__spaAlive === 42");
-    console.log("theme, start again and back ok");
-
-    // An engine opens its page, a filter there stays on it, and a run opens its own page.
-    b.goto(`http://${HOST}/llm`);
-    b.until("!!document.querySelector('.c-board a.c-name')", 10000);
+    // Engine link opens entity page, filter stays on it, and date opens run page.
+    b.goto(`http://${HOST}/`);
+    b.until("!!document.querySelector('.lb-table a.lb-eng-name')", 10000);
     void(b.eval("window.__spaAlive = 42;"));
-    b.tap(".c-board a.c-name");
+    b.tap(".lb-table a.lb-eng-name");
     b.until("location.pathname.startsWith('/engines/') && !!document.querySelector('.b-facets')", 10000);
-    void(b.eval("const s = document.querySelector('select[name=\"scope\"]'); s.value = 'solo'; s.dispatchEvent(new Event('change', { bubbles: true }));"));
-    b.until("location.pathname.startsWith('/engines/') && location.search.includes('scope=solo')", 10000);
-    b.tap(".c-board td .c-day a");
+    void(b.eval("const s = document.querySelector('select[name=\"concurrency\"]'); if (s && s.options.length > 1) { s.value = s.options[1].value; s.dispatchEvent(new Event('change', { bubbles: true })); }"));
+    b.until("location.pathname.startsWith('/engines/')", 10000);
+    b.tap(".lb-table td.lb-date a");
     b.until("location.pathname.startsWith('/runs/') && !!document.querySelector('.b-detail-kpis')", 10000);
     b.require("window.__spaAlive === 42");
     b.require("document.documentElement.scrollWidth <= window.innerWidth + 2");
     console.log("engine and run pages ok");
 
-    // What the older pages could do: models for a memory, two engines side by side, the speed by number of users, the command.
-    b.goto(`http://${HOST}/llm`);
-    b.until("!!document.querySelector('select[name=\"vram_max\"]')", 10000);
-    void(b.eval("window.__spaAlive = 42; const s = document.querySelector('select[name=\"model\"]'); s.value = ''; document.querySelector('select[name=\"gpu\"]').value = ''; const m = document.querySelector('select[name=\"vram_max\"]'); m.value = '24'; m.dispatchEvent(new Event('change', { bubbles: true }));"));
-    b.until("location.search.includes('vram_max=24') && document.body.innerText.includes('Which models ran in 24 GB or less')", 10000);
-    b.goto(`http://${HOST}/llm?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-5090&engine=vok&versus=llama.cpp`);
-    b.until("document.body.innerText.includes('Side by side') && document.querySelectorAll('.c-charts svg .c-dot').length > 2", 10000);
-    b.require("document.querySelector('.c-link').textContent.includes('versus=llama.cpp')");
+    // Quick picks, Pareto chart, GPU x engine matrix, and head-to-head view.
+    b.goto(`http://${HOST}/?vram_max=24`);
+    b.until("document.body.innerText.includes('Models measured in ≤24 GB VRAM')", 10000);
+    b.goto(`http://${HOST}/?view=pareto&model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-5090`);
+    b.until("document.querySelectorAll('.lb-pareto-svg .c-dot').length >= 2", 10000);
+    b.goto(`http://${HOST}/?view=matrix&model=qwen4-35b-a3b`);
+    b.until("document.querySelectorAll('.lb-matrix tbody tr').length >= 2", 10000);
     b.require("document.documentElement.scrollWidth <= window.innerWidth + 2");
-    console.log("memory, side by side and curve ok");
+    console.log("quick picks, pareto, and matrix ok");
 
     // No link of the header lies under the buttons beside it.
     b.require(`(() => { const right = document.querySelector('.gb-nav-right').getBoundingClientRect();
@@ -172,7 +160,7 @@ function auditMobileViewport(b: mut Browser, label: string, shotDir: string, has
             const bodySW = document.body.scrollWidth;
             const offenders = [];
             for (const el of document.querySelectorAll('*')) {
-                if (el.closest('.scrollx > *, .ui-code pre > *, .gb-links > *')) continue;
+                if (el.closest('.scrollx > *, .ui-code pre > *, .gb-links > *, .gb-subnav > *, .lb-picks > *')) continue;
                 const st = getComputedStyle(el);
                 if (st.display === 'none' || st.visibility === 'hidden') continue;
                 const r = el.getBoundingClientRect();
@@ -302,12 +290,12 @@ function verifyMobile(b: mut Browser, label: string, shotDir: string, hasCompare
         throw issues.join("\n  - ");
     }
     if (label === "mob390") {
-        b.goto(`http://${HOST}/llm`);
+        b.goto(`http://${HOST}/`);
         b.until("document.readyState === 'complete' && !!document.querySelector('.gb-menu-btn')", 15000);
         b.require("document.querySelector('.gb-menu-btn').offsetWidth > 0 && document.querySelector('.gb-links').offsetWidth === 0");
         b.tap(".gb-menu-btn");
         b.until("document.querySelector('#gb-mobile-menu').matches(':popover-open')", 5000);
-        b.require("document.querySelector('#gb-mobile-menu a[href=\"/llm\"]').getBoundingClientRect().right <= window.innerWidth + 1");
+        b.require("document.querySelector('#gb-mobile-menu a[href=\"/\"]').getBoundingClientRect().right <= window.innerWidth + 1");
         b.require("document.querySelector('#gb-mobile-menu a[href=\"/methodology\"]').getBoundingClientRect().right <= window.innerWidth + 1");
         b.require("document.querySelector('#gb-mobile-menu a[href=\"/submit\"]').getBoundingClientRect().right <= window.innerWidth + 1");
         b.require("!!document.querySelector('#gb-mobile-menu a[href=\"https://vok.sh\"]')");

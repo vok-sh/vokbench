@@ -11,6 +11,15 @@ import {lines, plural, coverage, indexLede} from "../web/format.vok";
 import * as Conditions from "./Conditions.vhtml";
 import {Shown} from "../web/answers.vok";
 import * as RunBoards from "./RunBoards.vhtml";
+
+function eyebrowCount(kind: string, rows: Vec<EntityRow>): string {
+    if (kind === "engine") {
+        const active = rows.filter(r => r.stats.runs > 0).length;
+        const waiting = rows.length - active;
+        return waiting > 0 ? `${Text.grouped(active)} active engines · ${Text.grouped(waiting)} awaiting runs` : plural(active, "Engine");
+    }
+    return `${Text.grouped(rows.length)} ${rows.length === 1 ? kindLabel(kind, false) : kindLabel(kind, true)}`;
+}
 </script>
 
 <template fn="notFoundSection(eyebrow: string, heading: string, detail: string)" export>
@@ -20,7 +29,7 @@ import * as RunBoards from "./RunBoards.vhtml";
             <h1 class="b-auth-h1">{heading}</h1>
             <p class="hint">{detail}</p>
             <div class="b-submit-actions b-center-actions">
-                <a class="ui-button pri" href="/llm">Open the runs</a>
+                <a class="ui-button pri" href="/">Back to leaderboard</a>
             </div>
         </div>
     </section>
@@ -31,7 +40,7 @@ import * as RunBoards from "./RunBoards.vhtml";
     <template const={eng = e.engine}/>
     <div class="bench-hub">
         <nav class="b-crumbs" aria-label="Breadcrumb">
-            <a href="/llm">Runs by GPU</a>{" / "}
+            <a href="/">LLM</a>{" / "}
             <a href={"/" + kindPath(e.kind)}>{kindLabel(e.kind, true)}</a>{" / "}
             <span>{e.title}</span>
         </nav>
@@ -44,8 +53,8 @@ import * as RunBoards from "./RunBoards.vhtml";
                         <div>
                             <p class="b-eyebrow">{kindLabel(e.kind, false)}</p>
                             <h1>{e.title}</h1>
-                            <p if={s.runs > 0} class="b-lede">{plural(s.runs, "run") + " of the newest versions · " + coverage(e.kind, s) + (s.lastDay !== "" ? " · latest " + s.lastDay : "")}</p>
-                            <p if={s.runs === 0} class="b-lede">No run yet.</p>
+                            <p if={s.runs > 0} class="b-lede">{plural(s.runs, "run") + " (latest versions) · " + coverage(e.kind, s) + (s.lastDay !== "" ? " · latest " + s.lastDay : "")}</p>
+                            <p if={s.runs === 0} class="b-lede">No runs recorded yet.</p>
                         </div>
                     </div>
                     <div class="b-hero-actions">
@@ -56,7 +65,6 @@ import * as RunBoards from "./RunBoards.vhtml";
                 <dl if={e.facts.length > 0} class="b-facts">
                     <div each={fa of e.facts}><dt>{fa.label}</dt><dd>{fa.value}</dd></div>
                 </dl>
-
             </div>
         </section>
 
@@ -71,11 +79,11 @@ import * as RunBoards from "./RunBoards.vhtml";
 
         <section if={eng !== undefined} class="ui-card b-section">
             <div class="in">
-                <h2>{"What " + e.title + " is good and bad at"}</h2>
-                <p class="hint">Written by the people who run this site. It is not a measurement.</p>
+                <h2>{e.title + " — strengths and trade-offs"}</h2>
+                <p class="hint">Editorial notes maintained by VokBench contributors (not a benchmark measurement).</p>
                 {Conditions.tradeoffs(lines(eng!.pros), lines(eng!.cons))}
                 <div if={eng!.installCmd !== ""} class="b-adv-cmd">
-                    <div class="ui-code"><div class="bar"><span>start it</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{eng!.installCmd}</code></pre></div>
+                    <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{eng!.installCmd}</code></pre></div>
                 </div>
             </div>
         </section>
@@ -89,7 +97,7 @@ import * as RunBoards from "./RunBoards.vhtml";
         <section class="b-hero">
             <div class="b-hero-top">
                 <div>
-                    <p class="b-eyebrow">{plural(rows.length, kindLabel(kind, false).toLowerCase())}</p>
+                    <p class="b-eyebrow">{eyebrowCount(kind, rows)}</p>
                     <h1>{kindLabel(kind, true)}</h1>
                     <p class="b-lede">{indexLede(kind)}</p>
                 </div>
@@ -97,37 +105,36 @@ import * as RunBoards from "./RunBoards.vhtml";
         </section>
 
         <section if={rows.length === 0} class="ui-card b-empty">
-            <h3>Nothing here yet</h3>
-            <p class="hint">Measure your own server and send the run.</p>
-            <p><a class="ui-button pri" href="/submit">Send a run</a></p>
+            <h3>No entries yet</h3>
+            <p class="hint">Benchmark your own server with vok bench and submit the run.</p>
+            <p><a class="ui-button pri" href="/submit">Submit a run</a></p>
         </section>
 
-        <section if={rows.length > 0} class="ui-card">
-            <div class="scrollx">
-                <table class="b-table b-table-plain b-index">
-                    <thead>
-                        <tr>
-                            <th>{kindLabel(kind, false)}</th>
-                            <th class="num">Runs, newest versions</th>
-                            <th class="c-wide">What they cover</th><th>Latest</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <tr each={row of rows} data-k={"i-" + row.key}>
-                            <td>
-                                <a class="b-who-link b-index-name" href={entityHref(kind, row.key)}>
-                                    <img if={row.avatar !== ""} class="gb-avatar-xs" src={row.avatar} alt={row.label} width="15" height="15"/>
-                                    <span>{kind === "user" ? "@" + row.label : row.label}</span>
-                                </a>
-                                <div if={row.sub !== ""} class="b-subline">{row.sub}</div>
-                            </td>
-                            <td class="num">{Text.grouped(row.stats.runs)}</td>
-                            <td class="small muted c-wide">{row.stats.runs > 0 ? coverage(kind, row.stats) : "—"}</td>
-                            <td class="mono small c-day">{row.stats.lastDay !== "" ? row.stats.lastDay : "—"}</td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
+        <section if={rows.length > 0} class="lb-table-wrap scrollx">
+            <table class="lb-table b-index">
+                <thead>
+                    <tr>
+                        <th scope="col">{kindLabel(kind, false)}</th>
+                        <th scope="col" class="num">Runs (latest)</th>
+                        <th scope="col" class="c-wide">Coverage</th>
+                        <th scope="col">Latest</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr each={row of rows} data-k={"i-" + row.key} class={row.stats.runs === 0 ? "lb-row lb-muted" : "lb-row"}>
+                        <th scope="row">
+                            <a class="b-who-link b-index-name" href={entityHref(kind, row.key)}>
+                                <img if={row.avatar !== ""} class="gb-avatar-xs" src={row.avatar} alt={row.label} width="15" height="15"/>
+                                <span>{kind === "user" ? "@" + row.label : row.label}</span>
+                            </a>
+                            <div if={row.sub !== ""} class="b-subline">{row.sub}</div>
+                        </th>
+                        <td class="num mono">{Text.grouped(row.stats.runs)}</td>
+                        <td class="small muted c-wide">{row.stats.runs > 0 ? coverage(kind, row.stats) : "Awaiting first run"}</td>
+                        <td class="mono small c-day">{row.stats.lastDay !== "" ? row.stats.lastDay : "—"}</td>
+                    </tr>
+                </tbody>
+            </table>
         </section>
     </div>
 </template>

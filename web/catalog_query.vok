@@ -47,6 +47,7 @@ export type Filter = {
     backend: string;
     quant: string;
     workload: string;
+    concurrency: i64;
     source: string;
     user: string;
     verifiedOnly: bool;
@@ -56,6 +57,8 @@ export type Filter = {
     track: string;
     engineKind: string;
     sort: string;
+    view: string;
+    all: bool;
 };
 
 export type Facet = { kind: string; key: string; label: string; count: i64; };
@@ -99,6 +102,7 @@ export type CatalogMeta = {
     gpus: Vec<Facet>;
     contributors: i64;
     quants: Vec<string>;
+    concurrencies: Vec<i64>;
     totalRuns: i64;
     /** How many of them the makers of Vok sent. */
     makersRuns: i64;
@@ -140,7 +144,25 @@ export function entityHref(kind: string, key: string): string {
 
 export function fmtTokPerW(x10: i64): string {
     if (x10 <= 0) { return "—"; }
-    return `${x10 / 10}.${x10 % 10} tokens/s per watt`;
+    return `${x10 / 10}.${x10 % 10} tok/s/W`;
+}
+
+export function fmtTokPerWShort(x10: i64): string {
+    if (x10 <= 0) { return "—"; }
+    return `${x10 / 10}.${x10 % 10}`;
+}
+
+export function fmtVramGb(mib: i64): string {
+    if (mib <= 0) { return "—"; }
+    const tenths = (mib * 10 + 512) / 1024;
+    return `${tenths / 10}.${tenths % 10}`;
+}
+
+export function fmtCtxShort(ctx: i64): string {
+    if (ctx <= 0) { return "—"; }
+    if (ctx >= 1024 && ctx % 1024 === 0) { return `${ctx / 1024}K`; }
+    if (ctx >= 1000) { return `${ctx / 1000}K`; }
+    return `${ctx}`;
 }
 
 export function fmtMib(mib: i64): string {
@@ -332,12 +354,19 @@ export function catalogMeta(context: Table.Context, catOpt: Option<Catalog> = un
     allEngines.sort((a, b) => a.name < b.name);
 
     let active: Vec<RunView> = [];
-    for (const r of cat.runs) { if (r.status !== "removed") { active.push(hydrate(cat, r)); } }
+    let concSet = new Set<i64>();
+    for (const r of cat.runs) {
+        if (r.status !== "removed") {
+            active.push(hydrate(cat, r));
+            if (r.slots > 0) { concSet.add(r.slots); }
+        }
+    }
+    const concurrencies = [...concSet.values()].toSorted((a, b) => a < b);
     // Those with a page: a GPU whose runs are all replaced or under review has none.
     let gpus = facets(filterRuns(cat, entityFilter("", "")), "gpu");
     gpus.sort((a, b) => a.label < b.label);
     const contributors = facets(active, "user").length;
-    return { models, engines, allEngines, gpus, contributors, quants, totalRuns, makersRuns, verifiedRuns, labRuns, attestedRuns, citedRuns, exactRuns, communityRuns, flaggedRuns };
+    return { models, engines, allEngines, gpus, contributors, quants, concurrencies, totalRuns, makersRuns, verifiedRuns, labRuns, attestedRuns, citedRuns, exactRuns, communityRuns, flaggedRuns };
 }
 
 export function facets(rows: Vec<RunView>, kind: string): Vec<Facet> {
@@ -376,8 +405,8 @@ export function entityFilter(kind: string, key: string): Filter {
     return {
         q: "", model: kind === "model" ? key : "", engine: kind === "engine" ? key : "", versus: "",
         gpu: kind === "gpu" ? key : "", gpuCountMin: 0, vramMinGb: 0, vramMaxGb: 0,
-        os: "", backend: "", quant: "", workload: "", source: "", user: kind === "user" ? key : "",
-        verifiedOnly: false, exactOnly: false, allVersions: false, scope: "", track: "", engineKind: "", sort: ""
+        os: "", backend: "", quant: "", workload: "", concurrency: 0, source: "", user: kind === "user" ? key : "",
+        verifiedOnly: false, exactOnly: false, allVersions: false, scope: "", track: "", engineKind: "", sort: "", view: "", all: false
     };
 }
 
@@ -392,11 +421,12 @@ function entitySub(cat: Catalog, v: RunView, kind: string): string {
         return lin !== "" ? `${lin} · ${base}` : base;
     }
     if (kind === "gpu") {
-        const vram = v.hw.vramPerGpuMib <= 0 ? "" : v.hw.gpuModel.includes(" + ") ? `${fmtVram(v.hw.vramTotalMib, 1)} together` : fmtVram(v.hw.vramPerGpuMib, 1);
+        const hasVramInName = v.hw.gpuModel.includes(" GB)");
+        const vram = v.hw.vramPerGpuMib <= 0 || hasVramInName ? "" : v.hw.gpuModel.includes(" + ") ? `${fmtVram(v.hw.vramTotalMib, 1)} total` : fmtVram(v.hw.vramPerGpuMib, 1);
         return [v.hw.gpuVendor, v.hw.gpuArch, vram].filter(s => s !== "").join(" · ");
     }
-    if (measuredByUs(v.run)) { return "The makers of Vok"; }
-    return v.run.sourceKind === "curated" ? "Quoted from what they published" : v.run.submitterId.startsWith("github:") ? "Signed in with GitHub" : "";
+    if (measuredByUs(v.run)) { return "Makers of Vok"; }
+    return v.run.sourceKind === "curated" ? "Cited external source" : v.run.submitterId.startsWith("github:") ? "GitHub contributor" : "";
 }
 
 export function entityIndex(cat: Catalog, kind: string): Vec<EntityRow> {
@@ -521,6 +551,20 @@ function isNewerRun(a: BenchRun, b: BenchRun): bool {
     return a.decodeAggX10 > b.decodeAggX10;
 }
 
+/** Matches exact workload ID or canonical workload category ("chat", "prose", "code", "json", "jsonl", "prefill", "concurrent"). */
+export function matchesWorkload(workload: string, asked: string): bool {
+    if (asked === "") { return true; }
+    if (workload === asked) { return true; }
+    if (asked === "chat") { return workload === "solo-conv"; }
+    if (asked === "prose") { return workload === "solo-prose" || workload === "parallel-32x-prose"; }
+    if (asked === "code") { return workload === "solo-code"; }
+    if (asked === "json") { return workload === "solo-json" || workload === "parallel-16x-shared" || workload === "parallel-32x-h2h"; }
+    if (asked === "jsonl") { return workload === "solo-jsonl" || workload === "parallel-32x-jsonl"; }
+    if (asked === "prefill") { return workload.startsWith("prefill-"); }
+    if (asked === "concurrent") { return workload.startsWith("parallel-") && workload.endsWith("x"); }
+    return false;
+}
+
 export function filterRuns(cat: Catalog, f: Filter): Vec<RunView> {
     const qLo = f.q.trim().toLowerCase();
     const userLo = f.user.trim().toLowerCase();
@@ -538,6 +582,7 @@ export function filterRuns(cat: Catalog, f: Filter): Vec<RunView> {
         if (!f.allVersions && r.conditions.includes("superseded-weights")) { continue; }
         if (f.verifiedOnly && r.status !== "verified") { continue; }
         if (f.exactOnly && r.exactPass <= 0) { continue; }
+        if (f.concurrency > 0 && r.slots !== f.concurrency) { continue; }
         if (scopeLo === "solo" && r.slots !== 1) { continue; }
         if (scopeLo === "batched" && r.slots <= 1) { continue; }
         const rTrack = r.track !== "" ? r.track : "serving";
@@ -546,7 +591,7 @@ export function filterRuns(cat: Catalog, f: Filter): Vec<RunView> {
         if ((trackLo === "suite" || trackLo === "serving" || trackLo === "kernel" || trackLo === "custom") && rTrack !== trackLo) { continue; }
         if (f.model !== "" && r.modelSlug !== f.model) { continue; }
         if (f.engine !== "" && r.engineSlug !== f.engine && (f.versus === "" || r.engineSlug !== f.versus)) { continue; }
-        if (f.workload !== "" && r.workload !== f.workload) { continue; }
+        if (f.workload !== "" && !matchesWorkload(r.workload, f.workload)) { continue; }
         if (f.source !== "" && r.sourceKind !== f.source) { continue; }
         if (userLo !== "" && userHandle(r).toLowerCase() !== userLo) { continue; }
         if (quantLo !== "" && r.quant.toLowerCase() !== quantLo) { continue; }
@@ -607,8 +652,13 @@ export function filterRuns(cat: Catalog, f: Filter): Vec<RunView> {
             const bt = b.run.ttftMs > 0 ? b.run.ttftMs : 9999999;
             return at !== bt ? at < bt : a.run.decodeSoloX10 > b.run.decodeSoloX10;
         }
+        if (s === "vram") {
+            const av = a.run.vramUsedMib > 0 ? a.run.vramUsedMib : 999999999;
+            const bv = b.run.vramUsedMib > 0 ? b.run.vramUsedMib : 999999999;
+            return av !== bv ? av < bv : a.run.decodeAggX10 > b.run.decodeAggX10;
+        }
         if (s === "newest") {
-            return a.run.updated !== b.run.updated ? a.run.updated > b.run.updated : a.run.decodeAggX10 > b.run.decodeAggX10;
+            return a.run.measuredDay !== b.run.measuredDay ? a.run.measuredDay > b.run.measuredDay : a.run.updated > b.run.updated;
         }
         if (a.run.decodeAggX10 !== b.run.decodeAggX10) { return a.run.decodeAggX10 > b.run.decodeAggX10; }
         return a.run.decodeSoloX10 > b.run.decodeSoloX10;

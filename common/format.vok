@@ -130,7 +130,7 @@ export function fmtTpsShort(x10: i64): string {
 
 export function fmtTpsX10(x10: i64): string {
     if (x10 <= 0) { return "—"; }
-    return `${fmtTpsShort(x10)} tokens/s`;
+    return `${fmtTpsShort(x10)} tok/s`;
 }
 
 export function mibToGbRounded(mib: i64): i64 {

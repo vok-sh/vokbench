@@ -12,11 +12,11 @@ The site is one program, written in Vok.
 ## What is on it
 
 - **Comparisons** (`/compare/...`): each is one run of `vok bench` on one machine, at least three times for each product, with the day, the machine, the versions and the command. What nobody measured says "not measured", never 0. A comparison without such a run is not on the site.
-- **LLM runs** (`/llm`): choose a model and a GPU. Runs are ranked only against runs of the same model, kind of GPU, work and number of users, and only when the signed tool measured it and it says its version, its number format and its command. The same page shows what runs in a given memory, how the speed changes with the number of users, and two engines side by side. The other runs stand below, each with the reason. Each table says how many of its runs the makers of Vok sent.
-- **Pages** for each model, engine, GPU and sender, and one for each run.
-- **Sending a run** (`/submit`): sign in with GitHub and use `vok bench`. Nobody types a number. The site asks the model new questions and checks that tokens, times and speeds agree.
+- **LLM Leaderboard** (`/`): choose a model and a GPU. Runs are ranked only against runs of the same model, GPU, workload, and concurrency, and only when the signed tool measured it with version, quantization, and command recorded. The same page shows throughput vs latency across concurrency levels and a GPU × engine matrix. Unranked runs appear muted below a divider with their reason. Each view discloses how many runs come from the makers of Vok.
+- **Pages** for each model, engine, GPU, and contributor, and one for each run.
+- **Submit** (`/submit`): sign in with GitHub and use `vok bench`. Nobody types a number. The site sends live challenges and checks that tokens, timings, and rates agree.
 
-[How we measure](https://bench.vok.sh/methodology) says all of this in full.
+[Methodology](https://bench.vok.sh/methodology) documents all rules and metric formulas in full.
 
 ## Quick Start
 
@@ -58,7 +58,7 @@ All `/api/*` endpoints include `Access-Control-Allow-Origin: *`:
 | `DELETE /api/v1/admin/records/SUITE` | Admin: take a suite off the pages; its records stay in the database |
 | `GET /api/v1/admin/catalog` | Admin-only live DB catalog snapshot (models, engines, hardware, runs) |
 | `POST /api/v1/admin/catalog` | Admin-only declarative DB catalog upsert/removal (`vokbench sync <catalog.json>`) with zero redeploy |
-| `GET /api/v1/meta` | The models, the engines, the kinds of work and the counts |
+| `GET /api/v1/meta` | The models, engines, workloads, and counts |
 | `GET /api/v1/summary` | One row for each machine, model and engine |
 | `POST /api/v1/auth/github-token` | Exchange a GitHub OAuth / `gh` access token for a revocable VokBench `t.*` API token |
 | `POST /api/v1/auth/cli/start` | Start the sign-in of an older client; `vok bench login` uses `/oauth/device_authorization` |
@@ -82,11 +82,11 @@ vokbench/
 │   ├── _layout.vhtml      # Shared VokBench chrome & navigation wrapper
 │   ├── _error.vhtml       # Custom 500 error page
 │   ├── 404.vhtml          # Custom 404 page
-│   ├── index.vhtml        # The first page: the first comparison that has measurements, else the LLM runs
-│   ├── compare/           # The comparisons (/compare/KEY)
-│   ├── llm.vhtml          # The LLM runs (/llm)
-│   ├── advisor.vok        # The old address of the advisor: a redirect to /llm
-│   ├── methodology.vhtml  # How we measure, and the API (/methodology)
+│   ├── index.vhtml        # The LLM leaderboard (/)
+│   ├── compare/           # Comparisons (/compare/KEY)
+│   ├── llm.vhtml          # Redirects 308 to /
+│   ├── advisor.vok        # Legacy advisor route: redirects 308 to /
+│   ├── methodology.vhtml  # Methodology, formulas, and REST API (/methodology)
 │   ├── (entities)/        # Entity index & detail pages (/models, /engines, /gpus, /users)
 │   ├── runs/[id].vhtml    # Run detail, flagging & moderation (/runs/{id})
 │   ├── submit/            # Authenticated CLI token management (/submit)
@@ -94,7 +94,7 @@ vokbench/
 │   ├── auth/              # GitHub login, CLI device flow & /monitor token handoff
 │   ├── health.vok         # Health endpoint (/health)
 │   └── api/v1/            # REST API endpoints (/api/v1/*)
-├── components/            # Shared VHTML UI components (BenchChrome, CompareView, RunBoards, EntityView, Conditions)
+├── components/            # Shared VHTML UI components (BenchKit, BenchChrome, CompareView, LlmHome, RunBoards, EntityView, Conditions)
 ├── public/                # Static installer script (install.sh) & SVG brand assets
 ├── web/
 │   ├── schema.vok         # Normalized VokModel @Table definitions & physics-based run classification
@@ -106,8 +106,8 @@ vokbench/
 │   ├── normalize.vok      # Canonical slug normalization, slot-key hashing & DB-aware run classification
 │   ├── catalog.vok        # Declarative JSON catalog sync & round-trip exporter (/api/v1/admin/catalog)
 │   ├── catalog_query.vok  # Typed catalog loading, filtering & entity URL helpers
-│   ├── answers.vok        # What fits a memory, the speed by number of users, two engines side by side
-│   ├── ranking.vok        # The tables of LLM runs: who has a place, and why the others have none
+│   ├── answers.vok        # Memory-fit lookup, throughput vs latency, and GPU × engine matrix
+│   ├── ranking.vok        # Unified LLM leaderboard ranking, neutral default pair, and comparability rules
 │   ├── comparisons.vok    # The comparisons, made from the records of `vok bench`
 │   ├── records.vok        # The records of `vok bench` that an admin publishes
 │   ├── seed.vok           # Compile-time loader applying data/engines.json + data/catalog.json via applyCatalog

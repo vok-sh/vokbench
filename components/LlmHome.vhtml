@@ -1,7 +1,7 @@
 <!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script>
-// The first page of the site: the LLM runs. `/` and `/llm` both draw it, and every link in it goes to `/llm`.
+// Home page (`/`): the LLM inference leaderboard, Throughput vs latency chart, and GPU × engine matrix.
 import * as Http from "vok/http";
 import * as Text from "vok/text";
 import * as Model from "@vok/model/model";
@@ -14,44 +14,58 @@ import {hasActiveFilters} from "../web/format.vok";
 import * as RunBoards from "./RunBoards.vhtml";
 
 export type Home = {
-    meta: Catalog.CatalogMeta; f: Catalog.Filter; shown: Answers.Shown; notice: string;
+    meta: Catalog.CatalogMeta;
+    f: Catalog.Filter;
+    shown: Answers.Shown;
+    notice: string;
+    isDefaultPair: bool;
 };
 
-/** What the visitor asks for. Without any filter the page opens on one model and one GPU: other machines have no common order. */
+/** Loads the LLM leaderboard view. Without an active filter, opens on the neutral default pair:
+ * the model and single GPU with the most engines ranked on one computer (newest run breaks ties). */
 export function load(context: Table.Context, request: Http.Request): Home throws Model.Rejection {
-    const cat = Catalog.loadCatalog(context); const q = Http.queryOf(request);
+    const cat = Catalog.loadCatalog(context);
+    const q = Http.queryOf(request);
     let f = Input.filterFromQuery(q, context.scoped!);
-    if (!hasActiveFilters({ f, base: "/llm", lock: "" }) && !Input.hasQueryKey(q, "model") && !Input.hasQueryKey(q, "gpu")) { const pair = Ranking.widestPair(cat); f.model = pair.model; f.gpu = pair.gpu; }
+    let isDefaultPair = false;
+    const noExplicitPair = !hasActiveFilters({ f, base: "/", lock: "" }) && !Input.hasQueryKey(q, "model") && !Input.hasQueryKey(q, "gpu");
+    if (noExplicitPair && f.view !== "matrix") {
+        const pair = Ranking.widestPair(cat);
+        f.model = pair.model;
+        f.gpu = pair.gpu;
+        isDefaultPair = true;
+    } else if (f.view === "matrix" && f.model === "" && !f.all) {
+        f.model = Ranking.widestPair(cat).model;
+        isDefaultPair = true;
+    }
     f.user = "";
-    return { meta: Catalog.catalogMeta(context, cat), f, shown: Answers.shown(context, cat, f, "/llm", ""), notice: Input.authNoticeMessage(q.get("auth_notice").trim()) };
+    return {
+        meta: Catalog.catalogMeta(context, cat),
+        f,
+        shown: Answers.shown(context, cat, f, "/", ""),
+        notice: Input.authNoticeMessage(q.get("auth_notice").trim()),
+        isDefaultPair
+    };
+}
+
+function pageHeading(f: Catalog.Filter): string {
+    if (f.view === "pareto") { return "Throughput vs latency"; }
+    if (f.view === "matrix") { return "GPU × engine matrix"; }
+    return "LLM inference leaderboard";
 }
 </script>
 
 <template fn="home(h: Home)" export>
     <template const={meta = h.meta}/>
-    <div class="bench-hub">
+    <div class="bench-hub lb-page">
         <div if={h.notice !== ""} class="b-callout" role="status"><p>{h.notice}</p></div>
-        <section class="b-hero">
-            <div class="b-hero-top">
-                <div>
-                    <h1>How fast do LLM engines run on your GPU?</h1>
-                    <p class="b-lede">Choose a model and a GPU. The makers of <a href="https://vok.sh">Vok</a> run this site, and Vok is one of the engines on it. They sent {Text.grouped(meta.makersRuns)} of the {Text.grouped(meta.totalRuns)} runs, and each table says how many are theirs. <a href="/methodology#words">What the words mean</a>.</p>
-                </div>
-                <div class="b-hero-actions"><a class="ui-button" href="/submit">Send a run</a></div>
-            </div>
-            <div class="b-kpis" aria-label="What the site holds">
-                <div class="b-kpi"><strong>{Text.grouped(meta.totalRuns)}</strong><span>Runs, older versions too</span></div>
-                <a class="b-kpi b-kpi-link" href="/models"><strong>{Text.grouped(meta.models.length)}</strong><span>Models →</span></a>
-                <a class="b-kpi b-kpi-link" href="/engines"><strong>{Text.grouped(meta.allEngines.length)}</strong><span>Engines →</span></a>
-                <a class="b-kpi b-kpi-link" href="/gpus"><strong>{Text.grouped(meta.gpus.length)}</strong><span>GPUs →</span></a>
-                <a class="b-kpi b-kpi-link" href="/users"><strong>{Text.grouped(meta.contributors)}</strong><span>People →</span></a>
-            </div>
-        </section>
-        {RunBoards.runs(meta, { f: h.f, base: "/llm", lock: "" }, h.shown)}
-        <section class="b-foot-strip ui-card"><div class="in">
-            <h3>Add your engine or GPU</h3>
-            <p class="hint">Sign in with GitHub and measure your own server, with {Catalog.engineNamesSummary(meta.allEngines, "or")}: <code>vok bench login &amp;&amp; vok bench run ai/endpoint -- --url http://127.0.0.1:8000 --submit</code>.</p>
-            <p class="small muted"><a href="/submit">How to send a run →</a>{" · "}<a href="/methodology">How runs are measured and checked</a></p>
-        </div></section>
+        <header class="lb-head">
+            <h1>{pageHeading(h.f)}</h1>
+            <p class="lb-disclosure">
+                {"Run by the makers of "}<a href="https://vok.sh">Vok</a>{"; Vok is one of the engines. " + Text.grouped(meta.makersRuns) + " of " + Text.grouped(meta.totalRuns) + " runs are ours."}
+                <span if={h.isDefaultPair} class="lb-default-note">{" · Default pair: most engines ranked on one machine (newest breaks ties)."}</span>
+            </p>
+        </header>
+        {RunBoards.runs(meta, { f: h.f, base: "/", lock: "" }, h.shown)}
     </div>
 </template>

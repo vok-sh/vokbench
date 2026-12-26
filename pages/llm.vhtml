@@ -1,12 +1,16 @@
 <!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script>
+import * as Http from "vok/http";
 import * as Pages from "@vok/app/pages";
-import * as LlmHome from "../components/LlmHome.vhtml";
+import * as Table from "@vok/app/table";
+import * as Input from "../web/input.vok";
 
-export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
+function moveHome(c: Table.Context, req: Http.Request): bool {
+    Pages.redirect(c, Input.stripEmptyQuery("/", Http.queryOf(req)), 308);
+    return true;
+}
 
-const h = LlmHome.load(context, request)!;
+const moved = moveHome(context, request);
 </script>
-<title>LLM engines compared · VokBench</title>
-{LlmHome.home(h)}
+<title>{moved ? "Redirecting · VokBench" : "VokBench"}</title>

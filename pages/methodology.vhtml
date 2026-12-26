@@ -7,75 +7,114 @@ import {workloads, conditionSpecs} from "../web/schema.vok";
 export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
 </script>
 
-<title>How we measure · VokBench</title>
+<title>Methodology · VokBench</title>
 <div class="bench-hub c-page">
-    <section class="b-hero"><h1>How we measure</h1>
-        <p class="b-lede">What a number on this site means, who measured it, and when a run is ranked. The makers of <a href="https://vok.sh">Vok</a> run this site, and Vok is one of the products on it.</p></section>
+    <section class="b-hero">
+        <h1>Methodology</h1>
+        <p class="b-lede">Exact metric definitions, ranking rules, provenance badges, and known limitations. Run by the makers of <a href="https://vok.sh">Vok</a>; Vok is one of the engines measured here.</p>
+    </section>
 
-    <section class="c-part"><h2>The comparisons</h2>
-        <p>Each comparison is one run of <code>vok bench</code> on one machine. A comparison is on this site only when we measured every product in it ourselves, at least three times. The page shows the middle value, the day, the machine, the version of each product and the command. The runs of LLM engines below are another thing: most of them were measured once.</p>
-        <ul>
-            <li>What we did not measure says "not measured". It is never 0.</li>
-            <li>Two products are level when they lie within 2%, or when the runs of one reach into the runs of the other.</li>
-            <li>What another site measured stands in a part of its own, with a link to it.</li>
-        </ul></section>
+    <section class="c-part" id="metrics">
+        <h2>Metrics and units</h2>
+        <div class="scrollx">
+            <table class="b-table b-table-plain c-table">
+                <thead><tr><th scope="col">Metric</th><th scope="col">Definition</th></tr></thead>
+                <tbody>
+                    <tr><th scope="row">Decode (tok/s per request)</th><td>For <strong>Concurrency = 1</strong>: <code>(output_tokens − 1) / decode_time_s</code> — output tokens of one request per second after its first token (excludes TTFT). For <strong>Concurrency &gt; 1</strong>: mean per-request rate <code>Throughput / Concurrency</code> over end-to-end wall time (includes TTFT).</td></tr>
+                    <tr><th scope="row">Throughput (tok/s, all requests)</th><td><code>total_output_tokens / wall_time_s</code> — total output tokens generated across all concurrent requests per second, measured from the start of the first request to the final token of the last request (includes TTFT).</td></tr>
+                    <tr><th scope="row">TTFT (ms)</th><td>Time to first token in milliseconds, measured from HTTP request send to the first streamed token (content or reasoning; mean across requests for concurrent workloads).</td></tr>
+                    <tr><th scope="row">Prefill (tok/s)</th><td><code>(prompt_tokens − cached_tokens) / ttft_s</code> — prompt processing throughput excluding tokens served from prefix cache.</td></tr>
+                    <tr><th scope="row">Concurrency</th><td>Number of parallel in-flight requests (<code>C=1, 4, 8, 16, 24, 32, 64, 128, 256, 512</code>).</td></tr>
+                    <tr><th scope="row">Quantization</th><td>Weight precision / packing format (e.g. <code>NVFP4</code>, <code>MXFP4</code>, <code>FP8</code>, <code>Q4_K_M</code>, <code>UD-IQ4_XS</code>).</td></tr>
+                    <tr><th scope="row">KV cache</th><td>Precision of attention key/value cache tensors (e.g. <code>FP16</code>, <code>FP8</code>, <code>Q8</code>, <code>Q4</code>, <code>Q2</code>).</td></tr>
+                    <tr><th scope="row">Context</th><td>Configured maximum sequence length (e.g. <code>32K</code>, <code>131K</code>, <code>262K</code> tokens).</td></tr>
+                    <tr><th scope="row">Speculative decoding</th><td>Drafting mechanism if enabled: <code>DFlash 2</code>, <code>MTP</code>, <code>n-gram</code>, or <code>none</code>. Repetitive workloads such as JSONL accelerate speculative decoding more than prose.</td></tr>
+                    <tr><th scope="row">VRAM (GB)</th><td>Peak GPU memory footprint measured during the run, reported in GiB (<code>vram_used_mib / 1024</code>).</td></tr>
+                    <tr><th scope="row">Power (W) &amp; Efficiency (tok/s/W)</th><td>Peak sampled GPU board power draw in watts during the workload, and <code>Throughput / Power</code> (or <code>Decode / Power</code> at C=1).</td></tr>
+                </tbody>
+            </table>
+        </div>
+        <p class="hint">In-process and cited external benchmarks may report decode speed excluding TTFT or peak batch throughput. Such runs are never ranked against HTTP <code>suite-v1</code> runs and are marked with their measurement method on the run page.</p>
+    </section>
 
-    <section class="c-part"><h2>The runs of LLM engines</h2>
-        <p>These come from us and from anybody else who <a href="/submit">sends a run</a>. Runs are ranked only against runs of the same model, on the same kind of GPU, doing the same work for the same number of users.</p>
+    <section class="c-part" id="ranking">
+        <h2>Ranking rules &amp; provenance</h2>
+        <p>Compare engines only within the same model, GPU, workload, and concurrency. Engines within <strong>2%</strong> share a rank. Every unranked run stays visible in the same table below a divider so faster unranked or cited runs are never hidden.</p>
         <h3>When a run is ranked</h3>
         <ul>
-            <li>The signed tool measured it, so nobody typed the numbers.</li>
-            <li>It says its engine version, its number format and the command that started the engine.</li>
-            <li>The site checked that its tokens, its time and its speed agree when it came in. Runs from before 2027 say "time not kept": the site checked the time then, but did not store it.</li>
-            <li>The same computer ran another engine too. Two cards of one kind differ in power limit and cooling, so a run from another computer stands below the ranked ones, and nobody says how many times faster it is. When the newest version did not run beside another engine, the table ranks the older version that did.</li>
-            <li>It ran without a limit that the others do not have, such as a short context.</li>
-            <li>Nobody has reported it, and it is not more than three times faster than all the others.</li>
+            <li>Measured by the signed <code>vok bench</code> tool (attested challenge-response, live wall-clock check, dynamic correctness gates, and token/timing coherence).</li>
+            <li>Records its engine version, quantization, and launch command so others can reproduce it.</li>
+            <li>At least two engines ran on the <strong>same physical machine</strong>. Two cards of the same GPU model differ in power limit, cooling, and host CPU, so runs from other machines are marked <code>Not comparable: other machine</code> and stand unranked below.</li>
+            <li>No parity-restricting condition (no disabled prefix cache, no ≤16K short-context cap on long-context models, no superseded weights, no private prompt suite).</li>
+            <li>Not flagged by moderation or automated 3× outlier quarantine.</li>
         </ul>
-        <p>Every other run stays on the site and says why it is not ranked. When one of them is faster than every ranked run, its row says so.</p>
-        <p>Most runs were measured once. A small difference between two of them says little. The site keeps the power that a card drew, not the power limit it was set to, and engines can be started with different settings: read the commands.</p>
-        <h3>Who measured it</h3>
-        <p>Each row says who sent it. "The makers of Vok" are the people who run this site: when they measured another engine, that is not a result of that engine's own makers. "Published by others" is a number that we copied from its source and did not measure.</p>
-        <h3>How the site checks a run that somebody sends</h3>
+        <h3>Default selection rule</h3>
+        <p>When opened without filters, <code>/</code> displays the single-GPU <strong>(model, GPU)</strong> pair with the most engines ranked on one computer; the newest run breaks ties. Quick picks list the five most measured pairs plus VRAM budget and platform filters.</p>
+        <h3>Provenance badges</h3>
         <ul>
-            <li>The sender signs in with GitHub.</li>
-            <li>The site asks the model a small sum, a line of JSON and a word hidden in a long text. The questions are new each time.</li>
-            <li>The site watches how long the run takes. A run that comes back faster than its own numbers allow is refused.</li>
-            <li>Tokens, times and speeds must agree with one another.</li>
+            <li><strong>Verified</strong>: submitted through the signed <code>vok bench</code> tool with GitHub identity and dynamic correctness checks. Runs measured by the makers of Vok also display <strong>Lab</strong>.</li>
+            <li><strong>Lab</strong>: internal measurement by the makers of Vok (prior to signed submission or without live attestation).</li>
+            <li><strong>Cited</strong>: quoted from an external public source with a link; never ranked against local measurements.</li>
         </ul>
-        <p>The sender owns the machine, so this stops mistakes and simple cheating, not everything. If a result looks wrong, open it and report it.</p></section>
-
-    <section class="c-part" id="known"><h2>Known faults of the runs</h2>
+        <p>Runs recorded before <strong>2026-12-22</strong> display <code>Not stored</code> for wall time: the server verified token/time/speed coherence on ingest, but did not persist <code>wall_ms</code> yet. Most LLM runs are single-shot measurements; treat small margins cautiously and inspect launch commands.</p>
+        <h3>Anti-tamper checks</h3>
         <ul>
-            <li><strong>Different cards.</strong> A table compares one kind of GPU, not one card. The runs of muse-glimmer-1.5-30b on the RTX 5090 from 2026-12-21 come from three rented computers. Basalt 0.10.0 and Vok 0.4.11 ran on the same one, and drew up to 415 W. Vok 0.4.13 and 0.4.14 ran on two others, and drew up to 562 W and 508 W. Nobody recorded the power limits. So the tables rank Vok 0.4.11 against Basalt, and show the newer versions of Vok below them without a place. The runs of NemoChonk from that day come from the first computer too.</li>
-            <li><strong>Different hours.</strong> The runs on the RTX 5090 from 2026-12-23 come from one rented computer with a limit of 400 W, which other people used at the same time. Vok ran in turn with Basalt, and in turn with Strata for one user. Basalt and Strata ran at least three hours apart, and so did not meet the same load. Do not read a small difference between those two.</li>
-            <li><strong>Different settings.</strong> In the runs of muse-glimmer-1.5-30b from 2026-12-21 Vok 0.4.11 and 0.4.14 used low reasoning effort, and Basalt used its default. The text that they wrote can differ, and so can the speed.</li>
-            <li><strong>The computer around the GPU.</strong> This site used to show one processor and one power limit for every computer with the same GPU. That was wrong, and those lines are gone from the older runs. New runs keep their own.</li>
-        </ul></section>
+            <li>GitHub sign-in required for every CLI submission.</li>
+            <li>Single-use HMAC-signed server challenge with randomized arithmetic, JSON schema, and needle-in-a-haystack correctness gates.</li>
+            <li>Server-observed elapsed wall-clock check and mathematical coherence between token counts, latency, and claimed <code>tok/s</code>.</li>
+        </ul>
+        <p>Because the submitter controls their own machine, automated checks catch mistakes and casual spoofing rather than determined hardware-level fabrication. Open any run to flag suspicious results.</p>
+    </section>
 
-    <section class="c-part" id="words"><h2>Words in the tables</h2>
+    <section class="c-part" id="known">
+        <h2>Known limitations of existing runs</h2>
         <ul>
-            <li><strong>Token</strong>: a piece of a word. 100 tokens are about 75 English words.</li>
-            <li><strong>Number format</strong> (NVFP4, Q4_K, FP8): how many bits hold each number of the model. Fewer bits need less memory and can cost quality.</li>
-            <li><strong>Guesses ahead</strong> (DFlash, MTP, n-gram): a small helper proposes the next words, and the model checks them. The answer stays the same; text that is easy to guess comes faster.</li>
-            <li><strong>Prompt tokens that were read before</strong>: the engine still held a part of the prompt, so its first word came sooner.</li>
-            <li><strong>Partly in the computer's memory</strong>: the model did not fit in the GPU, and the rest was in the slower memory of the computer.</li>
-            <li><strong>Time not kept</strong>: an older run. The site checked its time when it came in, but did not store it.</li>
-        </ul></section>
+            <li><strong>Different physical machines.</strong> The 2026-12-21 <code>muse-glimmer-1.5-30b</code> RTX 5090 runs span three rented hosts. Basalt 0.10.0 and Vok 0.4.11 ran on the same host (up to 415 W); Vok 0.4.13 and 0.4.14 ran on two other hosts (up to 562 W and 508 W) with unrecorded power limits. Therefore Vok 0.4.11 is ranked against Basalt, while 0.4.13 and 0.4.14 appear below as <code>Not comparable: other machine</code>.</li>
+            <li><strong>Shared-host timing.</strong> The 2026-12-23 RTX 5090 runs come from one 400 W-capped rented host shared with other tenants. Vok ran back-to-back with Basalt and with Strata at C=1, while Basalt and Strata ran at least three hours apart.</li>
+            <li><strong>Reasoning effort settings.</strong> In the 2026-12-21 <code>muse-glimmer-1.5-30b</code> runs, Vok 0.4.11 and 0.4.14 used low reasoning effort while Basalt used its default setting.</li>
+            <li><strong>Legacy host metadata.</strong> Earlier runs stored only GPU profile metadata without host CPU or RAM; new runs record per-run CPU, RAM, and topology.</li>
+        </ul>
+    </section>
 
-    <section class="c-part"><h2>The kinds of work</h2>
-        <div class="scrollx"><table class="b-table b-table-plain c-table"><thead><tr><th scope="col">Work</th><th scope="col">What it is</th></tr></thead>
-            <tbody><tr each={w of workloads()}><th scope="row">{w.label}</th><td>{w.summary}</td></tr></tbody></table></div></section>
+    <section class="c-part" id="workloads">
+        <h2>Workloads</h2>
+        <p>Prompt definitions live in <a href="https://github.com/vok-sh/vok/blob/main/bench/ai/endpoint/workloads.vok" target="_blank" rel="noopener"><code>bench/ai/endpoint/workloads.vok</code> ↗</a>. Concurrent workloads also support arbitrary <code>C=N</code> levels (such as <code>C=24</code> and <code>C=512</code>).</p>
+        <div class="scrollx">
+            <table class="b-table b-table-plain c-table">
+                <thead><tr><th scope="col">Workload</th><th scope="col">ID</th><th scope="col">Description</th></tr></thead>
+                <tbody><tr each={w of workloads()}><th scope="row">{w.label}</th><td class="mono small">{w.id}</td><td>{w.summary}</td></tr></tbody>
+            </table>
+        </div>
+    </section>
 
-    <section class="c-part"><h2>What can be special in a run</h2>
-        <div class="scrollx"><table class="b-table b-table-plain c-table"><thead><tr><th scope="col">Mark</th><th scope="col">What it means</th><th scope="col">Can it be ranked?</th></tr></thead>
-            <tbody><tr each={c of conditionSpecs()}><th scope="row">{c.label}</th><td>{c.summary}</td><td>{c.restrictsParity ? "No" : "Yes"}</td></tr></tbody></table></div></section>
+    <section class="c-part" id="conditions">
+        <h2>Condition disclosures</h2>
+        <div class="scrollx">
+            <table class="b-table b-table-plain c-table">
+                <thead><tr><th scope="col">Condition</th><th scope="col">Meaning</th><th scope="col">Rankable</th></tr></thead>
+                <tbody><tr each={c of conditionSpecs()}><th scope="row">{c.label}</th><td>{c.summary}</td><td>{c.restrictsParity ? "No" : "Yes"}</td></tr></tbody>
+            </table>
+        </div>
+    </section>
 
-    <section class="c-part" id="api"><h2>Read the data from a program</h2>
-        <div class="scrollx"><table class="b-table b-table-plain c-table"><thead><tr><th scope="col">Address</th><th scope="col">What it gives</th></tr></thead><tbody>
-            <tr><th scope="row"><a href="/api/v1/runs" data-hard=""><code>GET /api/v1/runs</code></a></th><td>The runs as JSON. Choose with <code>model</code>, <code>engine</code>, <code>gpu</code>, <code>os</code>, <code>backend</code>, <code>quant</code>, <code>workload</code>, <code>user</code>, <code>scope=solo</code> or <code>scope=batched</code>, <code>versions=all</code>, and order with <code>sort</code>. <code>not_ranked</code> says why a run has no place.</td></tr>
-            <tr><th scope="row"><code>GET /api/v1/runs/ID/document</code></th><td>One run in the format of <code>vok bench</code>.</td></tr>
-            <tr><th scope="row"><a href="/api/v1/meta" data-hard=""><code>GET /api/v1/meta</code></a></th><td>The models, the engines, the kinds of work and the marks.</td></tr>
-            <tr><th scope="row"><a href="/api/v1/summary" data-hard=""><code>GET /api/v1/summary</code></a></th><td>One row for each machine, model and engine.</td></tr>
-        </tbody></table></div>
-        <p>The <a href="https://github.com/vok-sh/vokbench">source of this site</a> is open, and so is the source of <a href="https://github.com/vok-sh/vok/tree/main/bench">each measurement</a>.</p></section>
+    <section class="c-part" id="comparisons">
+        <h2>Language &amp; database comparisons</h2>
+        <p>The <a href="/compare/languages">Languages</a> and <a href="/compare/databases">Databases</a> pages come from controlled <code>vok bench</code> runs on one machine (at least three rounds per item, reporting the median alongside exact versions, date, machine, and reproducible commands). Missing values read <code>not measured</code>, never 0.</p>
+    </section>
+
+    <section class="c-part" id="api">
+        <h2>JSON API</h2>
+        <div class="scrollx">
+            <table class="b-table b-table-plain c-table">
+                <thead><tr><th scope="col">Endpoint</th><th scope="col">Description</th></tr></thead>
+                <tbody>
+                    <tr><th scope="row"><a href="/api/v1/runs" data-hard=""><code>GET /api/v1/runs</code></a></th><td>Filtered benchmark runs as JSON. Filters: <code>model</code>, <code>engine</code>, <code>gpu</code>, <code>workload</code>, <code>concurrency</code>, <code>quant</code>, <code>os</code>, <code>backend</code>, <code>user</code>, <code>versions=all</code>, <code>sort</code>. Fields include <code>decode_solo_tps</code> (tok/s per request), <code>decode_agg_tps</code> (tok/s all requests), <code>prefill_tps</code> (tok/s), <code>ttft_ms</code> (ms), <code>vram_used_mib</code>, <code>watts</code>, <code>tok_per_w</code>, and <code>not_ranked</code>.</td></tr>
+                    <tr><th scope="row"><code>GET /api/v1/runs/ID/document</code></th><td>Single run encoded in the <code>vok.bench.v1</code> document format.</td></tr>
+                    <tr><th scope="row"><a href="/api/v1/meta" data-hard=""><code>GET /api/v1/meta</code></a></th><td>Catalog counts, models, engines, workloads, and condition definitions.</td></tr>
+                    <tr><th scope="row"><a href="/api/v1/summary" data-hard=""><code>GET /api/v1/summary</code></a></th><td>Best C=1 decode and peak aggregate throughput summary per (GPU, model, engine).</td></tr>
+                </tbody>
+            </table>
+        </div>
+        <p>Source code: <a href="https://github.com/vok-sh/vokbench" target="_blank" rel="noopener">github.com/vok-sh/vokbench ↗</a> and <a href="https://github.com/vok-sh/vok/tree/main/bench" target="_blank" rel="noopener">github.com/vok-sh/vok/tree/main/bench ↗</a>.</p>
+    </section>
 </div>

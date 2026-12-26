@@ -3,14 +3,15 @@
 <script>
 import {resolveContextUser} from "../web/auth.vok";
 import {runtimeFor} from "../web/api_util.vok";
-import {activeNavForPath} from "../components/BenchChrome.vhtml";
+import {activeNavForPath, activeSubForPath} from "../components/BenchChrome.vhtml";
 import * as Comparisons from "../web/comparisons.vok";
 
 const rt = runtimeFor(context)!;
 const user = resolveContextUser(context, rt.auth);
 const isAdmin = user !== undefined && user!.admin;
 const activeNav = activeNavForPath(request.path);
+const activeSub = activeSubForPath(request.path);
 const compared = Comparisons.menu(context)!;
 </script>
 
-<BenchChrome activeNav={activeNav} user={user} isAdmin={isAdmin} compared={compared}><slot/></BenchChrome>
+<BenchChrome activeNav={activeNav} activeSub={activeSub} reqPath={request.path} user={user} isAdmin={isAdmin} compared={compared}><slot/></BenchChrome>

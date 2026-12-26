@@ -22,7 +22,6 @@ const q = Http.queryOf(request);
 const authMsg = Input.authNoticeMessage(q.get("auth_notice").trim());
 const initialNotice = authMsg !== "" ? authMsg : Input.submitNoticeMessage(q.get("notice").trim());
 const engines = engTbl.rows();
-const origin = rt.auth.origin;
 
 function createToken(): void {
     if (user === undefined || pid === "") {
@@ -63,17 +62,17 @@ const tokens = activeTokens(engTbl.context, user, pid);
 const shownNotice = notice !== "" ? notice : initialNotice;
 </script>
 
-<title>Submit Benchmarks · VokBench</title>
+<title>Submit · VokBench</title>
 <div class="bench-hub">
     <section class="b-hero">
         <div class="b-hero-top">
             <div>
-                <p class="b-eyebrow">Measured by a tool, never typed</p>
-                <h1>Send a run</h1>
-                <p class="b-lede">Nobody can type a number into the ranking. <code>vok bench</code> measures your server, signs the result and sends it under your GitHub name.</p>
+                <p class="b-eyebrow">Attested CLI submission</p>
+                <h1>Submit a benchmark run</h1>
+                <p class="b-lede">No manual number entry. <code>vok bench</code> measures your OpenAI-compatible server, verifies dynamic correctness gates, and submits signed telemetry under your GitHub handle.</p>
             </div>
             <div class="b-hero-actions">
-                <a class="ui-button" href="/methodology">How runs are checked</a>
+                <a class="ui-button" href="/methodology">Methodology</a>
                 <a if={user !== undefined} class="ui-button" href={Catalog.entityHref("user", user!.login)}>My runs</a>
             </div>
         </div>
@@ -82,9 +81,9 @@ const shownNotice = notice !== "" ? notice : initialNotice;
     <div if={shownNotice !== ""} class="b-callout" role="status"><p>{shownNotice}</p></div>
 
     <div if={freshToken !== ""} class="b-callout good" role="status">
-        <p><strong>Your token is ready. Copy it now: we show it only once.</strong></p>
+        <p><strong>Your token is ready. Copy it now — it is shown only once.</strong></p>
         <div class="ui-code"><div class="bar"><span>token</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{freshToken}</code></pre></div>
-        <p class="small muted">Use with <code>export VOKBENCH_TOKEN=&lt;token&gt;</code> or paste into Vok <code>/monitor</code>.</p>
+        <p class="small muted">Export via <code>export VOKBENCH_TOKEN=&lt;token&gt;</code> or paste into Vok <code>/monitor</code>.</p>
     </div>
 
     <div class="b-submit-layout">
@@ -93,8 +92,8 @@ const shownNotice = notice !== "" ? notice : initialNotice;
                 <div class="in">
                     <h3>1. Sign in with GitHub</h3>
                     <div if={user === undefined}>
-                        <p class="hint">Your runs show your GitHub name. We read your public profile and nothing else. After you sign in, this box can make a token for a machine without a browser.</p>
-                        <p class="hint">A run is ranked only when it says its engine version, number format and command: give <code>--engine-version</code>, <code>--quant</code> and <code>--command</code> when the tool cannot find them.</p>
+                        <p class="hint">Submitted runs display your GitHub handle (public profile scope only). You can also run <code>vok bench</code> locally without signing in by omitting <code>--submit</code>.</p>
+                        <p class="hint">To qualify for ranking, a run must record its engine version, quantization, and launch command: pass <code>--engine-version</code>, <code>--quant</code>, and <code>--command</code> if auto-detection misses them.</p>
                         <p>
                             <a class="ui-button pri gb-gh-btn" href="/auth/login?next=/submit" data-hard="">
                                 <svg class="gb-gh-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
@@ -103,7 +102,7 @@ const shownNotice = notice !== "" ? notice : initialNotice;
                         </p>
                     </div>
                     <div if={user !== undefined}>
-                        <p>Signed in as <a href={Catalog.entityHref("user", user!.login)}><strong>{"@" + user!.login}</strong></a> ({user!.name}). Run <code>vok bench login</code> in your terminal, or make a token below. You can take a token back at any time.</p>
+                        <p>Signed in as <a href={Catalog.entityHref("user", user!.login)}><strong>{"@" + user!.login}</strong></a> ({user!.name}). Run <code>vok bench login</code> in your terminal, or create a headless API token below.</p>
                         <form onsubmit={createToken()} class="b-form">
                             <div class="b-grid-2">
                                 <label>Token Label
@@ -130,45 +129,45 @@ const shownNotice = notice !== "" ? notice : initialNotice;
 
             <section class="ui-card b-section">
                 <div class="in">
-                    <h3>2. Install the tool and sign in from your terminal</h3>
-                    <p class="hint"><code>vok bench</code> comes with Vok. Sign in once with GitHub in your browser.</p>
+                    <h3>2. Install Vok and authenticate</h3>
+                    <p class="hint"><code>vok bench</code> ships with Vok. Authenticate once with GitHub device login.</p>
                     <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"curl -fsSL https://vok.sh/install | sh\nvok bench login"}</code></pre></div>
                 </div>
             </section>
 
             <section class="ui-card b-section">
                 <div class="in">
-                    <h3>3. Measure your server</h3>
-                    <p class="hint"><code>vok bench</code> finds the engine, its version, the model, the number format, the machine and the power use by itself. Add <code>--suite full</code> to measure up to 32 users and long prompts too.</p>
+                    <h3>3. Run against your server</h3>
+                    <p class="hint">Auto-detects engine, version, model, quantization, GPU, VRAM, and power draw. Default suite takes ~2–5 min; add <code>--suite full</code> (~15–30 min) for concurrency scaling up to C=32 and long-context prefill.</p>
                     <div class="b-engine-grid">
                         <div class="b-engine-box">
                             <h4><a class="b-cell-link" href="/engines/vok">Vok</a></h4>
-                            <p>You can also send a run from its own page <code>/monitor</code>.</p>
+                            <p>Also supports one-click submission from <code>/monitor</code>.</p>
                             <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"vok bench run ai/endpoint -- --url http://127.0.0.1:8000 --submit"}</code></pre></div>
                         </div>
                         <div class="b-engine-box">
                             <h4><a class="b-cell-link" href="/engines/llama.cpp">llama.cpp</a></h4>
-                            <p>The version and the number format come from <code>/props</code>.</p>
+                            <p>Version and quantization detected from <code>/props</code>.</p>
                             <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"vok bench run ai/endpoint -- --url http://127.0.0.1:8080 --submit"}</code></pre></div>
                         </div>
                         <div class="b-engine-box">
                             <h4><a class="b-cell-link" href="/engines/ollama">Ollama</a></h4>
-                            <p>The version and the number format come from <code>/api/version</code> and <code>/api/show</code>.</p>
+                            <p>Version and quantization detected from <code>/api/version</code> and <code>/api/show</code>.</p>
                             <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"vok bench run ai/endpoint -- --url http://127.0.0.1:11434 --submit"}</code></pre></div>
                         </div>
                         <div class="b-engine-box">
                             <h4><a class="b-cell-link" href="/engines/vllm">vLLM</a>{" & "}<a class="b-cell-link" href="/engines/sglang">SGLang</a></h4>
-                            <p>The version and the model come from <code>/version</code> and <code>/v1/models</code>.</p>
+                            <p>Version and model detected from <code>/version</code> and <code>/v1/models</code>.</p>
                             <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"vok bench run ai/endpoint -- --url http://127.0.0.1:8000 --suite full --submit"}</code></pre></div>
                         </div>
                         <div class="b-engine-box">
                             <h4><a class="b-cell-link" href="/engines/mlx">MLX</a> (macOS)</h4>
-                            <p>For <code>mlx_lm.server</code> on a Mac.</p>
+                            <p>For <code>mlx_lm.server</code> on Apple Silicon.</p>
                             <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"vok bench run ai/endpoint -- --url http://127.0.0.1:8080 --submit"}</code></pre></div>
                         </div>
                         <div class="b-engine-box">
                             <h4>{Catalog.otherOpenAiEngineNames(engines)}</h4>
-                            <p>Any server that speaks the OpenAI chat protocol. Give the name with <code>--engine</code> when the tool does not find it. <a href="/engines">All engines →</a></p>
+                            <p>Any OpenAI-compatible server. Pass <code>--engine</code> if auto-detection misses it. <a href="/engines">All engines →</a></p>
                             <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"vok bench run ai/endpoint -- --url http://127.0.0.1:8000 --engine Basalt --submit"}</code></pre></div>
                         </div>
                     </div>
@@ -179,16 +178,16 @@ const shownNotice = notice !== "" ? notice : initialNotice;
         <aside class="b-submit-side">
             <section class="ui-card">
                 <div class="in">
-                    <h3>More commands</h3>
-                    <p class="hint">Keep a run as a file, film it, or list the other suites.</p>
+                    <h3>Local &amp; offline runs</h3>
+                    <p class="hint">Run without signing in by saving to JSON, record a terminal clip, or list all benchmark suites.</p>
                     <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{"vok bench run ai/endpoint --out run.json -- --url http://127.0.0.1:8000\nvok bench run ai/endpoint -- --url http://127.0.0.1:8000 --record run.mp4\nvok bench list"}</code></pre></div>
                 </div>
             </section>
             <section class="ui-card">
                 <div class="in">
-                    <h3>How we check it</h3>
-                    <p class="hint">The site gives the tool a question that only a working model answers, watches how long the run takes, and compares that with the speed it claims. When you measure the same set-up again, the new run replaces the old one.</p>
-                    <p class="small"><a href="/methodology">How runs are measured, checked and ranked →</a></p>
+                    <h3>Verification</h3>
+                    <p class="hint">Every submission passes randomized arithmetic, JSON, and needle-in-a-haystack gates plus server wall-clock and token/speed coherence checks. Re-running the same config and engine version updates it in place.</p>
+                    <p class="small"><a href="/methodology">Full methodology &amp; ranking rules →</a></p>
                 </div>
             </section>
         </aside>

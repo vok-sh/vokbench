@@ -46,6 +46,26 @@ export function hasQueryKey(q: Http.Params, key: string): bool {
     return false;
 }
 
+/** True when any query key or value in Q is empty (e.g. `?model=&gpu=` or `?=x`). */
+export function hasEmptyQueryKey(q: Http.Params): bool {
+    for (const i of range(0, q.names.length)) {
+        if (q.names[i].trim() === "" || q.values[i].trim() === "") { return true; }
+    }
+    return false;
+}
+
+/** Builds BASE with all non-empty query pairs from Q preserved in order. */
+export function stripEmptyQuery(base: string, q: Http.Params): string {
+    let parts: Vec<string> = [];
+    for (const i of range(0, q.names.length)) {
+        const k = q.names[i].trim();
+        const v = q.values[i].trim();
+        if (k === "" || v === "") { continue; }
+        parts.push(`${Http.encode(k)}=${Http.encode(v)}`);
+    }
+    return parts.length === 0 ? base : `${base}?${parts.join("&")}`;
+}
+
 /** Validates an explicit `postMessage` targetOrigin for Vok `/monitor` token handoff. */
 export function validateMonitorOrigin(raw: string, serverOrigin: string): string {
     const t = raw.trim();
@@ -111,16 +131,16 @@ function normalizeUserFilter(raw: string): string {
 type FilterWireQuery = {
     q: string; model: string; engine: string; versus: string; gpu: string;
     multi: i64; vram_min: i64; vram_max: i64;
-    os: string; backend: string; quant: string; workload: string;
+    os: string; backend: string; quant: string; workload: string; concurrency: i64;
     source: string; user: string;
     verified: string; exact: string; versions: string;
-    scope: string; track: string; engine_kind: string; sort: string;
+    scope: string; track: string; engine_kind: string; sort: string; view: string; all: string;
 };
 
 /** Whether Q has a filter of the LLM runs, of today or of an older page (`best`, `view`). */
 export function hasFilter(q: Http.Params): bool {
     const names = [
-        "q", "model", "engine", "versus", "gpu", "multi", "vram_min", "vram_max", "os", "backend", "quant", "workload", "source", "user",
+        "q", "model", "engine", "versus", "gpu", "multi", "vram_min", "vram_max", "os", "backend", "quant", "workload", "concurrency", "source", "user",
         "verified", "exact", "versions", "scope", "track", "best", "engine_kind", "sort", "view", "all"
     ];
     return names.some(name => hasQueryKey(q, name));
@@ -130,28 +150,33 @@ export function filterFromQuery(q: Http.Params, db: Data.Db): Filter {
     const raw = Pages.queried<FilterWireQuery>(q, {
         q: "", model: "", engine: "", versus: "", gpu: "",
         multi: 0, vram_min: 0, vram_max: 0,
-        os: "", backend: "", quant: "", workload: "",
+        os: "", backend: "", quant: "", workload: "", concurrency: 0,
         source: "", user: "",
         verified: "", exact: "", versions: "",
-        scope: "", track: "", engine_kind: "", sort: ""
+        scope: "", track: "", engine_kind: "", sort: "", view: "", all: ""
     });
     const verRaw = raw.versions.trim().toLowerCase();
     const scopeRaw = raw.scope.trim().toLowerCase();
     const trackRaw = raw.track.trim().toLowerCase();
     const ekRaw = raw.engine_kind.trim().toLowerCase();
+    const viewRaw = raw.view.trim().toLowerCase();
+    const allRaw = raw.all.trim().toLowerCase();
     const rawModel = raw.model.trim();
     const model = rawModel === "all" ? "" : rawModel;
+    const rawGpu = raw.gpu.trim();
+    const gpu = rawGpu === "all" ? "" : rawGpu;
     const rawEngine = raw.engine.trim();
     const engine = rawEngine === "" ? "" : canonicalEngineSlug(rawEngine, db);
     const other = raw.versus.trim() === "" ? "" : canonicalEngineSlug(raw.versus.trim(), db);
     const track = (trackRaw === "standard" || trackRaw === "comparable" || trackRaw === "suite" || trackRaw === "serving" || trackRaw === "kernel" || trackRaw === "custom") ? trackRaw : "";
     const engineKind = (ekRaw === "core" || ekRaw === "overlay" || ekRaw === "fork") ? ekRaw : "";
+    const view = (viewRaw === "pareto" || viewRaw === "matrix") ? viewRaw : "";
     const verStr = raw.verified.trim().toLowerCase();
     const exStr = raw.exact.trim().toLowerCase();
     return {
         q: raw.q.trim(),
         model, engine: engine !== "" ? engine : other, versus: engine !== "" && other !== engine ? other : "",
-        gpu: raw.gpu.trim(),
+        gpu,
         gpuCountMin: raw.multi,
         vramMinGb: raw.vram_min,
         vramMaxGb: raw.vram_max,
@@ -159,6 +184,7 @@ export function filterFromQuery(q: Http.Params, db: Data.Db): Filter {
         backend: raw.backend.trim(),
         quant: raw.quant.trim(),
         workload: raw.workload.trim(),
+        concurrency: raw.concurrency > 0 ? raw.concurrency : 0,
         source: raw.source.trim(),
         user: normalizeUserFilter(raw.user),
         verifiedOnly: verStr === "1" || verStr === "true",
@@ -166,7 +192,9 @@ export function filterFromQuery(q: Http.Params, db: Data.Db): Filter {
         allVersions: verRaw === "all" || verRaw === "1" || verRaw === "true",
         scope: scopeRaw === "solo" || scopeRaw === "batched" ? scopeRaw : "",
         track, engineKind,
-        sort: raw.sort.trim().toLowerCase()
+        sort: raw.sort.trim().toLowerCase(),
+        view,
+        all: allRaw === "1" || allRaw === "true" || rawModel === "all" || rawGpu === "all"
     };
 }
 

@@ -69,29 +69,36 @@ export function revsHref(r: RunView): string {
 
 type FilterLink = {
     q?: string; model?: string; engine?: string; versus?: string; gpu?: string; multi?: i64; vram_min?: i64; vram_max?: i64; os?: string; backend?: string;
-    quant?: string; workload?: string; source?: string; engine_kind?: string; verified?: i64; exact?: i64; versions?: string; scope?: string; track?: string; sort?: string;
+    quant?: string; workload?: string; concurrency?: i64; source?: string; engine_kind?: string; verified?: i64; exact?: i64; versions?: string; scope?: string; track?: string; sort?: string; view?: string; all?: i64;
 };
-/** The address of X: what it asks for beyond what its page fixes. */
+/** The address of X: what it asks for beyond what its page fixes. Never emits empty query keys. */
 export function filterHref(x: Asked): string {
     const f = x.f; const given = (text: string): Option<string> => text !== "" ? text : undefined; const more = (n: i64, least: i64): Option<i64> => n > least ? n : undefined;
     const q: FilterLink = {
         q: given(f.q), model: x.lock !== "model" ? given(f.model) : undefined, engine: x.lock !== "engine" ? given(f.engine) : undefined, versus: given(f.versus),
         gpu: x.lock !== "gpu" ? given(f.gpu) : undefined, multi: more(f.gpuCountMin, 1), vram_min: more(f.vramMinGb, 0), vram_max: more(f.vramMaxGb, 0),
-        os: given(f.os), backend: given(f.backend), quant: given(f.quant), workload: given(f.workload), source: given(f.source), engine_kind: given(f.engineKind),
+        os: given(f.os), backend: given(f.backend), quant: given(f.quant), workload: given(f.workload), concurrency: more(f.concurrency, 0), source: given(f.source), engine_kind: given(f.engineKind),
         verified: f.verifiedOnly ? 1 : undefined, exact: f.exactOnly ? 1 : undefined, versions: f.allVersions ? "all" : undefined,
-        scope: given(f.scope), track: given(f.track), sort: given(f.sort)
+        scope: given(f.scope), track: given(f.track), sort: given(f.sort), view: given(f.view),
+        all: f.all ? 1 : undefined
     };
     return Pages.href(x.base, q);
 }
+
+/** Link for clicking a sortable column header in the leaderboard table. */
+export function sortHref(x: Asked, col: string): string {
+    return filterHref({ ...x, f: { ...x.f, sort: x.f.sort === col ? "" : col } });
+}
+
 /** The choices of F that the form of the page has no field for, as NAME, VALUE and words. */
 export type Hidden = { name: string; value: string; words: string; };
 export function hiddenChoices(f: Filter): Vec<Hidden> {
     const all: Vec<Hidden> = [
         { name: "source", value: f.source, words: sourceLabel(f.source) },
         { name: "track", value: f.track, words: trackLabel(f.track) }, { name: "engine_kind", value: f.engineKind, words: engineKindLabel(f.engineKind) },
-        { name: "multi", value: f.gpuCountMin > 1 ? `${f.gpuCountMin}` : "", words: `${f.gpuCountMin} GPUs or more` },
-        { name: "vram_min", value: f.vramMinGb > 0 ? `${f.vramMinGb}` : "", words: `${f.vramMinGb} GB or more` },
-        { name: "verified", value: f.verifiedOnly ? "1" : "", words: "verified runs" }, { name: "exact", value: f.exactOnly ? "1" : "", words: "all answers right" }
+        { name: "multi", value: f.gpuCountMin > 1 ? `${f.gpuCountMin}` : "", words: `${f.gpuCountMin}+ GPUs` },
+        { name: "vram_min", value: f.vramMinGb > 0 ? `${f.vramMinGb}` : "", words: `≥${f.vramMinGb} GB VRAM` },
+        { name: "verified", value: f.verifiedOnly ? "1" : "", words: "verified" }, { name: "exact", value: f.exactOnly ? "1" : "", words: "correctness passed" }
     ];
     return all.filter(each => each.value !== "");
 }
@@ -102,15 +109,15 @@ export function memorySizes(): Vec<i64> { return [8, 12, 16, 24, 32, 48, 96, 128
 export function hasActiveFilters(x: Asked): bool {
     const f = x.f;
     return f.q !== "" || (f.model !== "" && x.lock !== "model") || (f.engine !== "" && x.lock !== "engine") || f.versus !== "" || (f.gpu !== "" && x.lock !== "gpu")
-        || f.gpuCountMin > 1 || f.vramMinGb > 0 || f.vramMaxGb > 0 || f.os !== "" || f.backend !== "" || f.quant !== "" || f.workload !== ""
-        || f.source !== "" || f.verifiedOnly || f.exactOnly || f.allVersions || f.scope !== "" || f.track !== "" || f.engineKind !== "" || f.sort !== "";
+        || f.gpuCountMin > 1 || f.vramMinGb > 0 || f.vramMaxGb > 0 || f.os !== "" || f.backend !== "" || f.quant !== "" || f.workload !== "" || f.concurrency > 0
+        || f.source !== "" || f.verifiedOnly || f.exactOnly || f.allVersions || f.scope !== "" || f.track !== "" || f.engineKind !== "" || f.sort !== "" || f.all;
 }
 
 export function provenanceBadgeClass(r: BenchRun): string {
     if (r.status === "flagged") { return "b-pill b-flagged"; }
     if (r.status === "removed") { return "b-pill b-removed"; }
-    if (measuredByUs(r)) { return "b-pill b-src-internal b-pill-long"; }
-    if (r.attested) { return "b-pill b-attested"; }
+    if (r.attested) { return "b-pill b-verified"; }
+    if (measuredByUs(r)) { return "b-pill b-src-internal"; }
     if (r.sourceKind === "curated") { return "b-pill b-src-curated"; }
     return statusBadgeClass(r.status);
 }
@@ -118,10 +125,34 @@ export function provenanceBadgeClass(r: BenchRun): string {
 export function provenanceBadgeLabel(r: BenchRun): string {
     if (r.status === "flagged") { return "Flagged"; }
     if (r.status === "removed") { return "Removed"; }
-    if (measuredByUs(r)) { return MEASURED_BY_US; }
-    if (r.attested) { return "Signed"; }
-    if (r.sourceKind === "curated") { return "Quoted"; }
+    if (r.attested) { return "Verified"; }
+    if (measuredByUs(r)) { return "Lab"; }
+    if (r.sourceKind === "curated") { return "Cited"; }
     return statusLabel(r.status);
+}
+
+/** Short badge explaining why a run is unranked, for dense table rows (full reason stays in tooltip). */
+export function gapBadgeLabel(v: RunView): string {
+    if (v.gap === "") { return ""; }
+    if (v.run.sourceKind === "curated") { return ""; }
+    if (v.gap.includes("another computer") || v.gap.includes("which computer") || v.gap.includes("No other engine")) {
+        return "Not comparable: other machine";
+    }
+    if (v.gap.includes("Restricted")) { return "Not comparable: restricted"; }
+    if (v.gap.includes("not measured with the signed tool")) { return "Unattested"; }
+    return "Not ranked";
+}
+
+export function sourceTooltip(v: RunView): string {
+    const r = v.run;
+    let parts: Vec<string> = [];
+    if (r.attested && measuredByUs(r)) { parts.push("Verified attested run measured by the makers of Vok."); }
+    else if (r.attested) { parts.push(`Verified attested run submitted by ${r.submitter !== "" ? r.submitter : "community"}.`); }
+    else if (measuredByUs(r)) { parts.push("Measured by the makers of Vok (internal lab run)."); }
+    else if (r.sourceKind === "curated") { parts.push(`Cited from ${r.sourceLabel !== "" ? r.sourceLabel : "external source"} (not measured by VokBench).`); }
+    else { parts.push(`Submitted by ${r.submitter !== "" ? r.submitter : "community"}.`); }
+    if (v.gap !== "") { parts.push(v.gap); }
+    return parts.join(" ");
 }
 
 export function osOptions(): Vec<string> { return ["Linux", "Windows", "macOS"]; }
@@ -161,8 +192,8 @@ export function coverage(kind: string, s: EntityStats): string {
 }
 
 export function indexLede(kind: string): string {
-    if (kind === "model") { return "Open a model to see how fast each engine runs it."; }
-    if (kind === "engine") { return "Open an engine to see its runs, and what it is good and bad at."; }
-    if (kind === "gpu") { return "Open a GPU to see which engine is fastest on it."; }
-    return "The people who sent a run, and the people whose published numbers we quote. The counts leave out runs that a newer version replaced.";
+    if (kind === "model") { return "Benchmark runs grouped by model across engines and GPUs."; }
+    if (kind === "engine") { return "Inference engines tracked on VokBench, including runtime stacks, strengths, and measured runs."; }
+    if (kind === "gpu") { return "GPU hardware profiles with measured decode, throughput, TTFT, and prefill runs."; }
+    return "Contributors who submitted verified runs and external sources cited on VokBench (latest engine versions per configuration).";
 }

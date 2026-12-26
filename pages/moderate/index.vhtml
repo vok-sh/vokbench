@@ -133,7 +133,7 @@ const records = filterRecords(Submissions.sent(runsTbl.context, true)!, tab);
                 <p class="b-lede">Review flagged outliers, verify attested submissions, or add cited benchmarks from published internet reports (Reddit, GitHub, official engine docs).</p>
             </div>
             <div class="b-hero-actions">
-                <a class="ui-button" href="/llm">Back to the LLM runs</a>
+                <a class="ui-button" href="/">Back to leaderboard</a>
             </div>
         </div>
     </section>

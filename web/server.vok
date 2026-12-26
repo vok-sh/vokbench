@@ -70,15 +70,58 @@ function embeddedStaticMount(origin: string): Pages.Mounting {
 const ANALYTICS_JS = `
 class BenchAnalytics extends HTMLElement {
   connectedCallback() {
-    if (!this._menuBound) {
-      this._menuBound = true;
+    if (!this._uiBound) {
+      this._uiBound = true;
       document.addEventListener("click", (e) => {
         const a = e.target && e.target.closest ? e.target.closest("#gb-mobile-menu a") : null;
         if (a) {
           const m = document.getElementById("gb-mobile-menu");
           if (m && m.hidePopover) { try { m.hidePopover(); } catch {} }
         }
+        const copyUrl = e.target && e.target.closest ? e.target.closest("[data-copy-url]") : null;
+        if (copyUrl && navigator.clipboard) {
+          navigator.clipboard.writeText(location.href).then(() => {
+            copyUrl.setAttribute("data-copied", "1");
+            setTimeout(() => copyUrl.removeAttribute("data-copied"), 1200);
+          }).catch(() => {});
+        }
+        const copyTxt = e.target && e.target.closest ? e.target.closest("[data-copy-text], [data-copy-prev]") : null;
+        if (copyTxt && navigator.clipboard) {
+          const txt = copyTxt.hasAttribute("data-copy-prev")
+            ? (copyTxt.previousElementSibling ? copyTxt.previousElementSibling.textContent || "" : "")
+            : (copyTxt.getAttribute("data-copy-text") || "");
+          navigator.clipboard.writeText(txt).then(() => {
+            const prev = copyTxt.textContent;
+            copyTxt.textContent = "Copied";
+            setTimeout(() => { copyTxt.textContent = prev; }, 1200);
+          }).catch(() => {});
+        }
       });
+      // Strip empty query keys before VokApp submits GET filter forms so URLs stay clean.
+      const stripEmpty = (form) => {
+        if (!form || form.method.toLowerCase() !== "get") return;
+        for (const el of form.querySelectorAll("input, select")) {
+          if (!el.name || el.type === "checkbox" || el.type === "radio") continue;
+          if (el.value.trim() === "") {
+            el.setAttribute("data-orig-name", el.name);
+            el.removeAttribute("name");
+          }
+        }
+        queueMicrotask(() => {
+          for (const el of form.querySelectorAll("[data-orig-name]")) {
+            el.name = el.getAttribute("data-orig-name");
+            el.removeAttribute("data-orig-name");
+          }
+        });
+      };
+      document.addEventListener("change", (e) => {
+        const el = e.target;
+        if (el && el.hasAttribute && el.hasAttribute("data-send") && el.form) stripEmpty(el.form);
+      }, true);
+      document.addEventListener("submit", (e) => {
+        const form = e.target;
+        if (form && form.classList && form.classList.contains("lb-filters")) stripEmpty(form);
+      }, true);
     }
     if (this._bound || location.hostname !== "bench.vok.sh") return;
     this._bound = true;

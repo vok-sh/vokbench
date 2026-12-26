@@ -15,10 +15,10 @@ import {SubmitBatchWire, SubmitRunWire} from "../common/wire.vok";
 
 /** The numbers of a workload: the id in the document, the title, the unit, and which way is better. */
 const METRICS: Vec<Bench.Item> = [
-    { id: "solo", group: "", title: "One chat", unit: "tok/s", better: "higher" },
-    { id: "all", group: "", title: "All chats together", unit: "tok/s", better: "higher" },
-    { id: "prefill", group: "", title: "Reading the prompt", unit: "tok/s", better: "higher" },
-    { id: "first", group: "", title: "First token", unit: "ms", better: "lower" }
+    { id: "solo", group: "", title: "Decode (tok/s per request)", unit: "tok/s", better: "higher" },
+    { id: "all", group: "", title: "Throughput (tok/s, all requests)", unit: "tok/s", better: "higher" },
+    { id: "prefill", group: "", title: "Prefill (tok/s)", unit: "tok/s", better: "higher" },
+    { id: "first", group: "", title: "TTFT (ms)", unit: "ms", better: "lower" }
 ];
 
 function tenths(value: i64): f64 { return f64(value) / 10.0; }

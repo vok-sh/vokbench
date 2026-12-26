@@ -1,0 +1,283 @@
+<!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<script>
+// Shared UI kit for all VokBench areas (LLM, Languages, Databases, and future areas):
+// - Compact page header (`pageHead`)
+// - Second-level tabs (`subnav`) and segmented switches (`switchBar`)
+// - Compact provenance & status badges (`badge`)
+// - Dense table with sortable headings, unit sublabels, ratio-tinted cells, inline bars, dividers, and expandable details (`dataTable`, `tintForRatio`)
+// - Responsive SVG line/scatter chart with axes, units, solid/dashed series, and optional Pareto frontier (`lineChart`)
+
+export type Tab = { key: string; href: string; label: string; count?: string; };
+
+export type BadgeKind = "verified" | "lab" | "cited" | "unverified" | "flagged" | "gap" | "accent" | "neutral";
+export type Badge = { text: string; kind: BadgeKind; title?: string; };
+
+/** Cell ratio tinting (ClickBench style): best (<=1.02x), near (<=1.25x), mid (<=2x), slow (<=4x), worse (>4x). */
+export type Tint = "" | "best" | "near" | "mid" | "slow" | "worse";
+
+export type Col = {
+    key: string;
+    label: string;
+    /** Optional unit printed on a compact second header line, e.g. "(ms)" or "(tok/s per request)". */
+    unit?: string;
+    title?: string;
+    num?: bool;
+    sortHref?: string;
+    /** "" (unsorted), "asc", or "desc". */
+    sortDir?: string;
+    wide?: bool;
+    /** Mark true on the column that acts as <th scope="row"> (defaults to column 0 if none marked). */
+    rowHeader?: bool;
+};
+
+export type Cell = {
+    text: string;
+    sub?: string;
+    href?: string;
+    title?: string;
+    num?: bool;
+    mono?: bool;
+    bold?: bool;
+    muted?: bool;
+    wide?: bool;
+    /** Optional 0..100 inline progress bar width (-1 or omitted = no bar). */
+    barPct?: i64;
+    tint?: Tint;
+    badges?: Vec<Badge>;
+};
+
+export type Row = {
+    id: string;
+    cells: Vec<Cell>;
+    muted?: bool;
+    current?: bool;
+    groupStart?: bool;
+    /** Non-empty renders a full-width thin divider row instead of data cells. */
+    divider?: string;
+    /** Optional expandable detail shown inside the row-header cell's vertical disclosure drawer. */
+    detailTitle?: string;
+    detailText?: string;
+    detailCode?: string;
+    detailHref?: string;
+    detailLinkLabel?: string;
+};
+
+export type ChartTick = { at: i64; text: string; };
+export type ChartAxis = { label: string; ticks: Vec<ChartTick>; };
+export type ChartPoint = { x: i64; y: i64; label: string; title: string; href?: string; frontier: bool; };
+export type ChartSeries = {
+    name: string; setup: string; slot: i64; dashed: bool;
+    /** Optional legend note for dashed series (e.g. "not comparable", "cold run"). */
+    dashedNote?: string;
+    path: string; points: Vec<ChartPoint>;
+    labelX: i64; labelY: i64;
+};
+
+/** Maps a slowdown ratio (>= 1.0, where 1.0 is best) to a semantic cell tint class; returns "" for <=0 or NaN. */
+export function tintForRatio(ratio: f64): Tint {
+    if (ratio !== ratio || ratio <= 0.0) { return ""; }
+    if (ratio <= 1.02) { return "best"; }
+    if (ratio <= 1.25) { return "near"; }
+    if (ratio <= 2.0) { return "mid"; }
+    if (ratio <= 4.0) { return "slow"; }
+    return "worse";
+}
+
+function badgeClass(kind: BadgeKind): string {
+    if (kind === "verified") { return "b-pill b-verified"; }
+    if (kind === "lab") { return "b-pill b-src-internal"; }
+    if (kind === "cited") { return "b-pill b-src-curated"; }
+    if (kind === "flagged") { return "b-pill b-flagged"; }
+    if (kind === "gap") { return "b-pill b-gap"; }
+    if (kind === "accent") { return "b-pill b-attested"; }
+    return "b-pill b-unverified";
+}
+
+function tintClass(tint?: Tint): string {
+    const t = tint ?? "";
+    return t === "" ? "" : ` lb-tint-${t}`;
+}
+
+function colSortArrow(dir?: string): string {
+    if (dir === "asc") { return " ▲"; }
+    if (dir === "desc") { return " ▼"; }
+    return "";
+}
+
+function chartSlot(slot: i64): i64 {
+    if (slot <= 0) { return 0; }
+    return ((slot - 1) % 8) + 1;
+}
+
+function colAriaSort(dir?: string): string {
+    if (dir === "asc") { return "ascending"; }
+    if (dir === "desc") { return "descending"; }
+    return "none";
+}
+
+function rowHeaderIndex(cols: Vec<Col>): i64 {
+    for (const i of range(0, cols.length)) {
+        if (cols[i].rowHeader ?? false) { return i; }
+    }
+    return 0;
+}
+
+function cellClass(c: Cell): string {
+    return [
+        (c.num ?? false) ? "num" : "",
+        (c.mono ?? false) ? "mono" : "",
+        (c.bold ?? false) ? "lb-best" : "",
+        (c.muted ?? false) ? "muted" : "",
+        (c.wide ?? false) ? "c-wide" : "",
+        (c.barPct ?? -1) >= 0 ? "lb-metric" : "",
+        tintClass(c.tint)
+    ].filter(s => s !== "").join(" ");
+}
+
+function rowClass(r: Row): string {
+    return [
+        "lb-row",
+        (r.muted ?? false) ? "lb-muted" : "",
+        (r.current ?? false) ? "lb-row-current" : "",
+        (r.groupStart ?? false) ? "lb-grp" : ""
+    ].filter(s => s !== "").join(" ");
+}
+
+function hasDetail(r: Row): bool {
+    return (r.detailText ?? "") !== "" || (r.detailCode ?? "") !== "";
+}
+</script>
+
+<template fn="badge(b: Badge)" export>
+    <span class={badgeClass(b.kind)} title={b.title ?? ""}>{b.text}</span>
+</template>
+
+<template fn="pageHead(title: string, subtitle: string, note: string)" export>
+    <header class="lb-head">
+        <h1>{title}</h1>
+        <p if={subtitle !== "" || note !== ""} class="lb-disclosure">
+            <span if={subtitle !== ""}>{subtitle}</span>
+            <span if={note !== ""} class="lb-default-note">{(subtitle !== "" ? " · " : "") + note}</span>
+        </p>
+    </header>
+</template>
+
+<template fn="subnav(tabs: Vec<Tab>, active: string, label: string)" export>
+    <div class="gb-subnav-wrap lb-inline-subnav">
+        <nav class="gb-subnav" aria-label={label}>
+            <a each={t of tabs} class={active === t.key ? "gb-sublink active" : "gb-sublink"} aria-current={active === t.key ? "page" : "false"} href={t.href} data-keep-scroll="">
+                <span>{t.label}</span>
+                <span if={(t.count ?? "") !== ""} class="lb-tab-count">{t.count!}</span>
+            </a>
+        </nav>
+    </div>
+</template>
+
+<template fn="switchBar(tabs: Vec<Tab>, active: string, label: string)" export>
+    <div class="lb-metric-tabs" role="group" aria-label={label}>
+        <a each={t of tabs} class={active === t.key ? "lb-mtab active" : "lb-mtab"} aria-current={active === t.key ? "page" : "false"} href={t.href} data-keep-scroll="">{t.label}</a>
+    </div>
+</template>
+
+<template fn="dataTable(cols: Vec<Col>, rows: Vec<Row>, label: string)" export>
+    <template const={hdrIdx = rowHeaderIndex(cols)}/>
+    <div class="lb-table-wrap scrollx">
+        <table class="lb-table" aria-label={label}>
+            <thead>
+                <tr>
+                    <template each={c of cols}>
+                        <th if={(c.sortHref ?? "") !== ""} scope="col" class={((c.num ?? false) ? "num" : "") + ((c.wide ?? false) ? " c-wide" : "")} aria-sort={colAriaSort(c.sortDir)} title={c.title ?? ""}>
+                            <a class={(c.sortDir ?? "") !== "" ? "lb-th-sort active" : "lb-th-sort"} href={c.sortHref!} data-keep-scroll="">
+                                <span>{c.label + colSortArrow(c.sortDir)}</span>
+                                <span if={(c.unit ?? "") !== ""} class="lb-th-unit">{c.unit!}</span>
+                            </a>
+                        </th>
+                        <th if={(c.sortHref ?? "") === ""} scope="col" class={((c.num ?? false) ? "num" : "") + ((c.wide ?? false) ? " c-wide" : "")} title={c.title ?? ""}>
+                            <span>{c.label}</span>
+                            <span if={(c.unit ?? "") !== ""} class="lb-th-unit">{c.unit!}</span>
+                        </th>
+                    </template>
+                </tr>
+            </thead>
+            <tbody>
+                <template each={r of rows}>
+                    <tr if={(r.divider ?? "") !== ""} data-k={r.id} class="lb-divider">
+                        <td colspan={string(cols.length)}>{r.divider!}</td>
+                    </tr>
+                    <tr if={(r.divider ?? "") === ""} data-k={r.id} class={rowClass(r)}>
+                        <template each={c, ci of r.cells}>
+                            <th if={ci === hdrIdx} scope="row" class={"lb-eng-cell " + cellClass(c)} title={c.title ?? ""}>
+                                <div class="lb-eng-line">
+                                    <a if={(c.href ?? "") !== ""} class="lb-eng-name" href={c.href!}>{c.text}</a>
+                                    <span if={(c.href ?? "") === ""} class={(c.bold ?? false) ? "lb-eng-name" : ""}>{c.text}</span>
+                                    <span if={(c.sub ?? "") !== ""} class="lb-ver mono">{c.sub!}</span>
+                                    <template each={b of (c.badges ?? [])}>{badge(b)}</template>
+                                    <details if={hasDetail(r)} class="lb-exp">
+                                        <summary aria-label={"Details for " + c.text} title={r.detailTitle ?? "Details"}>▸</summary>
+                                        <div class="lb-drawer">
+                                            <p if={(r.detailText ?? "") !== ""} class="lb-drawer-notes">{r.detailText!}</p>
+                                            <div if={(r.detailCode ?? "") !== ""} class="lb-drawer-cmd"><code class="mono">{r.detailCode!}</code><button type="button" class="ui-button sm lb-copy-inline" data-copy-prev="">Copy</button></div>
+                                            <div if={(r.detailHref ?? "") !== ""} class="lb-drawer-links"><a href={r.detailHref!}>{r.detailLinkLabel ?? "Details →"}</a></div>
+                                        </div>
+                                    </details>
+                                </div>
+                            </th>
+                            <td if={ci !== hdrIdx} class={cellClass(c)} title={c.title ?? ""}>
+                                <a if={c.text !== "" && (c.href ?? "") !== ""} class="lb-val" href={c.href!}>{c.text}</a>
+                                <span if={c.text !== "" && (c.href ?? "") === ""} class="lb-val">{c.text}</span>
+                                <span if={(c.sub ?? "") !== ""} class="lb-wl-sub">{c.sub!}</span>
+                                <template each={b of (c.badges ?? [])}>{badge(b)}</template>
+                                <span if={(c.barPct ?? -1) >= 0} class="lb-bar" aria-hidden="true"><i style={`--fill: ${c.barPct!}%`}></i></span>
+                            </td>
+                        </template>
+                    </tr>
+                </template>
+            </tbody>
+        </table>
+    </div>
+</template>
+
+<template fn="lineChart(width: i64, height: i64, left: i64, right: i64, top: i64, bottom: i64, xAxis: ChartAxis, yAxis: ChartAxis, series: Vec<ChartSeries>, frontierPath: string, ariaLabel: string)" export>
+    <section class="lb-pareto-card ui-card">
+        <div class="in">
+            <svg class="lb-pareto-svg" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={ariaLabel}>
+                <g each={t of yAxis.ticks}>
+                    <line class="c-grid" x1={string(left)} y1={string(t.at)} x2={string(right)} y2={string(t.at)}/>
+                    <text class="c-tick" x={string(left - 8)} y={string(t.at + 4)} text-anchor="end">{t.text}</text>
+                </g>
+                <g each={t of xAxis.ticks}>
+                    <line class="c-grid" x1={string(t.at)} y1={string(top)} x2={string(t.at)} y2={string(bottom)}/>
+                    <text class="c-tick" x={string(t.at)} y={string(bottom + 18)} text-anchor="middle">{t.text}</text>
+                </g>
+                <text class="lb-axis-title" x={string((left + right) / 2)} y={string(bottom + 44)} text-anchor="middle">{xAxis.label}</text>
+                <text class="lb-axis-title" x="16" y={string((top + bottom) / 2)} text-anchor="middle" transform={`rotate(-90 16 ${(top + bottom) / 2})`}>{yAxis.label}</text>
+                <path if={frontierPath !== ""} class="lb-frontier-path" d={frontierPath} fill="none"/>
+                <g each={s of series} class={`c-line c-s${chartSlot(s.slot)}${s.dashed ? " c-quoted" : ""}`}>
+                    <path d={s.path} fill="none"/>
+                    <template each={pt of s.points}>
+                        <a if={(pt.href ?? "") !== ""} href={pt.href!}>
+                            <title>{pt.title}</title>
+                            <circle class="c-hit" cx={string(pt.x)} cy={string(pt.y)} r="12"/>
+                            <circle if={pt.frontier} class="lb-dot-frontier" cx={string(pt.x)} cy={string(pt.y)} r="8"/>
+                            <circle class="c-dot" cx={string(pt.x)} cy={string(pt.y)} r="4.5"/>
+                            <text if={pt.label !== ""} class="lb-pt-c" x={string(pt.x)} y={string(pt.y - 9)} text-anchor="middle">{pt.label}</text>
+                        </a>
+                        <g if={(pt.href ?? "") === ""}>
+                            <title>{pt.title}</title>
+                            <circle class="c-hit" cx={string(pt.x)} cy={string(pt.y)} r="12"/>
+                            <circle if={pt.frontier} class="lb-dot-frontier" cx={string(pt.x)} cy={string(pt.y)} r="8"/>
+                            <circle class="c-dot" cx={string(pt.x)} cy={string(pt.y)} r="4.5"/>
+                            <text if={pt.label !== ""} class="lb-pt-c" x={string(pt.x)} y={string(pt.y - 9)} text-anchor="middle">{pt.label}</text>
+                        </g>
+                    </template>
+                </g>
+                <text each={s of series} class="c-end" x={string(s.labelX)} y={string(s.labelY + 4)}>{s.name}</text>
+            </svg>
+            <div class="c-legend">
+                <span each={s of series}><i class={`c-s${chartSlot(s.slot)}${s.dashed ? " c-dashed" : ""}`}></i>{s.name}<span class="muted">{s.setup !== "" ? " " + s.setup : ""}{s.dashed ? ` (${s.dashedNote ?? "dashed"})` : ""}</span></span>
+                <span if={frontierPath !== ""}><i class="lb-frontier-swatch"></i>Pareto frontier</span>
+            </div>
+        </div>
+    </section>
+</template>
