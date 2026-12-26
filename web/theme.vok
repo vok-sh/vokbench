@@ -802,16 +802,32 @@ code, pre, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-
 @media (max-width: 768px) {
   .lb-inline-subnav { margin: 0 0 12px; }
   .gb-util-link { display: none; }
+  /* One row: the repository and the text of the account button are in the menu or clear without it. */
+  .gb-nav-right { flex-wrap: nowrap; flex-shrink: 0; }
+  .gb-star-badge, .gb-gh-btn .gb-gh-icon { display: none; }
+  .gb-nav-right > a, .gb-nav-right > button { min-height: 36px; height: 36px; box-sizing: border-box; }
+  .gb-menu-btn { width: 36px; align-items: center; justify-content: center; padding: 0; }
   .gb-subnav { padding: 0 12px; }
   .gb-sublink { padding: 7px 9px; font-size: 12px; }
-  .lb-filter-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
-  .lb-f-model, .lb-f-gpu, .lb-f-actions { grid-column: 1 / -1; }
+  /* Three rows: the model; the GPU and the other filters; workload, concurrency and quantization. */
+  .lb-filter-row { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; }
+  .lb-f { grid-column: span 2; order: 3; }
+  .lb-f-model { grid-column: 1 / -1; order: 1; }
+  .lb-f-gpu { grid-column: span 4; order: 1; }
+  .lb-f-actions { grid-column: span 2; order: 2; align-self: end; margin-left: 0; }
+  .lb-filter-row:not(:has(.lb-f-gpu)) .lb-f-actions { grid-column: 1 / -1; order: 4; }
+  .lb-more-wrap { position: static; flex: 1 1 auto; }
+  .lb-filters .lb-more-btn { width: 100%; height: 38px; min-height: 38px; padding: 0 6px; justify-content: center; }
+  .lb-copy-url, .lb-f-actions > a { display: none; }
   .lb-filters select, .lb-filters input[type="search"] { font-size: 16px; height: 38px; }
-  .lb-more-panel { position: static; width: 100%; margin-top: 8px; grid-template-columns: 1fr; box-shadow: none; }
+  .lb-more-panel { width: calc(100vw - 46px); grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .lb-more-panel .lb-f { grid-column: auto; order: 0; }
+  .lb-more-panel .lb-f-search { grid-column: 1 / -1; }
   .lb-more-check { grid-column: auto; }
   .lb-phone-sub { display: block; }
+  .lb-phone-sub a { white-space: nowrap; }
   .lb-eng-cell { min-width: 0; }
-  .lb-ver { max-width: 84px; }
+  .lb-ver { max-width: 64px; }
   .lb-table thead th { white-space: normal; }
   .lb-table tbody tr.lb-row td, .lb-table tbody tr.lb-row th { padding: 7px 5px; }
   .lb-setup-table th { width: 42%; }

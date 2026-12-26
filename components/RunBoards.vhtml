@@ -519,13 +519,13 @@ function rowDetailMeta(v: RunView, cols: TableCols): string {
                 <span>GPU</span>
                 <select name="gpu" data-send="" aria-label="GPU">
                     <option value={x.lock === "" && f.model === "" ? "all" : ""} selected={f.gpu === ""}>All GPUs</option>
-                    <option each={g of meta.gpus} value={g.key} selected={g.key === f.gpu}>{g.label}</option>
+                    <option each={g of meta.gpus} value={g.key} selected={g.key === f.gpu}>{g.label.startsWith("NVIDIA ") ? g.label.slice(7) : g.label}</option>
                 </select>
             </label>
             <label if={f.view !== "pareto"} class="lb-f lb-f-wl">
                 <span>Workload</span>
                 <select name="workload" data-send="" aria-label="Workload">
-                    <option value="" selected={f.workload === ""}>All workloads</option>
+                    <option value="" selected={f.workload === ""}>All</option>
                     <option each={c of workloadCategories()} value={c.id} selected={c.id === f.workload}>{c.label}</option>
                     <option if={f.workload !== "" && !isKnownCategory(f.workload)} value={f.workload} selected={true}>{workloadLabel(f.workload)}</option>
                 </select>
