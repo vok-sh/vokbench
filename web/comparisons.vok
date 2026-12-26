@@ -1196,6 +1196,7 @@ export function languageView(held: Held, slug: string, rawFlags: string, openGro
         expandAllLabel: openGroup === "all" ? "Collapse all" : "Expand all 50 programs",
         notes: [
             "Measured by the makers of Vok on one machine. We wrote the Vok programs (github.com/vok-sh/vok/tree/main/bench/compiler/langarena); Rust, C and Goose come from LangArena (commit c5eec9f). An expert could optimize programs in any language.",
+            "Not every Vok program is written like the others yet: Game of Life, Maze, the neural net and the calculator keep their objects in one array, where the reference programs link single objects. This can favour Vok. We are rewriting them and will measure again.",
             "Vok's release binaries dispatch AVX2/AVX-512 kernels at startup; default C and Rust target baseline x86-64 (switch to Best flags for -march=native and LTO on C and Rust; Goose stays at -O2).",
             `Total (s) is the median of 5 per-round totals; group rows sum per-program medians (so the 10 group sums differ slightly from Total). Wins count strictly fastest programs (${tieCount} exact ties excluded).`,
             "Several tasks test ecosystem libraries (JSON, Base64, CSV, regex) or allocators/GC as much as code generation; Total (s) weights long programs more heavily than short ones."
