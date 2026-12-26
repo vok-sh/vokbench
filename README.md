@@ -11,7 +11,7 @@ The site is one program, written in Vok.
 
 ## What is on it
 
-- **Comparisons** (`/compare/...`): each is one run of `vok bench` on one machine, at least three times for each product, with the day, the machine, the versions and the command. What nobody measured says "not measured", never 0. A comparison without such a run is not on the site.
+- **Databases, Languages, and Web** (`/databases/...`, `/languages/...`, `/web/...`, with `/compare/*` redirecting): each is one run of `vok bench` on one machine, at least three times for each product, with the day, the machine, the versions and the command. Unmeasured systems are omitted and failed runs are labeled explicitly; a comparison without a complete run is not on the site.
 - **LLM Leaderboard** (`/`): choose a model and a GPU. Runs are ranked only against runs of the same model, GPU, workload, and concurrency, and only when the signed tool measured it with version, quantization, and command recorded. The same page shows throughput vs latency across concurrency levels and a GPU × engine matrix. Unranked runs appear muted below a divider with their reason. Each view discloses how many runs come from the makers of Vok.
 - **Pages** for each model, engine, GPU, and contributor, and one for each run.
 - **Submit** (`/submit`): sign in with GitHub and use `vok bench`. Nobody types a number. The site sends live challenges and checks that tokens, timings, and rates agree.
@@ -83,7 +83,10 @@ vokbench/
 │   ├── _error.vhtml       # Custom 500 error page
 │   ├── 404.vhtml          # Custom 404 page
 │   ├── index.vhtml        # The LLM leaderboard (/)
-│   ├── compare/           # Comparisons (/compare/KEY)
+│   ├── databases/         # Database benchmarks (/databases/{clickbench,tpch,ssb,olap,records,kv,search,pgbench})
+│   ├── languages/         # Language & runtime benchmarks (/languages/{langarena,tasks})
+│   ├── web/               # Web server & framework benchmarks (/web/{http,frameworks})
+│   ├── compare/           # Legacy comparison routes (308 redirects to area pages)
 │   ├── llm.vhtml          # Redirects 308 to /
 │   ├── advisor.vok        # Legacy advisor route: redirects 308 to /
 │   ├── methodology.vhtml  # Methodology, formulas, and REST API (/methodology)
