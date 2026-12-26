@@ -442,6 +442,8 @@ function fmtUnitVal(unit: string, value: f64): string {
     return Text.fixed(value, value >= 10.0 ? 1 : 2);
 }
 
+function plain(s: string): string { return s.replaceAll("`", ""); }
+
 /** Builds a clean ClickBench-style AreaPage for a single-table CPU suite (`db/kv`, `db/search`, `db/pgbench`, `runtime/tasks`).
  * APART names a subject that does other work than the rest: its values stand last, without a tint, a win or a rank. BY_MEAN
  * ranks by the geometric mean over the metrics that every ranked subject has, else the first counted metric leads. ASIDE
@@ -462,13 +464,15 @@ function singleSuiteView(held: Held, area: string, slug: string, suiteId: string
     if (ranked.length < 2) { return undefined; }
     const meta = measuredOf(record!, present, "");
     let logs = new Map<string, f64>();
+    let haveCount = new Map<string, i64>();
     let shared: i64 = 0;
     const counted = present.filter(row => !aside.includes(row.item.id));
     if (counted.length === 0) { return undefined; }
     let wins = new Map<string, i64>();
-    for (const sid of subjectIds) { wins.set(sid, 0); }
-    let matrixRows: Vec<QueryLine> = [];
-    for (const [idx, row] of present.entries()) {
+    for (const sid of subjectIds) { wins.set(sid, 0); haveCount.set(sid, 0); }
+
+    // Pre-pass: compute wins, geomean logs, and present counts so summary and matrix share the same ranked column order.
+    for (const row of present) {
         const higher = row.item.better === "higher";
         let best = -1.0;
         for (const sid of ranked) {
@@ -483,30 +487,63 @@ function singleSuiteView(held: Held, area: string, slug: string, suiteId: string
         for (const sid of ranked) {
             const v = row.values.find(e => e.subject === sid);
             if (v !== undefined && best > 0.0) {
+                if (counts) { haveCount.set(sid, (haveCount.get(sid) ?? 0) + 1); }
                 const rel = higher ? best / v!.value : v!.value / best;
                 if (rel <= 1.0001) { winners.push(sid); }
                 if (inAll) { logs.set(sid, (logs.get(sid) ?? 0.0) + Math.log(rel)); }
             }
         }
         if (counts && winners.length === 1) { wins.set(winners[0], (wins.get(winners[0]) ?? 0) + 1); }
-        const cells: Vec<TintedCell> = subjectIds.map((sid): TintedCell => {
+    }
+
+    const leadRow = counted[0];
+    const leadHigher = leadRow.item.better === "higher";
+    const meanOf = (sid: string): f64 => shared > 0 ? Math.exp((logs.get(sid) ?? 0.0) / f64(shared)) : 1.0;
+    const leadValOf = (sid: string): f64 => leadRow.values.find(e => e.subject === sid)?.value ?? (leadHigher ? -1.0 : 1e18);
+    let order = ranked.slice(0, ranked.length);
+    if (byMean) {
+        order.sort((a, b) => meanOf(a) < meanOf(b));
+    } else {
+        order.sort((a, b) => leadHigher ? leadValOf(a) > leadValOf(b) : leadValOf(a) < leadValOf(b));
+    }
+    if (order.length < subjectIds.length) { order.push(apart); }
+
+    const hasHigher = counted.some(r => r.item.better === "higher");
+    const hasLower = counted.some(r => r.item.better === "lower");
+    const mixedDir = hasHigher && hasLower;
+    let matrixRows: Vec<QueryLine> = [];
+    for (const [idx, row] of present.entries()) {
+        const higher = row.item.better === "higher";
+        let best = -1.0;
+        for (const sid of ranked) {
             const v = row.values.find(e => e.subject === sid);
-            if (v === undefined) { return { text: "—", tone: "", tip: "", width: 0 }; }
-            if (sid === apart) { return { text: fmtUnitVal(row.item.unit, v!.value), tone: "", tip: "Another program: not ranked", width: 0 }; }
+            if (v === undefined || v!.value <= 0.0) { continue; }
+            if (best < 0.0 || (higher ? v!.value > best : v!.value < best)) { best = v!.value; }
+        }
+        const counts = !aside.includes(row.item.id);
+        const cells: Vec<TintedCell> = order.map((sid): TintedCell => {
+            const v = row.values.find(e => e.subject === sid);
+            if (v === undefined) {
+                const failedBun = suiteId === "app/frameworks" && sid === "bun";
+                return { text: failedBun ? "failed" : "—", tone: "", tip: failedBun ? "Bun 1.5.0 Fastify+PostgreSQL app failed at startup (see Notes)" : "", width: 0 };
+            }
+            if (sid === apart) { return { text: fmtUnitVal(row.item.unit, v!.value), tone: "", tip: "Unranked reference server (not one of the JS apps)", width: 0 }; }
             if (!counts) { return { text: fmtUnitVal(row.item.unit, v!.value), tone: "", tip: "Not the same work: not counted (see Notes)", width: 0 }; }
             const rel = best > 0.0 && v!.value > 0.0 ? (higher ? best / v!.value : v!.value / best) : 1.0;
             return { text: fmtUnitVal(row.item.unit, v!.value), tone: ratioTone(rel), tip: `${fmtRatio(rel)} of best (${row.item.unit})`, width: 0 };
         });
         let ratio = "—";
-        if (subjectIds.length === 2) {
-            const a = row.values.find(e => e.subject === subjectIds[0]);
-            const b = row.values.find(e => e.subject === subjectIds[1]);
+        if (order.length === 2 && counts) {
+            const firstId = subjectIds[0];
+            const secondId = subjectIds[1];
+            const a = row.values.find(e => e.subject === firstId);
+            const b = row.values.find(e => e.subject === secondId);
             if (a !== undefined && b !== undefined && a!.value > 0.0 && b!.value > 0.0) {
-                ratio = fmtRatio(a!.value / b!.value);
+                ratio = fmtRatio(mixedDir ? (higher ? a!.value / b!.value : b!.value / a!.value) : a!.value / b!.value);
             }
         }
         const group = record!.groups.length > 1 ? record!.groups.find(g => row.item.id.startsWith(`${g.id}-`))?.title ?? "" : "";
-        const label = group !== "" ? `${group}: ${row.item.title}` : row.item.title;
+        const label = plain(group !== "" ? `${group}: ${row.item.title}` : row.item.title);
         matrixRows.push({
             code: `${idx + 1}`,
             label: `${label} (${row.item.unit} ${higher ? "↑" : "↓"})${counts ? "" : ", not counted"}`,
@@ -516,27 +553,28 @@ function singleSuiteView(held: Held, area: string, slug: string, suiteId: string
             ratio
         });
     }
-    const leadRow = counted[0];
-    const leadHigher = leadRow.item.better === "higher";
     let leadBest = -1.0;
+    let meanBest = -1.0;
     for (const sid of ranked) {
         const v = leadRow.values.find(e => e.subject === sid);
         if (v !== undefined && v!.value > 0.0 && (leadBest < 0.0 || (leadHigher ? v!.value > leadBest : v!.value < leadBest))) { leadBest = v!.value; }
+        const m = meanOf(sid);
+        if (m > 0.0 && (meanBest < 0.0 || m < meanBest)) { meanBest = m; }
     }
-    const meanOf = (sid: string): f64 => shared > 0 ? Math.exp((logs.get(sid) ?? 0.0) / f64(shared)) : 1.0;
-    let order = ranked.slice(0, ranked.length);
-    if (byMean) { order.sort((a, b) => meanOf(a) < meanOf(b)); }
-    if (order.length < subjectIds.length) { order.push(apart); }
     let summaryRows: Vec<SummaryRow> = order.map((sid): SummaryRow => {
         const name = subjectNames.get(sid) ?? sid;
         const ver = versionOf(present, sid, name);
         const lv = leadRow.values.find(e => e.subject === sid);
         const lRel = lv !== undefined && leadBest > 0.0 && lv!.value > 0.0 ? (leadHigher ? leadBest / lv!.value : lv!.value / leadBest) : 1.0;
         const w = wins.get(sid) ?? 0;
+        const have = haveCount.get(sid) ?? 0;
+        const m = meanOf(sid);
+        const mNorm = meanBest > 0.0 ? m / meanBest : 1.0;
+        const mText = have < counted.length ? `${fmtRatio(m)} (${have}/${counted.length})` : fmtRatio(m);
         const lead: TintedCell = byMean
-            ? { text: fmtRatio(meanOf(sid)), tone: ratioTone(meanOf(sid)), tip: `Over the ${shared} metrics that all have`, width: 0 }
+            ? { text: mText, tone: ratioTone(mNorm), tip: `Un-normalized geomean vs best per test over the ${shared} metrics all ranked systems have`, width: 0 }
             : { text: lv === undefined ? "—" : fmtUnitVal(leadRow.item.unit, lv!.value), tone: ratioTone(lRel), tip: `${fmtRatio(lRel)} of best`, width: 0 };
-        const none: TintedCell = { text: "not ranked", tone: "", tip: "Another program", width: 0 };
+        const none: TintedCell = { text: "not ranked", tone: "", tip: "Unranked reference server", width: 0 };
         return {
             name,
             version: shortVersion(ver.text, name),
@@ -548,26 +586,41 @@ function singleSuiteView(held: Held, area: string, slug: string, suiteId: string
             ]
         };
     });
-    let allNotes = notes.slice(0, notes.length);
-    if (record!.groups.length === 1 && record!.groups[0].method !== "") { allNotes.push(record!.groups[0].method); }
+    let allNotes = notes.map(plain);
+    if (record!.groups.length === 1 && record!.groups[0].method !== "") {
+        let methodText = plain(record!.groups[0].method);
+        if (suiteId === "db/search") {
+            methodText = methodText
+                .replace("The core row", "Query without SQL")
+                .replace("the other keyboard layout", "wrong keyboard layouts (e.g. Cyrillic/Latin switch)");
+        }
+        if (suiteId === "runtime/tasks") {
+            methodText = methodText.replace("as a Vok World runs its tasks", "matching Vok's single-threaded task scheduler");
+        }
+        allNotes.push(methodText);
+    }
+    const runCount = present[0].values.length > 0 ? (present[0].values[0].runs?.length ?? 0) : 0;
+    const runsLabel = runCount > 1 ? `Median of ${runCount} runs` : meta.runs;
+    const ratioFirst = subjectNames.get(subjectIds[0]) ?? subjectIds[0];
+    const ratioSecond = subjectIds.length > 1 ? (subjectNames.get(subjectIds[1]) ?? subjectIds[1]) : "";
     return {
         area,
         slug,
         title,
-        setup: `${meta.machine} · ${meta.date} · ${meta.runs}`,
+        setup: `${meta.machine} · ${meta.date} · ${runsLabel}`,
         tabs,
         switches: [],
         switchLabel: "",
         entityHead: area === "languages" ? "Runtime" : "System",
         versionHead: "Version",
-        summaryHeads: [byMean ? "Geomean (× best)" : `${leadRow.item.title} (${leadRow.item.unit})`, `Wins (of ${counted.length})`],
+        summaryHeads: [byMean ? "Geomean (× best)" : `${plain(leadRow.item.title)} (${leadRow.item.unit})`, `Wins (of ${counted.length})`],
         summaryRows,
         matrixTitle: `All ${present.length} metrics (↑ higher is better, ↓ lower is better)`,
         matrixFirstHead: "Metric",
-        matrixRatioHead: subjectIds.length === 2 ? `${subjectNames.get(subjectIds[0]) ?? subjectIds[0]} / ${subjectNames.get(subjectIds[1]) ?? subjectIds[1]}` : "Ratio",
-        matrixRatioTip: "",
-        matrixSystems: subjectIds.map(id => subjectNames.get(id) ?? id),
-        matrixHasRatio: subjectIds.length === 2,
+        matrixRatioHead: order.length === 2 ? (mixedDir ? `${ratioFirst} speed (× ${ratioSecond})` : `${ratioFirst} / ${ratioSecond}`) : "Ratio",
+        matrixRatioTip: order.length === 2 ? (mixedDir ? `>1.00× = ${ratioFirst} faster` : (hasHigher ? `>1.00× = ${ratioFirst} faster` : `<1.00× = ${ratioFirst} faster`)) : "",
+        matrixSystems: order.map(id => id === apart ? `${subjectNames.get(id) ?? id} (unranked)` : (subjectNames.get(id) ?? id)),
+        matrixHasRatio: order.length === 2,
         matrixRows,
         groups: [],
         expandAllHref: "",
@@ -965,7 +1018,7 @@ export function databaseView(held: Held, slug: string, rawMode: string): Option<
     const notes: Vec<string> = isRecords ? [
         "Measured by the makers of Vok on one machine; VokDB is one of the systems tested.",
         "VokDB uses typed in-process API calls (five batches of 200,000 for load); DuckDB runs via the duckdb CLI executing SQL strings and writing CSV to stdout (bench/db/records/duck.vok) and generates the 1M rows in SQL (range(1000000)).",
-        "DuckDB's .timer reports whole milliseconds (under 0.5 ms prints as 0, shown as \"<1\"); 1,000-statement loops are bracketed with epoch_ns(get_current_timestamp()). Operations under 5 ms and `open` (DuckDB CLI startup not counted) are excluded from Wins."
+        "DuckDB's .timer reports whole milliseconds (under 0.5 ms prints as 0, shown as \"<1\"); 1,000-statement loops are bracketed with epoch_ns(get_current_timestamp()). Operations under 5 ms and open (DuckDB CLI startup not counted) are excluded from Wins."
     ] : (slug === "olap" ? [
         "Measured by the makers of Vok on one machine; VokDB is one of the systems tested. ClickHouse and other engines are not included here.",
         "Both engines run the same 6 SQL queries over 10M in-memory fact rows and 100k dimension rows (bench/db/roofline/run.vok), timed in whole milliseconds via timing.vok.",

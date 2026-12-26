@@ -808,6 +808,7 @@ code, pre, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-
   .gb-nav-right > a, .gb-nav-right > button { min-height: 36px; height: 36px; box-sizing: border-box; }
   .gb-menu-btn { width: 36px; align-items: center; justify-content: center; padding: 0; }
   .gb-subnav { padding: 0 12px; }
+  .lb-inline-subnav .gb-subnav { flex-wrap: wrap; }
   .gb-sublink { padding: 7px 9px; font-size: 12px; }
   /* Three rows: the model; the GPU and the other filters; workload, concurrency and quantization. */
   .lb-filter-row { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; }

@@ -1402,22 +1402,36 @@ test("newly measured 0.6.1 suites (kv, search, pgbench, tasks, http, frameworks)
             docs.set(parsed.suite, parsed);
         }
         const get = (path: string): Http.Response => ctx.answer(Request("GET", path, [], b""));
-        const retired = ["not measured", "the shop", "page-view"];
+        const retired = ["not measured", "the shop", "page-view", "The core row", "Vok World"];
         const routes = ["/databases/kv", "/databases/search", "/databases/pgbench", "/languages/tasks", "/web", "/web/http", "/web/frameworks"];
         for (const p of routes) {
             const res = get(p);
             expect(res.status).toBe(200);
             const html = string(res.body);
             for (const bad of retired) { expect(`${p} !${bad}=${!html.includes(bad)}`).toBe(`${p} !${bad}=true`); }
+            // No raw Markdown backticks in rendered metric names or notes (repeat command lives inside <code>).
+            const withoutCode = html.split("<details")[0];
+            expect(`${p} !backtick=${!withoutCode.includes("`")}`).toBe(`${p} !backtick=true`);
         }
         expect(string(get("/languages/tasks").body).includes("tokio 1.55.0")).toBe(true);
         expect(string(get("/web/frameworks").body).includes("not ranked")).toBe(true);
+        expect(string(get("/web/frameworks").body).includes("Vok native (unranked)")).toBe(true);
+        expect(string(get("/web/frameworks").body).includes("(14/18)")).toBe(true);
         expect(Comparisons.menu(tableCtx(ctx))!.some(l => l.key === "web" && l.href === "/web")).toBe(true);
 
         const held = Comparisons.loadHeld(tableCtx(ctx))!;
+        // Summary tables rank the winner first on every suite (never pinning Vok first when it loses).
+        expect(Comparisons.databaseView(held, "kv", "")!.summaryRows[0].name).toBe("Redis");
+        expect(Comparisons.databaseView(held, "search", "")!.summaryRows[0].name).toBe("Tantivy");
+        expect(Comparisons.databaseView(held, "pgbench", "")!.summaryRows[0].name).toBe("PostgreSQL");
+        expect(Comparisons.languageView(held, "tasks", "", "")!.summaryRows[0].name).toBe("Rust (Tokio)");
+        // Uncounted rows on search show "—" in the ratio column.
+        const searchPage = Comparisons.databaseView(held, "search", "")!;
+        expect(searchPage.matrixRows[0].ratio).toBe("—");
+        expect(searchPage.matrixRows[3].ratio).toBe("—");
         const pages: Vec<{ suite: string; page: Comparisons.AreaPage; }> = [
             { suite: "db/kv", page: Comparisons.databaseView(held, "kv", "")! },
-            { suite: "db/search", page: Comparisons.databaseView(held, "search", "")! },
+            { suite: "db/search", page: searchPage },
             { suite: "db/pgbench", page: Comparisons.databaseView(held, "pgbench", "")! },
             { suite: "runtime/tasks", page: Comparisons.languageView(held, "tasks", "", "")! },
             { suite: "app/http", page: Comparisons.webView(held, "http")! },
@@ -1434,9 +1448,10 @@ test("newly measured 0.6.1 suites (kv, search, pgbench, tasks, http, frameworks)
             for (const [ri, srcRow] of src.rows.entries()) {
                 const shown = each.page.matrixRows[ri];
                 for (const [ci, colName] of each.page.matrixSystems.entries()) {
-                    const sid = nameToId.get(colName)!;
+                    const cleanCol = colName.withoutSuffix(" (unranked)");
+                    const sid = nameToId.get(cleanCol)!;
                     const val = srcRow.values.find(v => v.subject === sid);
-                    if (val === undefined) { expect(shown.cells[ci].text).toBe("—"); }
+                    if (val === undefined) { expect(shown.cells[ci].text === "—" || shown.cells[ci].text === "failed").toBe(true); }
                     else { expect(shown.cells[ci].text !== "" && shown.cells[ci].text !== "—").toBe(true); }
                 }
             }
