@@ -100,12 +100,19 @@ test("vok bench measures a server, sends the run as its document, and a second r
                         }
                     }
                     Task.sleep(bodyText.includes("35B MoE") ? 500 : 12);
-                    const sse = [
-                        `data: {"id":"cmpl-1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":${JSON.stringify(reply)}}}]}`,
-                        `data: {"id":"cmpl-1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":32,"completion_tokens":4,"total_tokens":36}}`,
-                        `data: [DONE]`,
-                        ""
-                    ].join("\n\n");
+                    const splitAt = reply.byteLength > 1 ? 1 : 0;
+                    const firstPart = splitAt > 0 ? reply.byteSlice(0, splitAt) : reply;
+                    const restPart = splitAt > 0 ? reply.byteSlice(splitAt, reply.byteLength) : "";
+                    let chunks: Vec<string> = [
+                        `data: {"id":"cmpl-1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":${JSON.stringify(firstPart)}}}]}`,
+                    ];
+                    if (restPart !== "") {
+                        chunks.push(`data: {"id":"cmpl-1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":${JSON.stringify(restPart)}}}]}`);
+                    }
+                    chunks.push(`data: {"id":"cmpl-1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":32,"completion_tokens":4,"total_tokens":36}}`);
+                    chunks.push(`data: [DONE]`);
+                    chunks.push("");
+                    const sse = chunks.join("\n\n");
                     return {
                         status: 200,
                         headers: [Header("content-type", "text/event-stream")],
