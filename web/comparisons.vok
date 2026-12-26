@@ -442,8 +442,11 @@ function fmtUnitVal(unit: string, value: f64): string {
     return Text.fixed(value, value >= 10.0 ? 1 : 2);
 }
 
-/** Builds a clean ClickBench-style AreaPage for a single-table CPU suite (`db/kv`, `db/search`, `db/pgbench`, `runtime/tasks`). */
-function singleSuiteView(held: Held, area: string, slug: string, suiteId: string, title: string, tabs: Vec<AreaTab>, sourceLink: string, notes: Vec<string>): Option<AreaPage> {
+/** Builds a clean ClickBench-style AreaPage for a single-table CPU suite (`db/kv`, `db/search`, `db/pgbench`, `runtime/tasks`).
+ * APART names a subject that does other work than the rest: its values stand last, without a tint, a win or a rank. BY_MEAN
+ * ranks by the geometric mean over the metrics that every ranked subject has, else the first counted metric leads. ASIDE
+ * names the metrics that are shown and do not count: the systems did not do the same work there. */
+function singleSuiteView(held: Held, area: string, slug: string, suiteId: string, title: string, tabs: Vec<AreaTab>, sourceLink: string, notes: Vec<string>, apart: string = "", byMean: bool = false, aside: Vec<string> = []): Option<AreaPage> {
     const record = held.get(suiteId);
     if (!isSuiteSound(record)) { return undefined; }
     const present = record!.rows.filter(r => complete(record!, r));
@@ -454,31 +457,43 @@ function singleSuiteView(held: Held, area: string, slug: string, suiteId: string
         subjectNames.set(s.id, s.name);
         if (present.some(r => r.values.some(v => v.subject === s.id))) { subjectIds.push(s.id); }
     }
-    if (subjectIds.length < 2) { return undefined; }
+    if (apart !== "" && subjectIds.includes(apart)) { subjectIds = [...subjectIds.filter(id => id !== apart), apart]; }
+    const ranked = subjectIds.filter(id => id !== apart);
+    if (ranked.length < 2) { return undefined; }
     const meta = measuredOf(record!, present, "");
+    let logs = new Map<string, f64>();
+    let shared: i64 = 0;
+    const counted = present.filter(row => !aside.includes(row.item.id));
+    if (counted.length === 0) { return undefined; }
     let wins = new Map<string, i64>();
     for (const sid of subjectIds) { wins.set(sid, 0); }
     let matrixRows: Vec<QueryLine> = [];
     for (const [idx, row] of present.entries()) {
         const higher = row.item.better === "higher";
         let best = -1.0;
-        for (const sid of subjectIds) {
+        for (const sid of ranked) {
             const v = row.values.find(e => e.subject === sid);
             if (v === undefined || v!.value <= 0.0) { continue; }
             if (best < 0.0 || (higher ? v!.value > best : v!.value < best)) { best = v!.value; }
         }
         let winners: Vec<string> = [];
-        for (const sid of subjectIds) {
+        const counts = !aside.includes(row.item.id);
+        const inAll = counts && best > 0.0 && ranked.every(sid => row.values.some(e => e.subject === sid && e.value > 0.0));
+        if (inAll) { shared += 1; }
+        for (const sid of ranked) {
             const v = row.values.find(e => e.subject === sid);
             if (v !== undefined && best > 0.0) {
                 const rel = higher ? best / v!.value : v!.value / best;
                 if (rel <= 1.0001) { winners.push(sid); }
+                if (inAll) { logs.set(sid, (logs.get(sid) ?? 0.0) + Math.log(rel)); }
             }
         }
-        if (winners.length === 1) { wins.set(winners[0], (wins.get(winners[0]) ?? 0) + 1); }
+        if (counts && winners.length === 1) { wins.set(winners[0], (wins.get(winners[0]) ?? 0) + 1); }
         const cells: Vec<TintedCell> = subjectIds.map((sid): TintedCell => {
             const v = row.values.find(e => e.subject === sid);
             if (v === undefined) { return { text: "—", tone: "", tip: "", width: 0 }; }
+            if (sid === apart) { return { text: fmtUnitVal(row.item.unit, v!.value), tone: "", tip: "Another program: not ranked", width: 0 }; }
+            if (!counts) { return { text: fmtUnitVal(row.item.unit, v!.value), tone: "", tip: "Not the same work: not counted (see Notes)", width: 0 }; }
             const rel = best > 0.0 && v!.value > 0.0 ? (higher ? best / v!.value : v!.value / best) : 1.0;
             return { text: fmtUnitVal(row.item.unit, v!.value), tone: ratioTone(rel), tip: `${fmtRatio(rel)} of best (${row.item.unit})`, width: 0 };
         });
@@ -490,42 +505,51 @@ function singleSuiteView(held: Held, area: string, slug: string, suiteId: string
                 ratio = fmtRatio(a!.value / b!.value);
             }
         }
+        const group = record!.groups.length > 1 ? record!.groups.find(g => row.item.id.startsWith(`${g.id}-`))?.title ?? "" : "";
+        const label = group !== "" ? `${group}: ${row.item.title}` : row.item.title;
         matrixRows.push({
-            code: row.item.id,
-            label: row.item.unit !== "" ? `${row.item.title} (${row.item.unit})` : row.item.title,
+            code: `${idx + 1}`,
+            label: `${label} (${row.item.unit} ${higher ? "↑" : "↓"})${counts ? "" : ", not counted"}`,
             sql: "",
             sqlLink: sourceLink,
             cells,
             ratio
         });
     }
-    const leadRow = present[0];
+    const leadRow = counted[0];
     const leadHigher = leadRow.item.better === "higher";
     let leadBest = -1.0;
-    for (const sid of subjectIds) {
+    for (const sid of ranked) {
         const v = leadRow.values.find(e => e.subject === sid);
         if (v !== undefined && v!.value > 0.0 && (leadBest < 0.0 || (leadHigher ? v!.value > leadBest : v!.value < leadBest))) { leadBest = v!.value; }
     }
-    let summaryRows: Vec<SummaryRow> = subjectIds.map((sid): SummaryRow => {
+    const meanOf = (sid: string): f64 => shared > 0 ? Math.exp((logs.get(sid) ?? 0.0) / f64(shared)) : 1.0;
+    let order = ranked.slice(0, ranked.length);
+    if (byMean) { order.sort((a, b) => meanOf(a) < meanOf(b)); }
+    if (order.length < subjectIds.length) { order.push(apart); }
+    let summaryRows: Vec<SummaryRow> = order.map((sid): SummaryRow => {
         const name = subjectNames.get(sid) ?? sid;
         const ver = versionOf(present, sid, name);
         const lv = leadRow.values.find(e => e.subject === sid);
         const lRel = lv !== undefined && leadBest > 0.0 && lv!.value > 0.0 ? (leadHigher ? leadBest / lv!.value : lv!.value / leadBest) : 1.0;
         const w = wins.get(sid) ?? 0;
+        const lead: TintedCell = byMean
+            ? { text: fmtRatio(meanOf(sid)), tone: ratioTone(meanOf(sid)), tip: `Over the ${shared} metrics that all have`, width: 0 }
+            : { text: lv === undefined ? "—" : fmtUnitVal(leadRow.item.unit, lv!.value), tone: ratioTone(lRel), tip: `${fmtRatio(lRel)} of best`, width: 0 };
+        const none: TintedCell = { text: "not ranked", tone: "", tip: "Another program", width: 0 };
         return {
             name,
             version: shortVersion(ver.text, name),
             fullVersion: ver.text,
             link: ver.link,
-            cells: [
-                { text: lv === undefined ? "—" : fmtUnitVal(leadRow.item.unit, lv!.value), tone: ratioTone(lRel), tip: `${fmtRatio(lRel)} of best`, width: 0 },
-                { text: `${w} / ${present.length}`, tone: "", tip: "Strictly fastest on each metric", width: 0 }
+            cells: sid === apart ? [none, none] : [
+                lead,
+                { text: `${w} / ${counted.length}`, tone: "", tip: "Best value of the metric, without ties", width: 0 }
             ]
         };
     });
-    const method = record!.groups.length > 0 && record!.groups[0].method !== "" ? record!.groups[0].method : "";
     let allNotes = notes.slice(0, notes.length);
-    if (method !== "") { allNotes.push(method); }
+    if (record!.groups.length === 1 && record!.groups[0].method !== "") { allNotes.push(record!.groups[0].method); }
     return {
         area,
         slug,
@@ -536,9 +560,9 @@ function singleSuiteView(held: Held, area: string, slug: string, suiteId: string
         switchLabel: "",
         entityHead: area === "languages" ? "Runtime" : "System",
         versionHead: "Version",
-        summaryHeads: [`${leadRow.item.title} (${leadRow.item.unit})`, `Wins (of ${present.length})`],
+        summaryHeads: [byMean ? "Geomean (× best)" : `${leadRow.item.title} (${leadRow.item.unit})`, `Wins (of ${counted.length})`],
         summaryRows,
-        matrixTitle: `All ${present.length} metrics`,
+        matrixTitle: `All ${present.length} metrics (↑ higher is better, ↓ lower is better)`,
         matrixFirstHead: "Metric",
         matrixRatioHead: subjectIds.length === 2 ? `${subjectNames.get(subjectIds[0]) ?? subjectIds[0]} / ${subjectNames.get(subjectIds[1]) ?? subjectIds[1]}` : "Ratio",
         matrixRatioTip: "",
@@ -572,7 +596,10 @@ export function shortVersion(raw: string, productName: string): string {
     if (s === "65d78aa66" || s.startsWith("65d78aa")) { return "0.6.1"; }
     if (s.startsWith("vok ")) {
         const base = s.split("(")[0].trim();
-        return productName.startsWith("VokDB") ? base.withoutPrefix("vok ").trim() : `${base} (--release, AVX2/512)`;
+        return productName.startsWith("VokDB") ? base.withoutPrefix("vok ").trim() : `${base} (--release)`;
+    }
+    for (const mark of ["server v=", "version: nginx/", "caddy v", "deno "]) {
+        if (s.startsWith(mark)) { return s.withoutPrefix(mark).split(" ")[0]; }
     }
     if (s.startsWith("DuckDB ")) { return s.withoutPrefix("DuckDB ").split(" ")[0]; }
     if (s.startsWith("v2.") || s.startsWith("v1.")) { return s.withoutPrefix("v").split(" ")[0]; }
@@ -709,9 +736,16 @@ export function databaseView(held: Held, slug: string, rawMode: string): Option<
     };
     const extraMatch = extraDbTabs.find(e => e.slug === slug);
     if (extraMatch !== undefined) {
-        return singleSuiteView(held, "databases", extraMatch!.slug, extraMatch!.suite, extraMatch!.title, allDbTabs(), extraMatch!.link, [
-            "Measured by the makers of Vok on one machine; VokDB is one of the systems tested."
-        ]);
+        let said: Vec<string> = ["Measured by the makers of Vok on one machine; VokDB is one of the systems tested."];
+        if (slug === "search") {
+            said.push("The corpus has 1,000,000 documents. Two metrics are not counted. Index: VokDB uses every core and reads a loaded table, Tantivy uses one thread and also parses JSON. Query without SQL: Tantivy's value is the one of the row Query, p50.");
+        } else if (slug === "pgbench") {
+            said.push("Neither server is bound to CPUs.");
+        } else {
+            said.push("The restart time of Valkey varies much from run to run; the table shows the middle one of three.");
+        }
+        return singleSuiteView(held, "databases", extraMatch!.slug, extraMatch!.suite, extraMatch!.title, allDbTabs(), extraMatch!.link, said, "", false,
+            slug === "search" ? ["index", "core"] : []);
     }
     const spec = tabSpecs.find(t => t.slug === slug);
     if (spec === undefined) { return undefined; }
@@ -982,7 +1016,8 @@ export function languageView(held: Held, slug: string, rawFlags: string, openGro
     }
     if (slug === "tasks") {
         return singleSuiteView(held, "languages", "tasks", "runtime/tasks", "Tasks — 100k tasks & 1M switches (one OS thread)", langTabs, "https://github.com/vok-sh/vok/tree/main/bench/runtime/tasks", [
-            "Measured by the makers of Vok on one machine; Vok is one of the runtimes tested."
+            "Measured by the makers of Vok on one machine; Vok is one of the runtimes tested.",
+            "Peak RSS leaves out the page tables of the kernel. In a run of 2026-11-07 they added about 4 KB for each Vok task."
         ]);
     }
     if (slug !== "langarena") { return undefined; }
@@ -1210,7 +1245,7 @@ export function languageView(held: Held, slug: string, rawFlags: string, openGro
 /** Builds sound-gated Web area views (`/web/http`, `/web/frameworks`) once clean 0.6.1 runs exist. */
 export function webView(held: Held, rawSlug: string): Option<AreaPage> {
     const specs: Vec<{ slug: string; suite: string; label: string; title: string; link: string; }> = [
-        { slug: "http", suite: "app/http", label: "HTTP server", title: "HTTP server — Vok vs nginx", link: "https://github.com/vok-sh/vok/tree/main/bench/app/http" },
+        { slug: "http", suite: "app/http", label: "HTTP server", title: "HTTP server — Vok vs nginx & Caddy", link: "https://github.com/vok-sh/vok/tree/main/bench/app/http" },
         { slug: "frameworks", suite: "app/frameworks", label: "Web frameworks", title: "Web frameworks — Vok, Node, Bun & Deno", link: "https://github.com/vok-sh/vok/tree/main/bench/app/frameworks" }
     ];
     const soundSpecs = specs.filter(s => isSuiteSound(held.get(s.suite)));
@@ -1219,7 +1254,20 @@ export function webView(held: Held, rawSlug: string): Option<AreaPage> {
     const chosen = soundSpecs.find(s => s.slug === slug);
     if (chosen === undefined) { return undefined; }
     const tabs: Vec<AreaTab> = soundSpecs.map((s): AreaTab => ({ slug: s.slug, title: s.label, href: `/web/${s.slug}`, active: s.slug === slug }));
-    return singleSuiteView(held, "web", chosen!.slug, chosen!.suite, chosen!.title, tabs, chosen!.link, [
-        "Measured by the makers of Vok on one machine; Vok is one of the servers/runtimes tested."
-    ]);
+    if (slug === "http") {
+        return singleSuiteView(held, "web", slug, chosen!.suite, chosen!.title, tabs, chosen!.link, [
+            "Measured by the makers of Vok on one machine; Vok is one of the servers tested.",
+            "Geomean (× best): how far a server is behind the best one, over all tests; 1.00× is the best in every test.",
+            "The servers run on CPUs 0-3, the load on 4-7 and 16-19, the upstream of the proxy on 8 and 9.",
+            "Vok keeps files up to 1 MiB in memory and checks each for a change at most once a second. nginx runs without open_file_cache, so it opens the file for each request: this favours Vok in the static tests."
+        ], "", true);
+    }
+    return singleSuiteView(held, "web", slug, chosen!.suite, chosen!.title, tabs, chosen!.link, [
+        "Measured by the makers of Vok on one machine; Vok is one of the runtimes tested.",
+        "TechEmpower's Express, Fastify and Nest apps run unchanged on PostgreSQL with TechEmpower's settings, under each runtime in turn on the same 8 server CPUs. wrk runs with TechEmpower's arguments on 8 other CPUs with 64 connections. The server CPUs are 0-3 and 12-15, the load CPUs 4-7 and 16-19. The app starts one worker for each CPU of the machine.",
+        "Geomean (× best): how far a runtime is behind the best one, over the 14 tests that all four have; 1.00× is the best in every test.",
+        "Vok JS VM runs the same JavaScript app as Node, Bun and Deno. It is slower than Node, Bun and Deno in every test where they have a value: use it for compatibility today, not for speed.",
+        "Vok native is not one of these apps: it is a server written in Vok for the same tests, with pipelined database queries (bench/app/techempower/server.vok). It is shown for scale and is not ranked.",
+        "Bun with Fastify has no database values: under Bun 1.5.0 the unchanged app ends at its start with \"postgres is not a function\"."
+    ], "native", true);
 }

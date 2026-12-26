@@ -1290,7 +1290,7 @@ test("database and language area pages match every value in bench/results/*.json
         const langHtml = string(get("/languages/langarena").body);
         expect(langHtml.includes("LangArena — 50 programs, 4 languages")).toBe(true);
         expect(langHtml.includes("Mean peak RSS (MiB)")).toBe(true);
-        expect(langHtml.includes("vok 0.6.1 (--release, AVX2/512)")).toBe(true);
+        expect(langHtml.includes("vok 0.6.1 (--release)")).toBe(true);
         expect(langHtml.includes("Cited")).toBe(true);
         expect(langHtml.includes("Default flags") && langHtml.includes("Best flags")).toBe(true);
         expect(string(get("/languages/langarena?open=compression").body).includes("compress-bwtencode")).toBe(true);
