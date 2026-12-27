@@ -18,6 +18,8 @@ import {AuthConfig} from "./auth.vok";
 export const MAX_BODY_BYTES: i64 = 131072;
 
 export const RENDER_WAIT_MS: i64 = 1000;
+/** The most requests that wait for a render slot at one time; the next ones get 503 at once. */
+const MAX_RENDER_WAITING: i64 = 32;
 
 export type BenchRuntime = {
     id: string;
@@ -26,6 +28,7 @@ export type BenchRuntime = {
     proxies: Vec<string>;
     catalogVersion: Task.Atomic;
     catalogBuilds: Task.Atomic;
+    renderWaiting: Task.Atomic;
     renderSlots: Task.Channel<bool>;
     renderLimit: i64;
 };
@@ -57,7 +60,7 @@ export function registerRuntime(db: Data.Db, auth: AuthConfig): BenchRuntime thr
         throw `Could not register runtime in bench_meta: ${e.message}`;
     }
     const proxies = trustedProxies();
-    const renderLimit = Math.maxI64(1, Task.cores());
+    const renderLimit = Math.maxI64(1, Task.cores() / 2); // other services share the machine
     const renderSlots = Task.crossing<bool>(renderLimit).lasting();
     for (const _ of range(0, renderLimit)) { void Task.send(renderSlots, true); }
     const rt: BenchRuntime = {
@@ -66,6 +69,7 @@ export function registerRuntime(db: Data.Db, auth: AuthConfig): BenchRuntime thr
         proxies,
         catalogVersion: Task.atomic(1),
         catalogBuilds: Task.atomic(0),
+        renderWaiting: Task.atomic(0),
         renderSlots,
         renderLimit
     };
@@ -164,12 +168,16 @@ export function busyResponse(): Response {
 export function acquireRenderSlot(rt: BenchRuntime, waitMs: i64 = RENDER_WAIT_MS): bool {
     if (Task.tryReceive(rt.renderSlots) !== undefined) { return true; }
     if (waitMs <= 0) { return false; }
-    const deadline = Task.now() + waitMs;
-    while (Task.now() < deadline) {
-        Task.sleep(5);
-        if (Task.tryReceive(rt.renderSlots) !== undefined) { return true; }
-    }
-    return false;
+    // Only a few may wait: thousands at one time would hold their memory and time for nothing.
+    if (rt.renderWaiting.fetchAdd(1) >= MAX_RENDER_WAITING) { void(rt.renderWaiting.fetchAdd(-1)); return false; }
+    try {
+        const deadline = Task.now() + waitMs;
+        while (Task.now() < deadline) {
+            Task.sleep(5);
+            if (Task.tryReceive(rt.renderSlots) !== undefined) { return true; }
+        }
+        return false;
+    } finally { void(rt.renderWaiting.fetchAdd(-1)); }
 }
 
 export function releaseRenderSlot(rt: BenchRuntime): void {
