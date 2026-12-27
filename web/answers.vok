@@ -21,7 +21,7 @@ import {
 import {apart, computerOf, effortOf, sharedComputer, tableOf} from "./computers.vok";
 import {
     Boards, Measure, QuickPick, UnifiedTable,
-    boards, better, comparable, level, measureOf, topPairs, unifiedTable, valueOf, widestPair
+    boards, better, comparable, comparableFrom, level, measureOf, topPairs, unifiedTable, valueOf, widestPair
 } from "./ranking.vok";
 import {displayEngineVersion, filterHref} from "./format.vok";
 
@@ -140,7 +140,7 @@ const COLORED = ["vok", "vllm", "sglang", "llama.cpp", "strata", "basalt", "exll
 /** Computes everything the page at BASE shows of CAT for F. */
 export function shown(context: Table.Context, cat: Catalog, f: Filter, base: string, lock: string): Shown {
     const rows = filterRuns(cat, f);
-    const wide = comparable(cat, f);
+    const wide = comparableFrom(cat, f, rows);
     const computedBoards = boards(cat, f, wide);
     const table = unifiedTable(cat, f, wide, computedBoards);
     const by = f.model === "" ? "model" : f.gpu === "" ? "gpu" : "";

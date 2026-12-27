@@ -121,7 +121,25 @@ export type CatalogMeta = {
     flaggedRuns: i64;
 };
 
+export type IndexedRun = {
+    view: RunView;
+    tableKey: string;
+    gpuSlug: string;
+    vramGb: i64;
+    osLo: string;
+    backendLo: string;
+    quantLo: string;
+    userLo: string;
+    engKind: string;
+    rTrack: string;
+    versionKey: string;
+    superseded: bool;
+    ranked: bool;
+};
+
 export type Catalog = {
+    snapshotId: i64;
+    isPublicSnapshot: bool;
     models: Map<string, BenchModel>;
     engines: Map<string, BenchEngine>;
     hardware: Map<string, BenchHardware>;
@@ -129,6 +147,12 @@ export type Catalog = {
     runsById: Map<string, BenchRun>;
     /** The computer whose runs each table ranks. */
     computers: Map<string, string>;
+    /** Pre-hydrated non-removed runs in `runs` order, indexed once per snapshot. */
+    indexed: Vec<IndexedRun>;
+    byModel: Map<string, Vec<i64>>;
+    byEngine: Map<string, Vec<i64>>;
+    byGpu: Map<string, Vec<i64>>;
+    meta: CatalogMeta;
 };
 
 /** URL segment of each entity kind: /models/<slug>, /engines/<slug>, /gpus/<slug>, /users/<login>. */
@@ -253,7 +277,7 @@ function publicSlotFor(rt: BenchRuntime): Task.Channel<PublicCatalogSlot> {
     }
 }
 
-function catalogDataVersion(rt: BenchRuntime, context: Table.Context): Option<i64> {
+export function catalogDataVersion(rt: BenchRuntime, context: Table.Context): Option<i64> {
     const appVer = rt.catalogVersion.load();
     const scoped = context.scoped;
     if (scoped === undefined) { return Option.some(appVer); }
@@ -268,6 +292,67 @@ function catalogDataVersion(rt: BenchRuntime, context: Table.Context): Option<i6
     const hi = (u64(appVer) & 2147483647u) << 32u;
     const lo = snap.hash() & 4294967295u;
     return Option.some(i64(hi | lo));
+}
+
+const NEXT_SNAPSHOT_ID = Task.atomic(1);
+
+function computeMeta(
+    modelsMap: Map<string, BenchModel>,
+    enginesMap: Map<string, BenchEngine>,
+    indexed: Vec<IndexedRun>,
+    defaultLatest: Vec<RunView>
+): CatalogMeta {
+    let totalRuns: i64 = 0;
+    let makersRuns: i64 = 0;
+    let verifiedRuns: i64 = 0;
+    let attestedRuns: i64 = 0;
+    let labRuns: i64 = 0;
+    let citedRuns: i64 = 0;
+    let exactRuns: i64 = 0;
+    let flaggedRuns: i64 = 0;
+    let communityRuns: i64 = 0;
+    let quantSet = new Set<string>();
+    let activeModelSet = new Set<string>();
+    let activeEngineSet = new Set<string>();
+    let userSet = new Set<string>();
+    let concSet = new Set<i64>();
+    for (const ir of indexed) {
+        const r = ir.view.run;
+        totalRuns += 1;
+        if (measuredByUs(r)) { makersRuns += 1; }
+        if (r.status === "verified") { verifiedRuns += 1; }
+        if (r.attested) { attestedRuns += 1; }
+        if (!r.attested && r.sourceKind === "internal") { labRuns += 1; }
+        if (!r.attested && r.sourceKind === "curated") { citedRuns += 1; }
+        if (r.exactPass > 0) { exactRuns += 1; }
+        if (r.status === "flagged") { flaggedRuns += 1; }
+        if (r.sourceKind === "cli" || r.sourceKind === "monitor" || r.sourceKind === "community") { communityRuns += 1; }
+        if (r.quant !== "") { quantSet.add(r.quant); }
+        activeModelSet.add(r.modelSlug);
+        activeEngineSet.add(r.engineSlug);
+        if (ir.userLo !== "") { userSet.add(ir.userLo); }
+        if (r.slots > 0) { concSet.add(r.slots); }
+    }
+    const quants = [...quantSet.values()].toSorted((a, b) => a < b);
+
+    let models: Vec<BenchModel> = [];
+    for (const k of modelsMap.keys()) { if (activeModelSet.has(k)) { models.push(modelsMap.get(k)!); } }
+    models.sort((a, b) => a.name < b.name);
+
+    let engines: Vec<BenchEngine> = [];
+    let allEngines: Vec<BenchEngine> = [];
+    for (const k of enginesMap.keys()) {
+        const eng = enginesMap.get(k)!;
+        allEngines.push(eng);
+        if (activeEngineSet.has(k)) { engines.push(eng); }
+    }
+    engines.sort((a, b) => a.name < b.name);
+    allEngines.sort((a, b) => a.name < b.name);
+
+    const concurrencies = [...concSet.values()].toSorted((a, b) => a < b);
+    let gpus = facets(defaultLatest, "gpu");
+    gpus.sort((a, b) => a.label < b.label);
+    return { models, engines, allEngines, gpus, contributors: userSet.size(), quants, concurrencies, totalRuns, makersRuns, verifiedRuns, labRuns, attestedRuns, citedRuns, exactRuns, communityRuns, flaggedRuns };
 }
 
 function buildCatalog(
@@ -311,7 +396,65 @@ function buildCatalog(
 
     let runsById = new Map<string, BenchRun>();
     for (const r of runs) { runsById.set(r.id, r); }
-    return { models, engines, hardware, runs, runsById, computers: computersOf(runs) };
+    const computers = computersOf(runs);
+
+    let indexed: Vec<IndexedRun> = [];
+    let byModel = new Map<string, Vec<i64>>();
+    let byEngine = new Map<string, Vec<i64>>();
+    let byGpu = new Map<string, Vec<i64>>();
+    let gpuSlugCache = new Map<string, string>();
+    for (const r of runs) {
+        if (r.status === "removed") { continue; }
+        const model = models.get(r.modelSlug) ?? fallbackModel(r.modelSlug);
+        const engine = engines.get(r.engineSlug) ?? fallbackEngine(r.engineSlug);
+        const hw = hardware.get(r.hardwareSlug) ?? fallbackHw(r.hardwareSlug);
+        const tk = tableOf(r);
+        const view: RunView = {
+            run: r, model, engine, hw, olderVersions: 0,
+            gap: gapOf(r, computers.get(tk) ?? "")
+        };
+        let gs = gpuSlugCache.get(hw.gpuModel);
+        if (gs === undefined) {
+            gs = Option.some(gpuSlug(hw.gpuModel));
+            gpuSlugCache.set(hw.gpuModel, gs!);
+        }
+        const gSlug = gs!;
+        const idx = indexed.length;
+        indexed.push({
+            view,
+            tableKey: tk,
+            gpuSlug: gSlug,
+            vramGb: mibToGbRounded(hw.vramTotalMib),
+            osLo: hw.os.toLowerCase(),
+            backendLo: hw.backend.toLowerCase(),
+            quantLo: r.quant.toLowerCase(),
+            userLo: userHandle(r).toLowerCase(),
+            engKind: canonicalEngineKind(engine.engineKind),
+            rTrack: r.track !== "" ? r.track : "serving",
+            versionKey: versionGroupKey(r),
+            superseded: r.conditions.includes("superseded-weights"),
+            ranked: isRanked(r)
+        });
+        let ml = byModel.get(r.modelSlug) ?? []; ml.push(idx); byModel.set(r.modelSlug, ml);
+        let el = byEngine.get(r.engineSlug) ?? []; el.push(idx); byEngine.set(r.engineSlug, el);
+        let gl = byGpu.get(gSlug) ?? []; gl.push(idx); byGpu.set(gSlug, gl);
+    }
+
+    const emptyMeta: CatalogMeta = {
+        models: [], engines: [], allEngines: [], gpus: [], contributors: 0, quants: [], concurrencies: [],
+        totalRuns: 0, makersRuns: 0, verifiedRuns: 0, labRuns: 0, attestedRuns: 0, citedRuns: 0,
+        exactRuns: 0, communityRuns: 0, flaggedRuns: 0
+    };
+    const isPublic = !viewer.maker && !includeRemoved && modelFilter === "" && engineFilter === "";
+    let cat: Catalog = {
+        snapshotId: NEXT_SNAPSHOT_ID.fetchAdd(1),
+        isPublicSnapshot: isPublic,
+        models, engines, hardware, runs, runsById, computers,
+        indexed, byModel, byEngine, byGpu, meta: emptyMeta
+    };
+    const defaultLatest = filterRuns(cat, entityFilter("", ""));
+    cat.meta = computeMeta(models, engines, indexed, defaultLatest);
+    return cat;
 }
 
 /** Loads readable catalog dimensions and runs for VIEWER through `Visibility.readableRuns`.
@@ -461,66 +604,14 @@ export function hydrate(cat: Catalog, r: BenchRun, olderVersions: i64 = 0): RunV
     };
 }
 
-/** Computes aggregate catalog KPIs strictly from the viewer's readable catalog rows (never raw unfiltered SQL counts). */
+/** Returns precomputed aggregate catalog KPIs for the viewer's readable catalog snapshot. */
 export function catalogMeta(
     context: Table.Context,
     catOpt: Option<Catalog> = undefined,
     viewerOpt: Option<Visibility.Viewer> = undefined
 ): CatalogMeta throws Model.Rejection {
     const cat = catOpt ?? loadCatalog(context, false, "", "", viewerOpt);
-    let totalRuns: i64 = 0;
-    let makersRuns: i64 = 0;
-    let verifiedRuns: i64 = 0;
-    let attestedRuns: i64 = 0;
-    let labRuns: i64 = 0;
-    let citedRuns: i64 = 0;
-    let exactRuns: i64 = 0;
-    let flaggedRuns: i64 = 0;
-    let communityRuns: i64 = 0;
-    let quantSet = new Set<string>();
-    let activeModelSet = new Set<string>();
-    let activeEngineSet = new Set<string>();
-    let active: Vec<RunView> = [];
-    let concSet = new Set<i64>();
-    for (const r of cat.runs) {
-        if (r.status === "removed") { continue; }
-        totalRuns += 1;
-        if (measuredByUs(r)) { makersRuns += 1; }
-        if (r.status === "verified") { verifiedRuns += 1; }
-        if (r.attested) { attestedRuns += 1; }
-        if (!r.attested && r.sourceKind === "internal") { labRuns += 1; }
-        if (!r.attested && r.sourceKind === "curated") { citedRuns += 1; }
-        if (r.exactPass > 0) { exactRuns += 1; }
-        if (r.status === "flagged") { flaggedRuns += 1; }
-        if (r.sourceKind === "cli" || r.sourceKind === "monitor" || r.sourceKind === "community") { communityRuns += 1; }
-        if (r.quant !== "") { quantSet.add(r.quant); }
-        activeModelSet.add(r.modelSlug);
-        activeEngineSet.add(r.engineSlug);
-        active.push(hydrate(cat, r));
-        if (r.slots > 0) { concSet.add(r.slots); }
-    }
-    const quants = [...quantSet.values()].toSorted((a, b) => a < b);
-
-    let models: Vec<BenchModel> = [];
-    for (const k of cat.models.keys()) { if (activeModelSet.has(k)) { models.push(cat.models.get(k)!); } }
-    models.sort((a, b) => a.name < b.name);
-
-    let engines: Vec<BenchEngine> = [];
-    let allEngines: Vec<BenchEngine> = [];
-    for (const k of cat.engines.keys()) {
-        const eng = cat.engines.get(k)!;
-        allEngines.push(eng);
-        if (activeEngineSet.has(k)) { engines.push(eng); }
-    }
-    engines.sort((a, b) => a.name < b.name);
-    allEngines.sort((a, b) => a.name < b.name);
-
-    const concurrencies = [...concSet.values()].toSorted((a, b) => a < b);
-    // Those with a page: a GPU whose runs are all replaced or under review has none.
-    let gpus = facets(filterRuns(cat, entityFilter("", "")), "gpu");
-    gpus.sort((a, b) => a.label < b.label);
-    const contributors = facets(active, "user").length;
-    return { models, engines, allEngines, gpus, contributors, quants, concurrencies, totalRuns, makersRuns, verifiedRuns, labRuns, attestedRuns, citedRuns, exactRuns, communityRuns, flaggedRuns };
+    return cat.meta;
 }
 
 export function facets(rows: Vec<RunView>, kind: string): Vec<Facet> {
@@ -630,9 +721,75 @@ function pushFact(facts: mut Vec<Fact>, label: string, value: string): void {
     if (value !== "" && value !== "—") { facts.push({ label, value }); }
 }
 
+type EntityPageCache = {
+    snapshotId: i64;
+    pages: Map<string, Option<EntityPage>>;
+};
+
+const ENTITY_PAGE_CACHE_SLOT = Task.crossing<Vec<EntityPageCache>>(1).lasting();
+const ENTITY_PAGE_CACHE_INIT = Task.atomic(0);
+
+function ensureEntityPageCache(): void {
+    if (ENTITY_PAGE_CACHE_INIT.compareExchange(0, 1)) {
+        void Task.send(ENTITY_PAGE_CACHE_SLOT, []);
+    }
+}
+
+function getCachedEntityPage(snapshotId: i64, cacheKey: string): { found: bool; page: Option<EntityPage>; } {
+    ensureEntityPageCache();
+    let list = Task.receive(ENTITY_PAGE_CACHE_SLOT)!;
+    try {
+        for (const item of list) {
+            if (item.snapshotId === snapshotId) {
+                if (item.pages.has(cacheKey)) {
+                    return { found: true, page: item.pages.get(cacheKey)! };
+                }
+                return { found: false, page: undefined };
+            }
+        }
+        return { found: false, page: undefined };
+    } finally {
+        void Task.send(ENTITY_PAGE_CACHE_SLOT, list);
+    }
+}
+
+function putCachedEntityPage(snapshotId: i64, cacheKey: string, page: Option<EntityPage>): void {
+    ensureEntityPageCache();
+    let list = Task.receive(ENTITY_PAGE_CACHE_SLOT)!;
+    try {
+        let updated = false;
+        for (let i = 0; i < list.length; i += 1) {
+            if (list[i].snapshotId === snapshotId) {
+                list[i].pages.set(cacheKey, page);
+                updated = true;
+                break;
+            }
+        }
+        if (!updated) {
+            if (list.length >= 4) { list.shift(); }
+            let m = new Map<string, Option<EntityPage>>();
+            m.set(cacheKey, page);
+            list.push({ snapshotId, pages: m });
+        }
+    } finally {
+        void Task.send(ENTITY_PAGE_CACHE_SLOT, list);
+    }
+}
+
 export function entityPage(cat: Catalog, kind: string, rawKey: string): Option<EntityPage> {
     const key = kind === "user" ? rawKey.trim().toLowerCase() : rawKey.trim();
     if (key === "") { return undefined; }
+    const cacheKey = `${kind}|${key}`;
+    if (cat.isPublicSnapshot) {
+        const hit = getCachedEntityPage(cat.snapshotId, cacheKey);
+        if (hit.found) { return hit.page; }
+    }
+    const res = buildEntityPage(cat, kind, key);
+    if (cat.isPublicSnapshot) { putCachedEntityPage(cat.snapshotId, cacheKey, res); }
+    return res;
+}
+
+function buildEntityPage(cat: Catalog, kind: string, key: string): Option<EntityPage> {
     const rows = filterRuns(cat, entityFilter(kind, key));
     const stats = summarize(rows);
     let facts: Vec<Fact> = [];
@@ -720,29 +877,52 @@ export function matchesWorkload(workload: string, asked: string): bool {
     return false;
 }
 
+export function filterRunsUnsorted(cat: Catalog, f: Filter): Vec<RunView> {
+    return filterRunsInternal(cat, f, false);
+}
+
 export function filterRuns(cat: Catalog, f: Filter): Vec<RunView> {
+    return filterRunsInternal(cat, f, true);
+}
+
+function filterRunsInternal(cat: Catalog, f: Filter, needSort: bool): Vec<RunView> {
     const qLo = f.q.trim().toLowerCase();
     const userLo = f.user.trim().toLowerCase();
     const quantLo = f.quant.trim().toLowerCase();
     const scopeLo = f.scope.trim().toLowerCase();
     const trackLo = f.track.trim().toLowerCase();
     const ekLo = f.engineKind.trim().toLowerCase();
+    const osLo = f.os.toLowerCase();
+    const backendLo = f.backend.toLowerCase();
     const visLo = (f.visibility ?? "").trim().toLowerCase();
-    let matched: Vec<RunView> = [];
-    let scanned: i64 = 0;
-    for (const r of cat.runs) {
-        scanned += 1;
-        if ((scanned & 31) === 0) { Task.pause(); }
-        if (r.status === "removed") { continue; }
+
+    // Narrow candidate indices using snapshot-level model/GPU/engine indices.
+    let candOpt: Option<Vec<i64>> = undefined;
+    if (f.model !== "") {
+        candOpt = Option.some(cat.byModel.get(f.model) ?? []);
+    } else if (f.gpu !== "") {
+        candOpt = Option.some(cat.byGpu.get(f.gpu) ?? []);
+    } else if (f.engine !== "" && f.versus === "") {
+        candOpt = Option.some(cat.byEngine.get(f.engine) ?? []);
+    }
+    const useCand = candOpt !== undefined;
+    const candCount = useCand ? candOpt!.length : cat.indexed.length;
+
+    let matchedIdx: Vec<i64> = [];
+    for (let ci = 0; ci < candCount; ci += 1) {
+        if ((ci & 127) === 127) { Task.pause(); }
+        const idx = useCand ? candOpt![ci] : ci;
+        const ir = cat.indexed[idx];
+        const r = ir.view.run;
         if ((visLo === VIS_PUBLIC || visLo === VIS_PRIVATE) && r.visibility !== visLo) { continue; }
         // A run on a replaced package is an older version: it shows with all versions.
-        if (!f.allVersions && r.conditions.includes("superseded-weights")) { continue; }
+        if (!f.allVersions && ir.superseded) { continue; }
         if (f.verifiedOnly && r.status !== "verified") { continue; }
         if (f.exactOnly && r.exactPass <= 0) { continue; }
         if (f.concurrency > 0 && r.slots !== f.concurrency) { continue; }
         if (scopeLo === "solo" && r.slots !== 1) { continue; }
         if (scopeLo === "batched" && r.slots <= 1) { continue; }
-        const rTrack = r.track !== "" ? r.track : "serving";
+        const rTrack = ir.rTrack;
         if (trackLo === "comparable" && !isComparableTrack(rTrack)) { continue; }
         if (trackLo === "standard" && !isStandardRankTrack(rTrack)) { continue; }
         if ((trackLo === "suite" || trackLo === "serving" || trackLo === "kernel" || trackLo === "custom") && rTrack !== trackLo) { continue; }
@@ -750,76 +930,93 @@ export function filterRuns(cat: Catalog, f: Filter): Vec<RunView> {
         if (f.engine !== "" && r.engineSlug !== f.engine && (f.versus === "" || r.engineSlug !== f.versus)) { continue; }
         if (f.workload !== "" && !matchesWorkload(r.workload, f.workload)) { continue; }
         if (f.source !== "" && r.sourceKind !== f.source) { continue; }
-        if (userLo !== "" && userHandle(r).toLowerCase() !== userLo) { continue; }
-        if (quantLo !== "" && r.quant.toLowerCase() !== quantLo) { continue; }
-        const v = hydrate(cat, r);
-        const engKind = canonicalEngineKind(v.engine.engineKind);
-        if (ekLo !== "" && engKind !== ekLo) { continue; }
-        if (f.os !== "" && v.hw.os.toLowerCase() !== f.os.toLowerCase()) { continue; }
-        if (f.backend !== "" && v.hw.backend.toLowerCase() !== f.backend.toLowerCase()) { continue; }
-        if (f.gpuCountMin > 1 && v.hw.gpuCount < f.gpuCountMin) { continue; }
-        const vramGb = mibToGbRounded(v.hw.vramTotalMib);
-        if (f.vramMinGb > 0 && vramGb < f.vramMinGb) { continue; }
-        if (f.vramMaxGb > 0 && vramGb > f.vramMaxGb) { continue; }
-        if (f.gpu !== "" && gpuSlug(v.hw.gpuModel) !== f.gpu) { continue; }
+        if (userLo !== "" && ir.userLo !== userLo) { continue; }
+        if (quantLo !== "" && ir.quantLo !== quantLo) { continue; }
+        if (ekLo !== "" && ir.engKind !== ekLo) { continue; }
+        if (osLo !== "" && ir.osLo !== osLo) { continue; }
+        if (backendLo !== "" && ir.backendLo !== backendLo) { continue; }
+        if (f.gpuCountMin > 1 && ir.view.hw.gpuCount < f.gpuCountMin) { continue; }
+        if (f.vramMinGb > 0 && ir.vramGb < f.vramMinGb) { continue; }
+        if (f.vramMaxGb > 0 && ir.vramGb > f.vramMaxGb) { continue; }
+        if (f.gpu !== "" && ir.gpuSlug !== f.gpu) { continue; }
         if (qLo !== "") {
+            const v = ir.view;
             const hay = `${v.model.name} ${v.engine.name} ${r.engineVersion} ${v.hw.gpuModel} ${v.hw.os} ${v.hw.backend} ${r.quant} ${r.workload} ${r.suiteVersion} ${rTrack} ${r.conditions} ${r.notes} ${r.submitter} ${r.sourceLabel} ${measuredByUs(r) ? MEASURED_BY_US : ""}`.toLowerCase();
             if (!hay.includes(qLo)) { continue; }
         }
-        matched.push(v);
+        matchedIdx.push(idx);
     }
 
-    let out: Vec<RunView> = [];
+    let outIdx: Vec<i64> = [];
+    let olderMap = new Map<i64, i64>();
     if (f.allVersions) {
-        out = matched;
+        outIdx = matchedIdx;
     } else {
-        let bestMap = new Map<string, RunView>();
+        let bestMap = new Map<string, i64>();
         let countMap = new Map<string, i64>();
-        for (const v of matched) {
-            const gk = versionGroupKey(v.run);
+        for (const idx of matchedIdx) {
+            const ir = cat.indexed[idx];
+            const gk = ir.versionKey;
             countMap.set(gk, (countMap.get(gk) ?? 0) + 1);
             const prev = bestMap.get(gk);
-            if (prev === undefined || isNewerRun(v.run, prev!.run)) {
-                bestMap.set(gk, v);
+            if (prev === undefined || isNewerRun(ir.view.run, cat.indexed[prev!].view.run)) {
+                bestMap.set(gk, idx);
             }
         }
         for (const gk of bestMap.keys()) {
-            let v = bestMap.get(gk)!;
+            const idx = bestMap.get(gk)!;
             const total = countMap.get(gk) ?? 1;
-            v.olderVersions = total > 1 ? total - 1 : 0;
-            out.push(v);
+            if (total > 1) { olderMap.set(idx, total - 1); }
+            outIdx.push(idx);
         }
     }
 
-    const s = f.sort;
-    out.sort((a, b) => {
-        // A run that nobody can repeat stands below all that somebody can.
-        if (s !== "newest" && isRanked(a.run) !== isRanked(b.run)) { return isRanked(a.run); }
-        if (s === "solo") {
-            return a.run.decodeSoloX10 !== b.run.decodeSoloX10 ? a.run.decodeSoloX10 > b.run.decodeSoloX10 : a.run.decodeAggX10 > b.run.decodeAggX10;
+    // Sort lightweight i64 indices instead of copying large RunView structs.
+    if (needSort && outIdx.length > 1) {
+        const s = f.sort;
+        outIdx.sort((ai, bi) => {
+            const a = cat.indexed[ai];
+            const b = cat.indexed[bi];
+            const ar = a.view.run;
+            const br = b.view.run;
+            // A run that nobody can repeat stands below all that somebody can.
+            if (s !== "newest" && a.ranked !== b.ranked) { return a.ranked; }
+            if (s === "solo") {
+                return ar.decodeSoloX10 !== br.decodeSoloX10 ? ar.decodeSoloX10 > br.decodeSoloX10 : ar.decodeAggX10 > br.decodeAggX10;
+            }
+            if (s === "prefill") {
+                return ar.prefillX10 !== br.prefillX10 ? ar.prefillX10 > br.prefillX10 : ar.decodeAggX10 > br.decodeAggX10;
+            }
+            if (s === "tok_per_w") {
+                return ar.tokPerWX10 !== br.tokPerWX10 ? ar.tokPerWX10 > br.tokPerWX10 : ar.decodeAggX10 > br.decodeAggX10;
+            }
+            if (s === "ttft") {
+                const at = ar.ttftMs > 0 ? ar.ttftMs : 9999999;
+                const bt = br.ttftMs > 0 ? br.ttftMs : 9999999;
+                return at !== bt ? at < bt : ar.decodeSoloX10 > br.decodeSoloX10;
+            }
+            if (s === "vram") {
+                const av = ar.vramUsedMib > 0 ? ar.vramUsedMib : 999999999;
+                const bv = br.vramUsedMib > 0 ? br.vramUsedMib : 999999999;
+                return av !== bv ? av < bv : ar.decodeAggX10 > br.decodeAggX10;
+            }
+            if (s === "newest") {
+                return ar.measuredDay !== br.measuredDay ? ar.measuredDay > br.measuredDay : ar.updated > br.updated;
+            }
+            if (ar.decodeAggX10 !== br.decodeAggX10) { return ar.decodeAggX10 > br.decodeAggX10; }
+            return ar.decodeSoloX10 > br.decodeSoloX10;
+        });
+    }
+
+    let out: Vec<RunView> = [];
+    for (const idx of outIdx) {
+        const older = olderMap.get(idx) ?? 0;
+        if (older > 0) {
+            out.push({ ...cat.indexed[idx].view, olderVersions: older });
+        } else {
+            out.push(cat.indexed[idx].view);
         }
-        if (s === "prefill") {
-            return a.run.prefillX10 !== b.run.prefillX10 ? a.run.prefillX10 > b.run.prefillX10 : a.run.decodeAggX10 > b.run.decodeAggX10;
-        }
-        if (s === "tok_per_w") {
-            return a.run.tokPerWX10 !== b.run.tokPerWX10 ? a.run.tokPerWX10 > b.run.tokPerWX10 : a.run.decodeAggX10 > b.run.decodeAggX10;
-        }
-        if (s === "ttft") {
-            const at = a.run.ttftMs > 0 ? a.run.ttftMs : 9999999;
-            const bt = b.run.ttftMs > 0 ? b.run.ttftMs : 9999999;
-            return at !== bt ? at < bt : a.run.decodeSoloX10 > b.run.decodeSoloX10;
-        }
-        if (s === "vram") {
-            const av = a.run.vramUsedMib > 0 ? a.run.vramUsedMib : 999999999;
-            const bv = b.run.vramUsedMib > 0 ? b.run.vramUsedMib : 999999999;
-            return av !== bv ? av < bv : a.run.decodeAggX10 > b.run.decodeAggX10;
-        }
-        if (s === "newest") {
-            return a.run.measuredDay !== b.run.measuredDay ? a.run.measuredDay > b.run.measuredDay : a.run.updated > b.run.updated;
-        }
-        if (a.run.decodeAggX10 !== b.run.decodeAggX10) { return a.run.decodeAggX10 > b.run.decodeAggX10; }
-        return a.run.decodeSoloX10 > b.run.decodeSoloX10;
-    });
+    }
     return out;
 }
 

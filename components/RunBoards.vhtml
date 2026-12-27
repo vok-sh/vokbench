@@ -91,12 +91,21 @@ type GroupBanner = { title: string; meta: string; quantNote: string; };
 
 function visibleCols(rows: Vec<UnifiedRow>, activeSort: string): TableCols {
     const n = rows.length;
+    let cAgg: i64 = 0; let cTtft: i64 = 0; let cPrefill: i64 = 0; let cVram: i64 = 0; let cEff: i64 = 0;
+    for (const r of rows) {
+        const run = r.view.run;
+        if (run.slots > 1 && run.decodeAggX10 > 0) { cAgg += 1; }
+        if (run.ttftMs > 0) { cTtft += 1; }
+        if (run.prefillX10 > 0) { cPrefill += 1; }
+        if (run.vramUsedMib > 0) { cVram += 1; }
+        if (run.tokPerWX10 > 0) { cEff += 1; }
+    }
     const atLeastHalf = (cnt: i64): bool => n > 0 && cnt * 2 >= n;
-    const showAgg = activeSort === "agg" || atLeastHalf(rows.filter(r => r.view.run.slots > 1 && r.view.run.decodeAggX10 > 0).length);
-    const showTtft = activeSort === "ttft" || atLeastHalf(rows.filter(r => r.view.run.ttftMs > 0).length);
-    const showPrefill = activeSort === "prefill" || atLeastHalf(rows.filter(r => r.view.run.prefillX10 > 0).length);
-    const showVram = activeSort === "vram" || atLeastHalf(rows.filter(r => r.view.run.vramUsedMib > 0).length);
-    const showEff = activeSort === "tok_per_w" || atLeastHalf(rows.filter(r => r.view.run.tokPerWX10 > 0).length);
+    const showAgg = activeSort === "agg" || atLeastHalf(cAgg);
+    const showTtft = activeSort === "ttft" || atLeastHalf(cTtft);
+    const showPrefill = activeSort === "prefill" || atLeastHalf(cPrefill);
+    const showVram = activeSort === "vram" || atLeastHalf(cVram);
+    const showEff = activeSort === "tok_per_w" || atLeastHalf(cEff);
     // Base columns: Rank, Engine, Workload, Decode, Quantization, Spec. decoding, Source, Date = 8
     let span: i64 = 8;
     if (showAgg) { span += 1; }

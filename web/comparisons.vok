@@ -8,9 +8,13 @@
 // are level when they lie within 2% or the runs of one reach into the runs of the other. No product is special.
 import * as Bench from "vok/bench";
 import * as Json from "vok/json";
+import * as Task from "vok/task";
 import * as Model from "@vok/model/model";
 import * as Table from "@vok/app/table";
 import * as Text from "vok/text";
+import {BenchRuntime, runtimeFor} from "./api_util.vok";
+import {catalogDataVersion} from "./catalog_query.vok";
+import * as Visibility from "./visibility.vok";
 import * as Records from "./records.vok";
 import {EVEN} from "./schema.vok";
 import {safeLink} from "../common/format.vok";
@@ -340,12 +344,55 @@ export function viewOf(held: Held, words: Words): Option<View> {
 
 export type NavLink = { key: string; href: string; title: string; };
 /** The links of the header to the comparisons that are on the site. */
-export function menu(context: Table.Context): Vec<NavLink> throws Model.Rejection {
+type PublicMenuSnap = { version: i64; links: Vec<NavLink>; };
+const PUBLIC_MENU_SLOTS = Task.crossing<Map<string, PublicMenuSnap>>(1).lasting();
+const PUBLIC_MENU_INIT = Task.atomic(0);
+
+function ensureMenuCache(): void {
+    if (PUBLIC_MENU_INIT.compareExchange(0, 1)) {
+        void Task.send(PUBLIC_MENU_SLOTS, new Map<string, PublicMenuSnap>());
+    }
+}
+
+function buildMenu(context: Table.Context): Vec<NavLink> throws Model.Rejection {
     const views = load(context);
     let links = views.map((view): NavLink => ({ key: view.words.key, href: view.words.href, title: view.words.menu }));
     const held = loadHeld(context);
     if (isSuiteSound(held.get("app/http")) || isSuiteSound(held.get("app/frameworks"))) {
         links.push({ key: "web", href: "/web", title: "Web" });
+    }
+    return links;
+}
+
+export function menu(context: Table.Context): Vec<NavLink> throws Model.Rejection {
+    const viewer = Visibility.viewerOf(context);
+    if (viewer.maker) { return buildMenu(context); }
+    let rtOpt: Option<BenchRuntime> = undefined;
+    try { rtOpt = Option.some(runtimeFor(context)); } catch {}
+    if (rtOpt === undefined) { return buildMenu(context); }
+    const rt = rtOpt!;
+    const verOpt = catalogDataVersion(rt, context);
+    if (verOpt === undefined) { return buildMenu(context); }
+    const ver = verOpt!;
+    ensureMenuCache();
+    let map = Task.receive(PUBLIC_MENU_SLOTS)!;
+    let hit: Option<Vec<NavLink>> = undefined;
+    try {
+        const snap = map.get(rt.id);
+        if (snap !== undefined && snap!.version === ver) { hit = Option.some(snap!.links); }
+    } finally {
+        void Task.send(PUBLIC_MENU_SLOTS, map);
+    }
+    if (hit !== undefined) { return hit!; }
+    const links = buildMenu(context);
+    const afterVer = catalogDataVersion(rt, context);
+    if (afterVer !== undefined && afterVer! === ver) {
+        let map2 = Task.receive(PUBLIC_MENU_SLOTS)!;
+        try {
+            map2.set(rt.id, { version: ver, links });
+        } finally {
+            void Task.send(PUBLIC_MENU_SLOTS, map2);
+        }
     }
     return links;
 }
