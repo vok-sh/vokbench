@@ -24,7 +24,7 @@ export function GET(props: Pages.Props): Http.Response {
             const sliced = rows.length > limit ? rows.slice(0, limit) : rows;
             const payload = { total: rows.length, count: sliced.length, runs: sliced.map(Catalog.runWire) };
             return viewer.maker ? noStoreJson(payload) : cacheableJson(payload);
-        }, busyResponse());
+        }, busyResponse(), true);
     } catch (r) {
         return errJson(Http.STATUS_INTERNAL_ERROR, r.message);
     }

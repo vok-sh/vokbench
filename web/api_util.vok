@@ -18,8 +18,6 @@ import {AuthConfig} from "./auth.vok";
 export const MAX_BODY_BYTES: i64 = 131072;
 
 export const RENDER_WAIT_MS: i64 = 1000;
-/** The most requests that wait for a render slot at one time; the next ones get 503 at once. */
-const MAX_RENDER_WAITING: i64 = 32;
 
 export type BenchRuntime = {
     id: string;
@@ -28,9 +26,14 @@ export type BenchRuntime = {
     proxies: Vec<string>;
     catalogVersion: Task.Atomic;
     catalogBuilds: Task.Atomic;
-    renderWaiting: Task.Atomic;
-    renderSlots: Task.Channel<bool>;
     renderLimit: i64;
+    filteredLimit: i64;
+    renderWaiterLimit: i64;
+    renderInFlight: Task.Atomic;
+    filteredInFlight: Task.Atomic;
+    renderWaiting: Task.Atomic;
+    renderSignal: Task.Cell<i64>;
+    renderSignalTick: Task.Atomic;
 };
 
 const RUNTIMES = Memory.create<Map<string, BenchRuntime>>(new Map<string, BenchRuntime>());
@@ -61,17 +64,23 @@ export function registerRuntime(db: Data.Db, auth: AuthConfig): BenchRuntime thr
     }
     const proxies = trustedProxies();
     const renderLimit = Math.maxI64(1, Task.cores() / 2); // other services share the machine
-    const renderSlots = Task.crossing<bool>(renderLimit).lasting();
-    for (const _ of range(0, renderLimit)) { void Task.send(renderSlots, true); }
+    const reserved = renderLimit >= 4 ? Math.maxI64(2, renderLimit / 3) : (renderLimit >= 2 ? 1 : 0);
+    const filteredLimit = Math.maxI64(1, renderLimit - reserved);
+    const renderWaiterLimit = Math.maxI64(2, renderLimit * 2);
     const rt: BenchRuntime = {
         id, auth,
         limiter: Http.limiter(300, 3600000, proxies),
         proxies,
         catalogVersion: Task.atomic(1),
         catalogBuilds: Task.atomic(0),
+        renderLimit,
+        filteredLimit,
+        renderWaiterLimit,
+        renderInFlight: Task.atomic(0),
+        filteredInFlight: Task.atomic(0),
         renderWaiting: Task.atomic(0),
-        renderSlots,
-        renderLimit
+        renderSignal: Task.lasting<i64>(0),
+        renderSignalTick: Task.atomic(0)
     };
     acquireLock();
     try {
@@ -164,38 +173,67 @@ export function busyResponse(): Response {
     );
 }
 
-/** Acquires one uncached-render slot, waiting up to WAIT_MS ms; returns false when saturated. */
-export function acquireRenderSlot(rt: BenchRuntime, waitMs: i64 = RENDER_WAIT_MS): bool {
-    if (Task.tryReceive(rt.renderSlots) !== undefined) { return true; }
+function tryClaimAtomic(counter: Task.Atomic, limit: i64): bool {
+    while (true) {
+        const cur = counter.load();
+        if (cur >= limit) { return false; }
+        if (counter.compareExchange(cur, cur + 1)) { return true; }
+    }
+}
+
+function tryClaimRenderSlot(rt: BenchRuntime, filtered: bool): bool {
+    if (!filtered) {
+        return tryClaimAtomic(rt.renderInFlight, rt.renderLimit);
+    }
+    if (!tryClaimAtomic(rt.filteredInFlight, rt.filteredLimit)) { return false; }
+    if (tryClaimAtomic(rt.renderInFlight, rt.renderLimit)) { return true; }
+    rt.filteredInFlight.fetchAdd(-1);
+    return false;
+}
+
+/** Acquires one uncached-render slot, blocking up to waitMs ms; refuses at once when waiters exceed 2 * renderLimit.
+ * Filtered requests use at most `filteredLimit` slots so reserved slots remain open for unfiltered pages during a flood. */
+export function acquireRenderSlot(rt: BenchRuntime, waitMs: i64 = RENDER_WAIT_MS, filtered: bool = false): bool {
+    if (tryClaimRenderSlot(rt, filtered)) { return true; }
     if (waitMs <= 0) { return false; }
-    // Only a few may wait: thousands at one time would hold their memory and time for nothing.
-    if (rt.renderWaiting.fetchAdd(1) >= MAX_RENDER_WAITING) { void(rt.renderWaiting.fetchAdd(-1)); return false; }
+    const prev = rt.renderWaiting.fetchAdd(1);
     try {
+        if (prev >= rt.renderWaiterLimit) { return false; }
         const deadline = Task.now() + waitMs;
-        while (Task.now() < deadline) {
-            Task.sleep(5);
-            if (Task.tryReceive(rt.renderSlots) !== undefined) { return true; }
+        while (true) {
+            const seen = rt.renderSignal.version();
+            if (tryClaimRenderSlot(rt, filtered)) { return true; }
+            const rem = deadline - Task.now();
+            if (rem <= 0) { return false; }
+            const next = rt.renderSignal.wait(seen, rem);
+            if (next < 0) { return false; }
         }
-        return false;
-    } finally { void(rt.renderWaiting.fetchAdd(-1)); }
+    } finally {
+        rt.renderWaiting.fetchAdd(-1);
+    }
 }
 
-export function releaseRenderSlot(rt: BenchRuntime): void {
-    void Task.send(rt.renderSlots, true);
+export function releaseRenderSlot(rt: BenchRuntime, filtered: bool = false): void {
+    if (filtered) { rt.filteredInFlight.fetchAdd(-1); }
+    rt.renderInFlight.fetchAdd(-1);
+    if (rt.renderWaiting.load() > 0) {
+        void rt.renderSignal.store(rt.renderSignalTick.fetchAdd(1) + 1);
+    }
 }
 
-/** Bounds concurrent uncached page renders to at most CPU cores; times out after 1 s with 503 Retry-After: 5. */
+/** Bounds concurrent uncached page renders; refuses excess waiters at once with 503 Retry-After: 5. */
 export function withRenderSlot<T>(
     context: Table.Context,
     work: () => T throws Model.Rejection,
-    fallback: T
+    fallback: T,
+    filtered: bool = false
 ): T throws Model.Rejection {
     const rt = runtimeFor(context);
-    if (!acquireRenderSlot(rt, RENDER_WAIT_MS)) {
+    if (!acquireRenderSlot(rt, RENDER_WAIT_MS, filtered)) {
         context.meter.answer.store(Option.some(busyResponse()));
         return fallback;
     }
-    try { return work(); } finally { releaseRenderSlot(rt); }
+    try { return work(); } finally { releaseRenderSlot(rt, filtered); }
 }
 
 export function invalidateCatalog(context: Table.Context): void {

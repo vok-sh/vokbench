@@ -7,14 +7,15 @@ import {runtimeFor} from "../web/api_util.vok";
 import {activeNavForPath, activeSubForPath} from "../components/BenchChrome.vhtml";
 import * as Comparisons from "../web/comparisons.vok";
 
+const answered = context.meter.answer.load() !== undefined;
 const rt = runtimeFor(context)!;
-const user = resolveContextUser(context, rt.auth);
+const user = answered ? undefined : resolveContextUser(context, rt.auth);
 const isAdmin = user !== undefined && user!.admin;
-const activeNav = activeNavForPath(request.path);
-const activeSub = activeSubForPath(request.path);
-const compared = Comparisons.menu(context)!;
-const canonicalHref = request.path.includes("?") ? `${rt.auth.origin}${Http.pathOf(request)}` : "";
+const activeNav = answered ? "" : activeNavForPath(request.path);
+const activeSub = answered ? "" : activeSubForPath(request.path);
+const compared: Vec<Comparisons.NavLink> = answered ? [] : Comparisons.menu(context)!;
+const canonicalHref = !answered && request.path.includes("?") ? `${rt.auth.origin}${Http.pathOf(request)}` : "";
 </script>
 <link if={canonicalHref !== ""} rel="canonical" href={canonicalHref}/>
 
-<BenchChrome activeNav={activeNav} activeSub={activeSub} reqPath={request.path} user={user} isAdmin={isAdmin} compared={compared}><slot/></BenchChrome>
+<BenchChrome if={!answered} activeNav={activeNav} activeSub={activeSub} reqPath={request.path} user={user} isAdmin={isAdmin} compared={compared}><slot/></BenchChrome>

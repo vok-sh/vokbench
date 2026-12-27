@@ -600,7 +600,20 @@ export function cleanEntityQuery(context: Table.Context, request: Http.Request):
 export function loadEntity(context: Table.Context, kind: string, key: string, asked: Filter): Option<EntityData> {
     try { return entityData(context, kind, key, asked); } catch (fault) { context.meter.fault.store(fault); return undefined; }
 }
+function isFilteredRequest(f: Filter): bool {
+    return f.q !== "" || f.model !== "" || f.engine !== "" || f.versus !== "" || f.gpu !== ""
+        || f.gpuCountMin > 0 || f.vramMinGb > 0 || f.vramMaxGb > 0
+        || f.os !== "" || f.backend !== "" || f.quant !== "" || f.workload !== ""
+        || f.concurrency > 0 || f.source !== "" || f.user !== ""
+        || f.verifiedOnly || f.exactOnly || f.allVersions
+        || f.scope !== "" || f.track !== "" || f.engineKind !== ""
+        || (f.sort !== "" && f.sort !== "decode")
+        || (f.view !== "" && f.view !== "boards")
+        || f.all;
+}
+
 function entityData(context: Table.Context, kind: string, key: string, asked: Filter): Option<EntityData> throws Model.Rejection {
+    const filtered = isFilteredRequest(asked);
     return withRenderSlot<Option<EntityData>>(context, (): Option<EntityData> throws Model.Rejection => {
         const cat = loadCatalog(context); const entity = entityPage(cat, kind, key);
         if (entity === undefined) { Pages.notFound(context); return undefined; }
@@ -613,5 +626,5 @@ function entityData(context: Table.Context, kind: string, key: string, asked: Fi
         else if (kind === "gpu") { f.gpu = entity!.key; }
         else { f.user = entity!.key; }
         return Option.some({ meta: catalogMeta(context, cat), entity: entity!, f, shown: shown(context, cat, f, entityHref(kind, entity!.key), kind) });
-    }, undefined);
+    }, undefined, filtered);
 }

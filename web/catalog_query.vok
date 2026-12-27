@@ -257,23 +257,27 @@ type PublicCatalogSlot = {
     flight: Option<CatalogFlight>;
 };
 
-const PUBLIC_SLOTS = Task.crossing<Map<string, Task.Channel<PublicCatalogSlot>>>(1).lasting();
+type PublicSlotEntry = { rtId: string; slot: Task.Channel<PublicCatalogSlot>; };
+const PUBLIC_SLOTS = Task.crossing<Vec<PublicSlotEntry>>(1).lasting();
 const PUBLIC_SLOTS_INIT = Task.atomic(0);
+const MAX_PUBLIC_SLOTS: i64 = 16;
 
 function publicSlotFor(rt: BenchRuntime): Task.Channel<PublicCatalogSlot> {
     if (PUBLIC_SLOTS_INIT.compareExchange(0, 1)) {
-        void Task.send(PUBLIC_SLOTS, new Map<string, Task.Channel<PublicCatalogSlot>>());
+        void Task.send(PUBLIC_SLOTS, []);
     }
-    let map = Task.receive(PUBLIC_SLOTS)!;
+    let list = Task.receive(PUBLIC_SLOTS)!;
     try {
-        const hit = map.get(rt.id);
-        if (hit !== undefined) { return hit!; }
+        for (const entry of list) {
+            if (entry.rtId === rt.id) { return entry.slot; }
+        }
         const slot = Task.crossing<PublicCatalogSlot>(1).lasting();
         void Task.send(slot, { snap: undefined, flight: undefined });
-        map.set(rt.id, slot);
+        if (list.length >= MAX_PUBLIC_SLOTS) { list.shift(); }
+        list.push({ rtId: rt.id, slot });
         return slot;
     } finally {
-        void Task.send(PUBLIC_SLOTS, map);
+        void Task.send(PUBLIC_SLOTS, list);
     }
 }
 
@@ -360,7 +364,8 @@ function buildCatalog(
     includeRemoved: bool,
     modelFilter: string,
     engineFilter: string,
-    viewer: Visibility.Viewer
+    viewer: Visibility.Viewer,
+    publicSnapshot: bool = false
 ): Catalog throws Model.Rejection {
     try { runtimeFor(context).catalogBuilds.fetchAdd(1); } catch {}
     const tctx = Visibility.trustedContext(context);
@@ -445,7 +450,7 @@ function buildCatalog(
         totalRuns: 0, makersRuns: 0, verifiedRuns: 0, labRuns: 0, attestedRuns: 0, citedRuns: 0,
         exactRuns: 0, communityRuns: 0, flaggedRuns: 0
     };
-    const isPublic = !viewer.maker && !includeRemoved && modelFilter === "" && engineFilter === "";
+    const isPublic = publicSnapshot && !viewer.maker && !includeRemoved && modelFilter === "" && engineFilter === "";
     let cat: Catalog = {
         snapshotId: NEXT_SNAPSHOT_ID.fetchAdd(1),
         isPublicSnapshot: isPublic,
@@ -477,14 +482,14 @@ export function loadCatalog(
         return buildCatalog(context, false, "", "", Visibility.anonymousViewer());
     }
     const rt = rtOpt!;
-    const verOpt = catalogDataVersion(rt, context);
-    if (verOpt === undefined) {
-        return buildCatalog(context, false, "", "", Visibility.anonymousViewer());
-    }
-    const ver = verOpt!;
     const slot = publicSlotFor(rt);
 
     while (true) {
+        const verOpt = catalogDataVersion(rt, context);
+        if (verOpt === undefined) {
+            return buildCatalog(context, false, "", "", Visibility.anonymousViewer(), false);
+        }
+        const ver = verOpt!;
         let hit: Option<Catalog> = undefined;
         let followGate: Option<Task.Channel<bool>> = undefined;
         let leaderGate: Option<Task.Channel<bool>> = undefined;
@@ -517,7 +522,7 @@ export function loadCatalog(
 
         let built: Option<Catalog> = undefined;
         try {
-            const snap = buildCatalog(context, false, "", "", Visibility.anonymousViewer());
+            const snap = buildCatalog(context, false, "", "", Visibility.anonymousViewer(), true);
             built = Option.some(snap);
             return snap;
         } finally {
@@ -723,11 +728,13 @@ function pushFact(facts: mut Vec<Fact>, label: string, value: string): void {
 
 type EntityPageCache = {
     snapshotId: i64;
-    pages: Map<string, Option<EntityPage>>;
+    pages: Map<string, EntityPage>;
 };
 
 const ENTITY_PAGE_CACHE_SLOT = Task.crossing<Vec<EntityPageCache>>(1).lasting();
 const ENTITY_PAGE_CACHE_INIT = Task.atomic(0);
+const MAX_ENTITY_CACHE_SNAPSHOTS: i64 = 4;
+const MAX_ENTITY_CACHE_PER_SNAPSHOT: i64 = 256;
 
 function ensureEntityPageCache(): void {
     if (ENTITY_PAGE_CACHE_INIT.compareExchange(0, 1)) {
@@ -735,39 +742,38 @@ function ensureEntityPageCache(): void {
     }
 }
 
-function getCachedEntityPage(snapshotId: i64, cacheKey: string): { found: bool; page: Option<EntityPage>; } {
+function getCachedEntityPage(snapshotId: i64, cacheKey: string): Option<EntityPage> {
     ensureEntityPageCache();
     let list = Task.receive(ENTITY_PAGE_CACHE_SLOT)!;
     try {
         for (const item of list) {
             if (item.snapshotId === snapshotId) {
-                if (item.pages.has(cacheKey)) {
-                    return { found: true, page: item.pages.get(cacheKey)! };
-                }
-                return { found: false, page: undefined };
+                return item.pages.get(cacheKey);
             }
         }
-        return { found: false, page: undefined };
+        return undefined;
     } finally {
         void Task.send(ENTITY_PAGE_CACHE_SLOT, list);
     }
 }
 
-function putCachedEntityPage(snapshotId: i64, cacheKey: string, page: Option<EntityPage>): void {
+function putCachedEntityPage(snapshotId: i64, cacheKey: string, page: EntityPage): void {
     ensureEntityPageCache();
     let list = Task.receive(ENTITY_PAGE_CACHE_SLOT)!;
     try {
         let updated = false;
         for (let i = 0; i < list.length; i += 1) {
             if (list[i].snapshotId === snapshotId) {
-                list[i].pages.set(cacheKey, page);
+                if (list[i].pages.has(cacheKey) || list[i].pages.size() < MAX_ENTITY_CACHE_PER_SNAPSHOT) {
+                    list[i].pages.set(cacheKey, page);
+                }
                 updated = true;
                 break;
             }
         }
         if (!updated) {
-            if (list.length >= 4) { list.shift(); }
-            let m = new Map<string, Option<EntityPage>>();
+            if (list.length >= MAX_ENTITY_CACHE_SNAPSHOTS) { list.shift(); }
+            let m = new Map<string, EntityPage>();
             m.set(cacheKey, page);
             list.push({ snapshotId, pages: m });
         }
@@ -782,10 +788,10 @@ export function entityPage(cat: Catalog, kind: string, rawKey: string): Option<E
     const cacheKey = `${kind}|${key}`;
     if (cat.isPublicSnapshot) {
         const hit = getCachedEntityPage(cat.snapshotId, cacheKey);
-        if (hit.found) { return hit.page; }
+        if (hit !== undefined) { return hit; }
     }
     const res = buildEntityPage(cat, kind, key);
-    if (cat.isPublicSnapshot) { putCachedEntityPage(cat.snapshotId, cacheKey, res); }
+    if (cat.isPublicSnapshot && res !== undefined) { putCachedEntityPage(cat.snapshotId, cacheKey, res!); }
     return res;
 }
 

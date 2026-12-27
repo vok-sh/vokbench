@@ -29,9 +29,10 @@ export function load(context: Table.Context, request: Http.Request): Option<Home
 }
 
 function loadHome(context: Table.Context, request: Http.Request): Option<Home> throws Model.Rejection {
+    const q = Http.queryOf(request);
+    const filtered = Input.hasFilter(q);
     return withRenderSlot<Option<Home>>(context, (): Option<Home> throws Model.Rejection => {
         const cat = Catalog.loadCatalog(context);
-        const q = Http.queryOf(request);
         let f = Input.filterFromQuery(q, context.scoped!);
         let isDefaultPair = false;
         const noExplicitPair = !hasActiveFilters({ f, base: "/", lock: "" }) && !Input.hasQueryKey(q, "model") && !Input.hasQueryKey(q, "gpu");
@@ -52,7 +53,7 @@ function loadHome(context: Table.Context, request: Http.Request): Option<Home> t
             notice: Input.authNoticeMessage(q.get("auth_notice").trim()),
             isDefaultPair
         });
-    }, undefined);
+    }, undefined, filtered);
 }
 
 function pageHeading(f: Catalog.Filter): string {

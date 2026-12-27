@@ -344,13 +344,14 @@ export function viewOf(held: Held, words: Words): Option<View> {
 
 export type NavLink = { key: string; href: string; title: string; };
 /** The links of the header to the comparisons that are on the site. */
-type PublicMenuSnap = { version: i64; links: Vec<NavLink>; };
-const PUBLIC_MENU_SLOTS = Task.crossing<Map<string, PublicMenuSnap>>(1).lasting();
+type PublicMenuSnap = { rtId: string; version: i64; links: Vec<NavLink>; };
+const PUBLIC_MENU_SLOTS = Task.crossing<Vec<PublicMenuSnap>>(1).lasting();
 const PUBLIC_MENU_INIT = Task.atomic(0);
+const MAX_PUBLIC_MENU_SLOTS: i64 = 16;
 
 function ensureMenuCache(): void {
     if (PUBLIC_MENU_INIT.compareExchange(0, 1)) {
-        void Task.send(PUBLIC_MENU_SLOTS, new Map<string, PublicMenuSnap>());
+        void Task.send(PUBLIC_MENU_SLOTS, []);
     }
 }
 
@@ -375,23 +376,38 @@ export function menu(context: Table.Context): Vec<NavLink> throws Model.Rejectio
     if (verOpt === undefined) { return buildMenu(context); }
     const ver = verOpt!;
     ensureMenuCache();
-    let map = Task.receive(PUBLIC_MENU_SLOTS)!;
+    let list = Task.receive(PUBLIC_MENU_SLOTS)!;
     let hit: Option<Vec<NavLink>> = undefined;
     try {
-        const snap = map.get(rt.id);
-        if (snap !== undefined && snap!.version === ver) { hit = Option.some(snap!.links); }
+        for (const snap of list) {
+            if (snap.rtId === rt.id && snap.version === ver) {
+                hit = Option.some(snap.links);
+                break;
+            }
+        }
     } finally {
-        void Task.send(PUBLIC_MENU_SLOTS, map);
+        void Task.send(PUBLIC_MENU_SLOTS, list);
     }
     if (hit !== undefined) { return hit!; }
     const links = buildMenu(context);
     const afterVer = catalogDataVersion(rt, context);
     if (afterVer !== undefined && afterVer! === ver) {
-        let map2 = Task.receive(PUBLIC_MENU_SLOTS)!;
+        let list2 = Task.receive(PUBLIC_MENU_SLOTS)!;
         try {
-            map2.set(rt.id, { version: ver, links });
+            let updated = false;
+            for (let i = 0; i < list2.length; i += 1) {
+                if (list2[i].rtId === rt.id) {
+                    list2[i] = { rtId: rt.id, version: ver, links };
+                    updated = true;
+                    break;
+                }
+            }
+            if (!updated) {
+                if (list2.length >= MAX_PUBLIC_MENU_SLOTS) { list2.shift(); }
+                list2.push({ rtId: rt.id, version: ver, links });
+            }
         } finally {
-            void Task.send(PUBLIC_MENU_SLOTS, map2);
+            void Task.send(PUBLIC_MENU_SLOTS, list2);
         }
     }
     return links;

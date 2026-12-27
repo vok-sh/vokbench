@@ -2067,3 +2067,67 @@ test("filtered pages of strangers are few a second, a visitor's own clicks are f
     expect(WebServer.admitStranger(counter, 7, 2)).toBe(false);
     expect(WebServer.admitStranger(counter, 8, 2)).toBe(true);
 });
+
+test("blocked render-slot wait caps waiters at 2 * renderLimit, returns atomics on all exits, and reserves slots for unfiltered pages", () => {
+    const {ctx, dbPath} = freshContext("crawler-waiter-cap");
+    try {
+        const rt = ctx.runtime;
+        expect(rt.renderWaiterLimit).toBe(Math.maxI64(2, rt.renderLimit * 2));
+
+        // 1. Saturate all filtered slots; reserved slots remain open for unfiltered pages.
+        let heldFiltered: i64 = 0;
+        for (const _ of range(0, rt.filteredLimit)) {
+            if (ApiUtil.acquireRenderSlot(rt, 0, true)) { heldFiltered += 1; }
+        }
+        expect(heldFiltered).toBe(rt.filteredLimit);
+        try {
+            expect(ApiUtil.acquireRenderSlot(rt, 0, true)).toBe(false);
+            if (rt.renderLimit > rt.filteredLimit) {
+                const coldModel = ctx.answer(Request("GET", "/models/qwen4-35b-a3b", [], b""));
+                expect(coldModel.status).toBe(200);
+            }
+        } finally {
+            for (const _ of range(0, heldFiltered)) { ApiUtil.releaseRenderSlot(rt, true); }
+        }
+        expect(rt.renderInFlight.load()).toBe(0);
+        expect(rt.filteredInFlight.load()).toBe(0);
+        expect(rt.renderWaiting.load()).toBe(0);
+
+        // 2. Saturate all render slots and park renderWaiterLimit waiters; excess request is refused at once (< 250 ms) with 503 + Retry-After.
+        let heldAll: i64 = 0;
+        for (const _ of range(0, rt.renderLimit)) {
+            if (ApiUtil.acquireRenderSlot(rt, 0, false)) { heldAll += 1; }
+        }
+        expect(heldAll).toBe(rt.renderLimit);
+        let waiterTasks: Vec<Task.Task<bool>> = [];
+        try {
+            for (const _ of range(0, rt.renderWaiterLimit)) {
+                waiterTasks.push(Task.spawn((): bool => ApiUtil.acquireRenderSlot(rt, 400, true)));
+            }
+            const waitStart = Task.now();
+            while (rt.renderWaiting.load() < rt.renderWaiterLimit && Task.now() - waitStart < 300) {
+                Task.sleep(2);
+            }
+            expect(rt.renderWaiting.load()).toBe(rt.renderWaiterLimit);
+
+            const tFast = Task.now();
+            const refused = ctx.answer(Request("GET", "/?q=excess-waiter-refused", [], b""));
+            const elapsed = Task.now() - tFast;
+            expect(refused.status).toBe(503);
+            expect(Http.header(refused.headers, "retry-after")).toBe(Option.some("5"));
+            expect(elapsed < 250).toBe(true);
+            expect(rt.renderWaiting.load()).toBe(rt.renderWaiterLimit);
+        } finally {
+            for (const _ of range(0, heldAll)) { ApiUtil.releaseRenderSlot(rt, false); }
+            for (const t of waiterTasks) {
+                const got = Task.join(t);
+                if (got) { ApiUtil.releaseRenderSlot(rt, true); }
+            }
+        }
+        expect(rt.renderInFlight.load()).toBe(0);
+        expect(rt.filteredInFlight.load()).toBe(0);
+        expect(rt.renderWaiting.load()).toBe(0);
+    } finally {
+        cleanupDb(dbPath);
+    }
+});
