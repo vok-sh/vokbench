@@ -14,7 +14,7 @@ import * as Security from "vok/security";
 import * as Task from "vok/task";
 import {Auth, OAuth, Person, Pages, ProviderLink} from "@vok/app";
 import * as Table from "@vok/app/table";
-import {BenchProfile} from "./schema.vok";
+import {BenchProfile, isMakerLogin} from "./schema.vok";
 import {USER_AGENT, trimTrailingSlash} from "../common/format.vok";
 
 export type AuthConfig = {
@@ -107,6 +107,11 @@ export function isAdmin(cfg: AuthConfig, request: Request, user: Option<User>): 
     return (user !== undefined && user!.admin) || isAdminBearer(cfg, request);
 }
 
+/** Whether the caller is a signed-in maker (in MAKERS) or an admin. */
+export function isMaker(cfg: AuthConfig, request: Request, user: Option<User>): bool {
+    return (user !== undefined && isMakerLogin(user!.login)) || isAdmin(cfg, request, user);
+}
+
 /** Ensures a VokApp Auth Person + ProviderLink + BenchProfile exist for a verified GitHub account, returning `personId`. */
 export function ensureGithubAccount(
     authDb: Data.Db, appDb: Data.Db, githubId: string, login: string, name: string, avatarUrl: string, now: i64
@@ -180,14 +185,16 @@ export function resolvePersonUser(authDb: Option<Data.Db>, appDb: Option<Data.Db
         for (const l of links) {
             if (l.provider === "github" && l.subject !== "") { gid = l.subject; break; }
         }
-        const handle = person!.name.trim() !== "" ? person!.name.trim() : gid;
+        const displayName = person!.name.trim() !== "" ? person!.name.trim() : gid;
+        // Security: never trust mutable Person.name (GitHub display name) as a verified login for maker/admin authorization.
+        // Only accounts with a verified BenchProfile (populated from GitHub's immutable login) receive login-based maker/admin rights.
         return {
             sub: `github:${gid}`,
             githubId: gid,
-            login: handle,
-            name: handle,
+            login: "",
+            name: displayName,
             avatarUrl: "",
-            admin: isAdminLogin(cfg, handle) || pid === "owner"
+            admin: pid === "owner"
         };
     } catch { return undefined; }
 }

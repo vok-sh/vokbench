@@ -5,7 +5,8 @@ import * as Http from "vok/http";
 import * as Pages from "@vok/app/pages";
 import {workloads, tracks, conditionSpecs, canonicalEngineKind} from "../../../web/schema.vok";
 import * as Catalog from "../../../web/catalog_query.vok";
-import {cacheableJson, errJson} from "../../../web/api_util.vok";
+import * as Visibility from "../../../web/visibility.vok";
+import {cacheableJson, noStoreJson, errJson} from "../../../web/api_util.vok";
 
 export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
 
@@ -23,7 +24,8 @@ type MetaWire = {
 
 export function GET(props: Pages.Props): Http.Response {
     try {
-        const meta = Catalog.catalogMeta(props.context);
+        const viewer = Visibility.viewerOf(props.context, props.request);
+        const meta = Catalog.catalogMeta(props.context, undefined, viewer);
         const out: MetaWire = {
             total_runs: meta.totalRuns, verified_runs: meta.verifiedRuns,
             exact_runs: meta.exactRuns, community_runs: meta.communityRuns,
@@ -41,7 +43,7 @@ export function GET(props: Pages.Props): Http.Response {
             tracks: tracks().map((t): MetaTrackWire => ({ id: t.id, label: t.label, short_label: t.shortLabel, summary: t.summary })),
             conditions: conditionSpecs().map((c): MetaConditionWire => ({ id: c.id, label: c.label, summary: c.summary, restricts_parity: c.restrictsParity }))
         };
-        return cacheableJson(out);
+        return viewer.maker ? noStoreJson(out) : cacheableJson(out);
     } catch (r) {
         return errJson(Http.STATUS_INTERNAL_ERROR, r.message);
     }

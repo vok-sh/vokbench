@@ -130,6 +130,7 @@ export type SubmitRunWire = {
     ram_used_gib?: f64;
     exact_pass?: i64;
     verified?: bool;
+    visibility?: string;
     notes?: string;
     note?: string;
     command?: string;
@@ -191,6 +192,7 @@ export type SubmitBatchWire = {
     ram_used_gib?: f64;
     exact_pass?: i64;
     verified?: bool;
+    visibility?: string;
     suite_version?: string;
     track?: string;
     conditions?: string;

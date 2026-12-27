@@ -1,0 +1,267 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Single visibility gate and leak guard for VokBench.
+// EVERY page, API, export, search, count, and feed reads BenchRun and BenchRecord through this module.
+// Fail-closed: only rows with visibility === "public" are readable when viewer.maker is false.
+import {Request} from "vok/http";
+import * as Model from "@vok/model/model";
+import * as Table from "@vok/app/table";
+import * as Text from "vok/text";
+import {BenchRun, BenchRecord, VIS_PUBLIC, VIS_PRIVATE, isPublicVisibility, isMakerLogin} from "./schema.vok";
+import * as Auth from "./auth.vok";
+import {runtimeFor} from "./api_util.vok";
+
+export type Viewer = {
+    maker: bool;
+    admin: bool;
+    user: Option<Auth.User>;
+};
+
+export function anonymousViewer(): Viewer {
+    return { maker: false, admin: false, user: undefined };
+}
+
+/** Resolves the viewer from the request context (and optional HTTP request for admin Bearer token).
+ * Fail-closed: returns an anonymous non-maker viewer if runtime or user resolution fails. */
+export function viewerOf(context: Table.Context, request: Option<Request> = undefined): Viewer {
+    try {
+        const rt = runtimeFor(context);
+        const user = Auth.resolveContextUser(context, rt.auth);
+        const adminBearer = request !== undefined && Auth.isAdminBearer(rt.auth, request!);
+        const admin = (user !== undefined && user!.admin) || adminBearer;
+        const maker = (user !== undefined && isMakerLogin(user!.login)) || admin;
+        return { maker, admin, user };
+    } catch {
+        return anonymousViewer();
+    }
+}
+
+/** Returns a trusted Table.Context for internal gated queries (tables carry no @PublicRead so external /_a and /_view routes are denied). */
+export function trustedContext(context: Table.Context): Table.Context {
+    return { ...context, scoped: context.scoped === undefined ? undefined : context.scoped!.trusted() };
+}
+
+/** Whether VIEWER may read a row with VISIBILITY. Only explicit "public" rows are readable by non-makers. */
+export function canRead(viewer: Viewer, visibility: string): bool {
+    return isPublicVisibility(visibility) || viewer.maker;
+}
+
+/** THE one function returning readable BenchRun rows for VIEWER.
+ * Non-makers receive strictly `visibility === "public"` rows (enforced in both SQL predicate and post-filter). */
+export function readableRuns(
+    context: Table.Context,
+    viewer: Viewer,
+    includeRemoved: bool = false,
+    modelFilter: string = "",
+    engineFilter: string = ""
+): Vec<BenchRun> throws Model.Rejection {
+    const runTbl = Table.table<BenchRun>(trustedContext(context), "decodeAggX10 desc, id asc");
+    const pubOnly = !viewer.maker;
+    const allowRemoved = includeRemoved && viewer.admin;
+    let rows: Vec<BenchRun>;
+    if (allowRemoved) {
+        rows = runTbl.rows();
+    } else if (pubOnly) {
+        if (modelFilter !== "" && engineFilter !== "") {
+            rows = runTbl.where(r => r.visibility === VIS_PUBLIC && r.status !== "removed" && r.modelSlug === modelFilter && r.engineSlug === engineFilter, "decodeAggX10 desc, id asc", 5000);
+        } else if (modelFilter !== "") {
+            rows = runTbl.where(r => r.visibility === VIS_PUBLIC && r.status !== "removed" && r.modelSlug === modelFilter, "decodeAggX10 desc, id asc", 5000);
+        } else if (engineFilter !== "") {
+            rows = runTbl.where(r => r.visibility === VIS_PUBLIC && r.status !== "removed" && r.engineSlug === engineFilter, "decodeAggX10 desc, id asc", 5000);
+        } else {
+            rows = runTbl.where(r => r.visibility === VIS_PUBLIC && r.status !== "removed", "decodeAggX10 desc, id asc", 5000);
+        }
+    } else {
+        if (modelFilter !== "" && engineFilter !== "") {
+            rows = runTbl.where(r => r.status !== "removed" && r.modelSlug === modelFilter && r.engineSlug === engineFilter, "decodeAggX10 desc, id asc", 5000);
+        } else if (modelFilter !== "") {
+            rows = runTbl.where(r => r.status !== "removed" && r.modelSlug === modelFilter, "decodeAggX10 desc, id asc", 5000);
+        } else if (engineFilter !== "") {
+            rows = runTbl.where(r => r.status !== "removed" && r.engineSlug === engineFilter, "decodeAggX10 desc, id asc", 5000);
+        } else {
+            rows = runTbl.where(r => r.status !== "removed", "decodeAggX10 desc, id asc", 5000);
+        }
+    }
+    const fault = context.meter.fault.load();
+    if (fault.status >= 400) { throw fault; }
+    return rows.filter(r => canRead(viewer, r.visibility) && (allowRemoved || r.status !== "removed"));
+}
+
+/** Single-run lookup gated through `canRead`. Returns undefined (404) if missing, removed, or private to a non-maker. */
+export function readableRunById(
+    context: Table.Context,
+    viewer: Viewer,
+    id: string,
+    includeRemoved: bool = false
+): Option<BenchRun> throws Model.Rejection {
+    const runTbl = Table.table<BenchRun>(trustedContext(context), "id asc");
+    const found = runTbl.where(r => r.id === id, "id asc", 1);
+    const fault = context.meter.fault.load();
+    if (fault.status >= 400) { throw fault; }
+    if (found.length === 0) { return undefined; }
+    const r = found[0];
+    if (!canRead(viewer, r.visibility)) { return undefined; }
+    if (r.status === "removed" && !(includeRemoved && viewer.admin)) { return undefined; }
+    return r;
+}
+
+/** THE one function returning readable BenchRecord rows for VIEWER (newest first).
+ * When ONLY_PUBLIC is true (e.g. published public comparison pages), only public records are returned even for makers. */
+export function readableRecords(
+    context: Table.Context,
+    viewer: Viewer,
+    onlyPublic: bool = false
+): Vec<BenchRecord> throws Model.Rejection {
+    const tbl = Table.table<BenchRecord>(trustedContext(context), "published desc");
+    const pubOnly = onlyPublic || !viewer.maker;
+    const rows = pubOnly
+        ? tbl.where(r => r.visibility === VIS_PUBLIC, "published desc", 5000)
+        : tbl.rows();
+    const fault = context.meter.fault.load();
+    if (fault.status >= 400) { throw fault; }
+    return rows.filter(r => pubOnly ? isPublicVisibility(r.visibility) : canRead(viewer, r.visibility));
+}
+
+// ---- Secret and private host leak guard ("Never: private names, hosts' addresses, customers or tokens in a run")
+
+function isDigit(b: i64): bool { return b >= 48 && b <= 57; }
+function isAlphaNumDot(b: i64): bool {
+    return (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b === 46;
+}
+function isHostChar(b: i64): bool {
+    return isAlphaNumDot(b) || b === 45;
+}
+function isHexChar(b: i64): bool {
+    return isDigit(b) || (b >= 97 && b <= 102) || (b >= 65 && b <= 70);
+}
+
+/** True when TEXT contains a dotted private or link-local IPv4 literal (10/8, 172.16-31/12, 192.168/16, 100.64-127/10, 169.254/16). */
+function hasPrivateIpv4(text: string): bool {
+    const n = text.byteLength;
+    let i: i64 = 0;
+    while (i < n) {
+        if (!isDigit(i64(text.byteAt(i)))) { i += 1; continue; }
+        // Do not let '-' block detection (catches `--host-10.0.0.5` / `ip-192.168.1.2`); only skip if directly preceded by alnum/dot.
+        if (i > 0 && isAlphaNumDot(i64(text.byteAt(i - 1)))) {
+            while (i < n && isDigit(i64(text.byteAt(i)))) { i += 1; }
+            continue;
+        }
+        let start = i;
+        let parts: Vec<i64> = [];
+        let ok = true;
+        for (const oct of range(0, 4)) {
+            const dStart = i;
+            while (i < n && isDigit(i64(text.byteAt(i)))) { i += 1; }
+            if (i === dStart || i - dStart > 3) { ok = false; break; }
+            const val = Text.parseI64(text.byteSlice(dStart, i)).valueOr(-1);
+            if (val < 0 || val > 255) { ok = false; break; }
+            parts.push(val);
+            if (oct < 3) {
+                if (i >= n || text.byteAt(i) !== 46u) { ok = false; break; }
+                i += 1;
+            }
+        }
+        if (ok && parts.length === 4) {
+            const nextOk = i >= n || !isAlphaNumDot(i64(text.byteAt(i)));
+            if (nextOk) {
+                const a = parts[0]; const b = parts[1];
+                if (a === 10) { return true; }
+                if (a === 192 && b === 168) { return true; }
+                if (a === 172 && b >= 16 && b <= 31) { return true; }
+                if (a === 100 && b >= 64 && b <= 127) { return true; }
+                if (a === 169 && b === 254) { return true; }
+            }
+        }
+        if (i === start) { i += 1; }
+    }
+    return false;
+}
+
+/** True when LO contains a private ULA (fc00::/7, fd00::/8) or link-local (fe80::/10) IPv6 literal. */
+function hasPrivateIpv6(lo: string): bool {
+    const n = lo.byteLength;
+    for (const prefix of ["fd", "fc", "fe80:"]) {
+        let from: i64 = 0;
+        while (true) {
+            const at = lo.byteIndexOf(prefix, from);
+            if (at < 0) { break; }
+            const prevOk = at === 0 || !isHexChar(i64(lo.byteAt(at - 1)));
+            if (prevOk) {
+                if (prefix === "fe80:") { return true; }
+                // Match `fdXX:` or `fcXX:` followed by hex or `:` (ULA IPv6 address such as Tailscale fd7a:115c:a1e0::...).
+                if (at + 5 <= n && isHexChar(i64(lo.byteAt(at + 2))) && isHexChar(i64(lo.byteAt(at + 3))) && lo.byteAt(at + 4) === 58u) {
+                    const after = at + 5 < n ? i64(lo.byteAt(at + 5)) : 0;
+                    if (after === 58 || isHexChar(after)) { return true; }
+                }
+            }
+            from = at + 1;
+        }
+    }
+    return false;
+}
+
+/** True when LO contains URL userinfo credentials (`://user:pass@host` or `://token@host`). */
+function hasUrlBasicAuth(lo: string): bool {
+    let from: i64 = 0;
+    while (true) {
+        const at = lo.byteIndexOf("://", from);
+        if (at < 0) { break; }
+        let i = at + 3;
+        while (i < lo.byteLength) {
+            const c = i64(lo.byteAt(i));
+            if (c === 47 || c === 32 || c === 9 || c === 10 || c === 13 || c === 34 || c === 39) { break; }
+            if (c === 64 && i > at + 3) { return true; }
+            i += 1;
+        }
+        from = at + 3;
+    }
+    return false;
+}
+
+function hasPrivateDnsSuffix(lo: string): bool {
+    for (const suffix of [".ts.net", ".internal", ".lan", ".corp", ".local"]) {
+        let from: i64 = 0;
+        while (true) {
+            const at = lo.byteIndexOf(suffix, from);
+            if (at < 0) { break; }
+            const end = at + suffix.byteLength;
+            // Ensure `.local` does not match `.localhost` or `.localdomain` words inside prose.
+            const after = end < lo.byteLength ? i64(lo.byteAt(end)) : 0;
+            const sep = after === 0 || after === 47 || after === 58 || after === 32 || after === 9 || after === 10 || after === 13
+                || after === 34 || after === 39 || after === 44 || after === 41 || after === 63 || after === 35 || after === 59
+                || after === 93 || after === 125 || after === 62;
+            const before = at > 0 ? i64(lo.byteAt(at - 1)) : 0;
+            if (sep && isHostChar(before) && before !== 46) { return true; }
+            from = end;
+        }
+    }
+    return false;
+}
+
+/** Returns a rejection reason when TEXT contains a credential token or private host address, or "" when clean. */
+export function leakViolation(text: string): string {
+    if (text === "") { return ""; }
+    for (const pat of ["ghp_", "gho_", "ghu_", "ghs_", "github_pat_", "sk-ant-", "sk-proj-", "hf_", "AKIA"]) {
+        if (text.includes(pat)) { return `Run contains a secret or token pattern (${pat}). Remove credentials before sending.`; }
+    }
+    const lo = text.asciiLowerCase();
+    for (const pat of [
+        "vok_bench_token=", "vokbench_token=", "vokbench_ingest_token=",
+        "openai_api_key=", "anthropic_api_key=",
+        "authorization: bearer ", "authorization:bearer", "bearer t.",
+        "--token t.", "--token=t.", "-----begin "
+    ]) {
+        if (lo.includes(pat)) { return "Run contains a credential or token. Remove credentials before sending."; }
+    }
+    if (hasUrlBasicAuth(lo)) {
+        return "Run contains embedded URL credentials. Remove credentials before sending.";
+    }
+    if (hasPrivateIpv4(text) || hasPrivateIpv6(lo)) {
+        return "Run contains a private IP address. Use localhost or HOST instead of host addresses.";
+    }
+    if (hasPrivateDnsSuffix(lo)) {
+        return "Run contains a private host name (.ts.net/.internal/.local/.lan/.corp). Remove host addresses before sending.";
+    }
+    return "";
+}

@@ -24,7 +24,7 @@ export function POST(props: Pages.Props): Http.Response {
             body.action, body.note, moderator, sys.time()
         );
         invalidateCatalog(props.context);
-        return noStoreJson({ ok: true, id: updated.id, status: updated.status, moderation_note: updated.moderationNote });
+        return noStoreJson({ ok: true, id: updated.id, status: updated.status, visibility: updated.visibility, moderation_note: updated.moderationNote });
     } catch (why: string) {
         return errJson(Http.STATUS_BAD_REQUEST, why);
     }

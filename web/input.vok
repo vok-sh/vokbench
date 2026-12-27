@@ -37,6 +37,8 @@ export function moderationNoticeMessage(code: string): string {
     if (code === "flag") { return "Run flagged for review."; }
     if (code === "remove") { return "Run removed."; }
     if (code === "restore") { return "Run restored."; }
+    if (code === "publish") { return "Run published."; }
+    if (code === "unpublish") { return "Run set to private."; }
     if (code === "curate_err") { return "Could not publish curated run — check required fields and URL."; }
     return "";
 }
@@ -135,6 +137,7 @@ type FilterWireQuery = {
     source: string; user: string;
     verified: string; exact: string; versions: string;
     scope: string; track: string; engine_kind: string; sort: string; view: string; all: string;
+    visibility: string;
 };
 
 /** Whether Q has a filter of the LLM runs, of today or of an older page (`best`, `view`). */
@@ -153,7 +156,8 @@ export function filterFromQuery(q: Http.Params, db: Data.Db): Filter {
         os: "", backend: "", quant: "", workload: "", concurrency: 0,
         source: "", user: "",
         verified: "", exact: "", versions: "",
-        scope: "", track: "", engine_kind: "", sort: "", view: "", all: ""
+        scope: "", track: "", engine_kind: "", sort: "", view: "", all: "",
+        visibility: ""
     });
     const verRaw = raw.versions.trim().toLowerCase();
     const scopeRaw = raw.scope.trim().toLowerCase();
@@ -166,8 +170,10 @@ export function filterFromQuery(q: Http.Params, db: Data.Db): Filter {
     const rawGpu = raw.gpu.trim().toLowerCase();
     const gpu = rawGpu === "all" ? "" : rawGpu;
     const rawEngine = raw.engine.trim();
-    const engine = rawEngine === "" ? "" : canonicalEngineSlug(rawEngine, db);
-    const other = raw.versus.trim() === "" ? "" : canonicalEngineSlug(raw.versus.trim(), db);
+    // Match static engineSpecs() plus dynamic engines that have at least one public run (never private-only stubs).
+    const trustedDb = db.trusted();
+    const engine = rawEngine === "" ? "" : canonicalEngineSlug(rawEngine, trustedDb, true);
+    const other = raw.versus.trim() === "" ? "" : canonicalEngineSlug(raw.versus.trim(), trustedDb, true);
     const track = (trackRaw === "standard" || trackRaw === "comparable" || trackRaw === "suite" || trackRaw === "serving" || trackRaw === "kernel" || trackRaw === "custom") ? trackRaw : "";
     const engineKind = (ekRaw === "core" || ekRaw === "overlay" || ekRaw === "fork") ? ekRaw : "";
     const view = (viewRaw === "pareto" || viewRaw === "matrix") ? viewRaw : "";
@@ -194,7 +200,8 @@ export function filterFromQuery(q: Http.Params, db: Data.Db): Filter {
         track, engineKind,
         sort: raw.sort.trim().toLowerCase(),
         view,
-        all: allRaw === "1" || allRaw === "true" || rawModel === "all" || rawGpu === "all"
+        all: allRaw === "1" || allRaw === "true" || rawModel === "all" || rawGpu === "all",
+        visibility: raw.visibility.trim().toLowerCase()
     };
 }
 
@@ -216,6 +223,7 @@ export function decodeBatch(raw: string): SubmitBatchWire throws string {
     if (document === undefined) { return withoutAgents(root); }
     let batch = batchOf(document);
     batch.attestation = root.attestation;
+    batch.visibility = root.visibility;
     return withoutAgents(batch);
 }
 
@@ -233,7 +241,7 @@ export function batchItems(root: SubmitBatchWire): Vec<SubmitRunWire> {
         watts: root.watts, tok_per_w: root.tok_per_w,
         vram_used_mib: root.vram_used_mib, vram_used_gib: root.vram_used_gib,
         ram_used_mib: root.ram_used_mib, ram_used_gib: root.ram_used_gib,
-        exact_pass: root.exact_pass, verified: root.verified,
+        exact_pass: root.exact_pass, verified: root.verified, visibility: root.visibility,
         notes: root.notes, note: root.note, command: root.command,
         suite_version: root.suite_version, track: root.track, conditions: root.conditions,
         source_kind: root.source_kind, source_label: root.source_label, source_url: root.source_url,
@@ -250,7 +258,7 @@ function strOr(a?: string, b?: string, fallback: string = ""): string {
 
 export function submitInputFromWire(
     root: SubmitBatchWire, item: SubmitRunWire, defaultSource: string, defaultVerified: bool,
-    user: Option<User>, attested: bool, exactOverride: i64
+    user: Option<User>, attested: bool, exactOverride: i64, defaultVisibility: string = "public", idempotencyKey: string = ""
 ): Store.SubmitInput {
     let solo = item.decode_solo_tps ?? item.c1_tps ?? root.decode_solo_tps ?? root.c1_tps ?? 0.0;
     let agg = item.decode_agg_tps ?? root.decode_agg_tps ?? 0.0;
@@ -332,7 +340,9 @@ export function submitInputFromWire(
         sourceUrl: strOr(item.source_url, root.source_url),
         attested,
         measuredDay: strOr(item.measured_day, root.measured_day),
-        verified: item.verified ?? root.verified ?? defaultVerified
+        verified: item.verified ?? root.verified ?? defaultVerified,
+        visibility: strOr(item.visibility, root.visibility, defaultVisibility),
+        idempotencyKey
     };
 }
 

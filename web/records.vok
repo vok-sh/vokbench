@@ -15,7 +15,8 @@ import * as Query from "@vok/model/query";
 import * as Model from "@vok/model/model";
 import * as Table from "@vok/app/table";
 import {Json, parse} from "vok/json";
-import {BenchRecord} from "./schema.vok";
+import {BenchRecord, VIS_PUBLIC, VIS_PRIVATE, isPublicVisibility} from "./schema.vok";
+import * as Visibility from "./visibility.vok";
 import {safeLink} from "../common/format.vok";
 
 /** What an address of a comparison answers while it is off the site. */
@@ -39,6 +40,8 @@ function validSuite(id: string): bool {
 /** DOCUMENT read and checked: what the pages show without a further look. */
 export function checked(document: string): Bench.Published throws string {
     if (document.byteLength > MOST_DOCUMENT) { throw "the record is larger than 1 MiB"; }
+    const leak = Visibility.leakViolation(document);
+    if (leak !== "") { throw leak; }
     const read = Bench.decode(document);
     if (!validSuite(read.suite)) { throw "the record names no valid suite"; }
     if (read.title === "" || read.rows.length === 0) { throw `${read.suite}: the record has no title or no rows`; }
@@ -63,7 +66,12 @@ function refusal(next: Bench.Published, text: string, before: Option<Bench.Publi
     const same = (row: Bench.Row): string => Bench.encode({ suite: "", title: "", subjects: [], groups: [], goals: [], rows: [row] });
     for (const i of range(0, next.rows.length)) {
         const row = next.rows[i];
-        if (row.source === "run") { continue; }
+        if (row.source === "run") {
+            if (row.build.includes("+changed-")) {
+                return `${next.suite}/${row.item.id}: cannot publish a record built from a dirty tree (${row.build}); commit on main first`;
+            }
+            continue;
+        }
         if (row.source === "cited") {
             if (linkOf(text, i) !== "") { continue; }
             return `${next.suite}/${row.item.id}: a cited row needs the fact "link", an https address of its source`;
@@ -76,10 +84,10 @@ function refusal(next: Bench.Published, text: string, before: Option<Bench.Publi
     return "";
 }
 
-/** The newest row of SUITE, if it has one. */
-function newestOf(db: Data.Db, suite: string): Option<BenchRecord> throws string {
+/** The newest public row of SUITE, if it has one. */
+function newestPublicOf(db: Data.Db, suite: string): Option<BenchRecord> throws string {
     try {
-        const kept = db.from<BenchRecord>().filter((it) => it.suite === suite);
+        const kept = db.from<BenchRecord>().filter((it) => it.suite === suite && it.visibility === VIS_PUBLIC);
         return kept.orderBy(kept.column("published"), true).first();
     } catch (e: Error) { throw `could not read ${suite}: ${e.message}`; }
 }
@@ -90,34 +98,52 @@ function keep(db: Data.Db, row: BenchRecord): void throws string {
     catch (e: Error) { throw `could not keep ${row.suite}: ${e.message}`; }
 }
 
-/** Keeps DOCUMENT as the newest record of its suite; the ones before it stay. False when the newest one is the same. */
+/** Keeps DOCUMENT as the newest public record of its suite; the ones before it stay. False when the newest public one is the same. */
 export function publish(db: Data.Db, document: string, now: i64): bool throws string {
     const read = checked(document); const id = Security.digest(utf8(document));
-    const newest = newestOf(db, read.suite);
+    const newest = newestPublicOf(db, read.suite);
     if (newest !== undefined && newest.id === id) { return false; }
     let before: Option<Bench.Published> = undefined;
     if (newest !== undefined && newest.document !== "") { before = checked(newest.document); }
     const why = refusal(read, document, before);
     if (why !== "") { throw why; }
-    keep(db, { id, suite: read.suite, document, published: now });
+    keep(db, { id, suite: read.suite, document, published: now, visibility: VIS_PUBLIC });
     return true;
 }
 
-/** Takes the record of SUITE off the pages; its documents stay in the database. False when the site shows none. */
+/** Keeps DOCUMENT as a private development record (never visible to signed-out readers).
+ * Dirty trees (COMMIT+changed-HASH) and single-product development runs are allowed. Idempotent on document SHA-256. */
+export function keepPrivate(db: Data.Db, document: string, now: i64): { id: string; suite: string; changed: bool; } throws string {
+    const read = checked(document);
+    const id = Security.digest(utf8(document));
+    let existing: Option<BenchRecord> = undefined;
+    try { existing = db.from<BenchRecord>().filter((it) => it.id === id).first(); }
+    catch (e: Error) { throw `could not check ${read.suite}: ${e.message}`; }
+    if (existing !== undefined) {
+        return { id, suite: read.suite, changed: false };
+    }
+    keep(db, { id, suite: read.suite, document, published: now, visibility: VIS_PRIVATE });
+    return { id, suite: read.suite, changed: true };
+}
+
+/** Takes the public record of SUITE off the pages; its documents stay in the database. False when the site shows none. */
 export function withdraw(db: Data.Db, suite: string, now: i64): bool throws string {
-    const newest = newestOf(db, suite);
+    const newest = newestPublicOf(db, suite);
     if (newest === undefined || newest.document === "") { return false; }
-    keep(db, { id: Security.digest(utf8(`withdrawn ${suite} ${now}`)), suite, document: "", published: now });
+    keep(db, { id: Security.digest(utf8(`withdrawn ${suite} ${now}`)), suite, document: "", published: now, visibility: VIS_PUBLIC });
     return true;
 }
 
-/** The records of the suites that are not withdrawn, the newest first: the first one of a suite is what the pages show. */
+/** The public records of the suites that are not withdrawn, the newest first: the first one of a suite is what the pages show. */
 export function documents(context: Table.Context): Vec<BenchRecord> throws Model.Rejection {
-    const all = Table.table<BenchRecord>(context, "published desc").rows();
-    const fault = context.meter.fault.load();
-    if (fault.status >= 400) { throw fault; }
+    const all = Visibility.readableRecords(context, Visibility.anonymousViewer(), true);
     const newest = newestOnes(all);
     return all.filter(row => row.document !== "" && newest.some(one => one.suite === row.suite && one.document !== ""));
+}
+
+/** All readable records for VIEWER (public + private for makers; strictly public for non-makers), newest first, without withdrawal tombstones. */
+export function readableHistory(context: Table.Context, viewer: Visibility.Viewer): Vec<BenchRecord> throws Model.Rejection {
+    return Visibility.readableRecords(context, viewer, false).filter(row => row.document !== "");
 }
 
 /** The first record of each suite in ALL. */

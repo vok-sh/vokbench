@@ -9,7 +9,8 @@ import * as Security from "vok/security";
 import * as Data from "@vok/model/data";
 import * as Model from "@vok/model/model";
 import * as Table from "@vok/app/table";
-import {BenchFlag, BenchRecord, BenchSubmission, validFlagReason} from "./schema.vok";
+import {BenchFlag, BenchRecord, BenchSubmission, VIS_PUBLIC, validFlagReason} from "./schema.vok";
+import * as Visibility from "./visibility.vok";
 import {checked, linkOf} from "./records.vok";
 import {cleanText, isoDay} from "../common/format.vok";
 
@@ -82,7 +83,7 @@ function isOutlier(sent: Bench.Published, official: Option<Bench.Published>): bo
 function officialOf(db: Data.Db, suite: string): Option<Bench.Published> throws string {
     let newest: Option<BenchRecord> = undefined;
     try {
-        const some = db.from<BenchRecord>().filter((it) => it.suite === suite);
+        const some = db.from<BenchRecord>().filter((it) => it.suite === suite && it.visibility === VIS_PUBLIC);
         newest = some.orderBy(some.column("published"), true).first();
     } catch (e: Error) { throw `could not read ${suite}: ${e.message}`; }
     return newest === undefined || newest!.document === "" ? undefined : Bench.decode(newest!.document);
@@ -118,7 +119,7 @@ export function submit(db: Data.Db, document: string, submitterId: string, submi
 
 /** The records that people sent, without the removed ones unless REMOVED says so, the newest first. */
 export function sent(context: Table.Context, removed: bool = false): Vec<BenchSubmission> throws Model.Rejection {
-    const all = Table.table<BenchSubmission>(context, "created desc").rows();
+    const all = Table.table<BenchSubmission>(Visibility.trustedContext(context), "created desc").rows();
     const fault = context.meter.fault.load();
     if (fault.status >= 400) { throw fault; }
     return removed ? all : all.filter(each => each.status !== "removed");

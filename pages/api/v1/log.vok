@@ -1,0 +1,32 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// GET /api/v1/log: compact measurement history with previous-run delta and best-competitor ratio (`vok bench log`).
+// Maker-only: signed-out and non-maker readers receive 404 (no trace of private rows).
+import * as Http from "vok/http";
+import * as Pages from "@vok/app/pages";
+import * as Input from "../../../web/input.vok";
+import * as Log from "../../../web/log.vok";
+import * as Visibility from "../../../web/visibility.vok";
+import {noStoreJson, errJson} from "../../../web/api_util.vok";
+
+export function GET(props: Pages.Props): Http.Response {
+    try {
+        const viewer = Visibility.viewerOf(props.context, props.request);
+        if (!viewer.maker) {
+            return errJson(Http.STATUS_NOT_FOUND, "Not found.");
+        }
+        const q = Http.queryOf(props.request);
+        const f: Log.LogFilter = {
+            suite: q.get("suite").trim(),
+            machine: q.get("machine").trim(),
+            model: q.get("model").trim(),
+            since: q.get("since").trim(),
+            visibility: q.get("visibility").trim().toLowerCase(),
+            limit: Input.parseI64Or(q.get("limit"), 50)
+        };
+        return noStoreJson(Log.buildLog(props.context, viewer, f, sys.time()));
+    } catch (r) {
+        return errJson(Http.STATUS_INTERNAL_ERROR, r.message);
+    }
+}

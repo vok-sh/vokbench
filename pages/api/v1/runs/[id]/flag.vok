@@ -4,6 +4,8 @@
 import * as Http from "vok/http";
 import * as Pages from "@vok/app/pages";
 import * as Store from "../../../../../web/store.vok";
+import * as Visibility from "../../../../../web/visibility.vok";
+import {VIS_PUBLIC} from "../../../../../web/schema.vok";
 import {
     MAX_BODY_BYTES, runtimeFor, throttle, clientHash,
     noStoreJson, errJson, invalidateCatalog
@@ -17,10 +19,16 @@ export function POST(props: Pages.Props): Http.Response {
         if (!throttle(rt, props.request, "flg", 30, 600)) {
             return errJson(Http.STATUS_TOO_MANY_REQUESTS, "Too many reports. Try again later.");
         }
+        const viewer = Visibility.viewerOf(props.context, props.request);
+        const runId = props.params.get("id");
+        const found = Visibility.readableRunById(props.context, viewer, runId, false);
+        if (found === undefined || found!.visibility !== VIS_PUBLIC) {
+            return errJson(Http.STATUS_NOT_FOUND, "Benchmark run not found.");
+        }
         let body: FlagBody;
         try { body = Http.jsonBody<FlagBody>(props.request, MAX_BODY_BYTES); } catch (errResp: Http.Response) { return errResp; }
         const res = Store.flagRun(
-            props.context.scoped!.trusted(), props.params.get("id"),
+            props.context.scoped!.trusted(), runId,
             body.reason, body.detail, clientHash(props.request), sys.time()
         );
         invalidateCatalog(props.context);

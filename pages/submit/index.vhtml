@@ -21,7 +21,7 @@ const pid = engTbl.context.me.startsWith("person:") ? engTbl.context.me.byteSlic
 const q = Http.queryOf(request);
 const authMsg = Input.authNoticeMessage(q.get("auth_notice").trim());
 const initialNotice = authMsg !== "" ? authMsg : Input.submitNoticeMessage(q.get("notice").trim());
-const engines = engTbl.rows();
+const engines = Catalog.catalogMeta(engTbl.context)!.allEngines;
 
 function createToken(): void {
     if (user === undefined || pid === "") {

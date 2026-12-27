@@ -46,14 +46,6 @@ function cmdServe(ctx: Cli.Context): i64 throws string {
         while (true) { void(Auth.refreshRepoStars(authCfg.githubApiUrl, "vok-sh/vokbench")); Task.sleep(600000); }
     }));
     void(Task.spawn((): bool => Track.runTrackWorker()));
-    const configuredHost = sys.environment("LISTEN") ?? sys.environment("HOST") ?? "127.0.0.1";
-    const configuredPort = Text.parseI64((sys.environment("PORT") ?? "").trim()).valueOr(-1);
-    if (listen === configuredHost && (configuredPort <= 0 || configuredPort === port)) {
-        ctx.line(`VokBench ${VERSION} listening on http://${listen}:${port} (db=${dbPath}, origin=${authCfg.origin})`);
-        const code = built.app.listen(port);
-        if (code !== 0) { return failMsg(ctx, `Server exited with status ${code}`); }
-        return 0;
-    }
     let listener: Listener;
     try { listener = sys.listen(listen, port); } catch (e) {
         return failMsg(ctx, `Could not listen on ${listen}:${port}: ${e.message()}`);
@@ -61,7 +53,10 @@ function cmdServe(ctx: Cli.Context): i64 throws string {
     const hosted = built.app.hosted();
     ctx.line(`VokBench ${VERSION} listening on http://${listen}:${port} (db=${dbPath}, origin=${authCfg.origin})`);
     const answer = Http.whole(hosted.answer);
-    try { void(Http.serve(listener, (req: Http.Request): Http.Response => Http.compressed(req, answer(req)))); } catch (e) {
+    try {
+        void(Http.serve(listener, (req: Http.Request): Http.Response =>
+            Http.compressed(req, WebServer.hardenAuthCache(req, answer(req)))));
+    } catch (e) {
         return failMsg(ctx, `Server stopped with error: ${e.message()}`);
     }
     return 0;

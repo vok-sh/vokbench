@@ -4,9 +4,11 @@
 import * as Http from "vok/http";
 import * as Model from "@vok/model/model";
 import * as Pages from "@vok/app/pages";
+import * as Security from "vok/security";
 import * as Store from "../../../../web/store.vok";
 import * as Auth from "../../../../web/auth.vok";
 import * as Input from "../../../../web/input.vok";
+import {VIS_PUBLIC, VIS_PRIVATE} from "../../../../web/schema.vok";
 import {SubmitBatchWire} from "../../../../common/wire.vok";
 import {runtimeFor, noStoreJson, errJson, invalidateCatalog} from "../../../../web/api_util.vok";
 
@@ -26,13 +28,19 @@ export function POST(props: Pages.Props): Http.Response {
         const list = Input.batchItems(root);
         const db = props.context.scoped!.trusted();
         const now = sys.time();
+        const idemKey = Security.digest(props.request.body);
+        const qVis = Http.queryOf(props.request).get("visibility").trim().toLowerCase();
+        const defaultVis = qVis === VIS_PUBLIC ? VIS_PUBLIC : VIS_PRIVATE;
         let ids: Vec<string> = [];
+        let visOut = defaultVis;
         for (const item of list) {
-            const input = Input.submitInputFromWire(root, item, "internal", true, user, true, -1);
-            ids.push(Store.submit(db, input, now, true).run.id);
+            const input = Input.submitInputFromWire(root, item, "internal", true, user, true, -1, defaultVis, idemKey);
+            const res = Store.submit(db, input, now, true);
+            ids.push(res.run.id);
+            visOut = res.run.visibility;
         }
         invalidateCatalog(props.context);
-        return noStoreJson({ ok: true, ingested: ids.length, ids }, Http.STATUS_CREATED);
+        return noStoreJson({ ok: true, ingested: ids.length, visibility: visOut, ids }, Http.STATUS_CREATED);
     } catch (why: string) {
         props.context.meter.fault.store(Model.rejection(Http.STATUS_BAD_REQUEST, why));
         return errJson(Http.STATUS_BAD_REQUEST, why);

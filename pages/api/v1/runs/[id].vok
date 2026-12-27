@@ -4,15 +4,13 @@
 import * as Http from "vok/http";
 import * as Pages from "@vok/app/pages";
 import * as Catalog from "../../../../web/catalog_query.vok";
-import * as Auth from "../../../../web/auth.vok";
-import {runtimeFor, noStoreJson, errJson} from "../../../../web/api_util.vok";
+import * as Visibility from "../../../../web/visibility.vok";
+import {noStoreJson, errJson} from "../../../../web/api_util.vok";
 
 export function GET(props: Pages.Props): Http.Response {
     try {
-        const rt = runtimeFor(props.context);
-        const user = Auth.resolveContextUser(props.context, rt.auth);
-        const admin = Auth.isAdmin(rt.auth, props.request, user);
-        const view = Catalog.loadRunView(props.context, props.params.get("id"), admin);
+        const viewer = Visibility.viewerOf(props.context, props.request);
+        const view = Catalog.loadRunView(props.context, props.params.get("id"), viewer.admin, viewer);
         if (view === undefined) { return errJson(Http.STATUS_NOT_FOUND, "Benchmark run not found."); }
         return noStoreJson(Catalog.runWire(view!));
     } catch (r) {

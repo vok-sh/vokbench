@@ -4,13 +4,16 @@
 import * as Http from "vok/http";
 import * as Pages from "@vok/app/pages";
 import * as Catalog from "../../../web/catalog_query.vok";
-import {cacheableJson, errJson} from "../../../web/api_util.vok";
+import * as Visibility from "../../../web/visibility.vok";
+import {cacheableJson, noStoreJson, errJson} from "../../../web/api_util.vok";
 
 export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
 
 export function GET(props: Pages.Props): Http.Response {
     try {
-        return cacheableJson(Catalog.inferenceSummaryWire(props.context));
+        const viewer = Visibility.viewerOf(props.context, props.request);
+        const wire = Catalog.inferenceSummaryWire(props.context, viewer);
+        return viewer.maker ? noStoreJson(wire) : cacheableJson(wire);
     } catch (r) {
         return errJson(Http.STATUS_INTERNAL_ERROR, r.message);
     }

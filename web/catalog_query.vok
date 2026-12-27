@@ -12,10 +12,14 @@ import * as Task from "vok/task";
 import * as Text from "vok/text";
 import {
     BenchModel, BenchEngine, BenchHardware, BenchRun, BenchFlag,
+    VIS_PUBLIC, VIS_PRIVATE,
     workloadLabel, sourceLabel, statusLabel, exactLabel, trackLabel,
     isComparableTrack, isStandardRankTrack, parseConditions, isRanked, measuredByUs, MEASURED_BY_US,
     engineKindLabel, engineLineageShort, canonicalEngineKind
 } from "./schema.vok";
+import {engineSpecs} from "../common/engines.vok";
+import {builtinModelSlugs} from "./seed.vok";
+import * as Visibility from "./visibility.vok";
 import {fmtTpsX10, fmtTpsShort, fmtVram, mibToGbRounded} from "../common/format.vok";
 import {slugify} from "./normalize.vok";
 
@@ -59,6 +63,7 @@ export type Filter = {
     sort: string;
     view: string;
     all: bool;
+    visibility?: string;
 };
 
 export type Facet = { kind: string; key: string; label: string; count: i64; };
@@ -220,33 +225,43 @@ function entityName(v: RunView, kind: string): string {
     return userHandle(v.run);
 }
 
-/** Loads active catalog dimensions and runs directly from the request's `Table.Context` (no in-memory full-table cache). */
-export function loadCatalog(context: Table.Context, includeRemoved: bool = false, modelFilter: string = "", engineFilter: string = ""): Catalog throws Model.Rejection {
-    const modelTbl = Table.table<BenchModel>(context, "name asc");
-    const engineTbl = Table.table<BenchEngine>(context, "name asc");
-    const hwTbl = Table.table<BenchHardware>(context, "slug asc");
-    const runTbl = Table.table<BenchRun>(context, "decodeAggX10 desc, id asc");
+/** Loads readable catalog dimensions and runs for VIEWER through `Visibility.readableRuns`.
+ * Non-makers receive only public runs and only dimensions referenced by public runs (plus static built-in engines). */
+export function loadCatalog(
+    context: Table.Context,
+    includeRemoved: bool = false,
+    modelFilter: string = "",
+    engineFilter: string = "",
+    viewerOpt: Option<Visibility.Viewer> = undefined
+): Catalog throws Model.Rejection {
+    const viewer = viewerOpt ?? Visibility.viewerOf(context);
+    const tctx = Visibility.trustedContext(context);
+    const modelTbl = Table.table<BenchModel>(tctx, "name asc");
+    const engineTbl = Table.table<BenchEngine>(tctx, "name asc");
+    const hwTbl = Table.table<BenchHardware>(tctx, "slug asc");
+
+    const runs = Visibility.readableRuns(context, viewer, includeRemoved, modelFilter, engineFilter);
+    Task.pause();
+
+    let visibleModels = new Set<string>();
+    let visibleEngines = new Set<string>();
+    let visibleHardware = new Set<string>();
+    if (!viewer.maker) {
+        for (const r of runs) {
+            visibleModels.add(r.modelSlug);
+            visibleEngines.add(r.engineSlug);
+            visibleHardware.add(r.hardwareSlug);
+        }
+        for (const slug of builtinModelSlugs()) { visibleModels.add(slug); }
+        for (const spec of engineSpecs()) { visibleEngines.add(spec.slug); }
+    }
 
     let models = new Map<string, BenchModel>();
     let engines = new Map<string, BenchEngine>();
     let hardware = new Map<string, BenchHardware>();
-    for (const m of modelTbl.rows()) { models.set(m.slug, m); }
-    for (const e of engineTbl.rows()) { engines.set(e.slug, e); }
-    for (const h of hwTbl.rows()) { hardware.set(h.slug, h); }
-    Task.pause();
-
-    let runs: Vec<BenchRun>;
-    if (includeRemoved) {
-        runs = runTbl.rows();
-    } else if (modelFilter !== "" && engineFilter !== "") {
-        runs = runTbl.where(r => r.status !== "removed" && r.modelSlug === modelFilter && r.engineSlug === engineFilter, "decodeAggX10 desc, id asc", 1000);
-    } else if (modelFilter !== "") {
-        runs = runTbl.where(r => r.status !== "removed" && r.modelSlug === modelFilter, "decodeAggX10 desc, id asc", 1000);
-    } else if (engineFilter !== "") {
-        runs = runTbl.where(r => r.status !== "removed" && r.engineSlug === engineFilter, "decodeAggX10 desc, id asc", 1000);
-    } else {
-        runs = runTbl.where(r => r.status !== "removed", "decodeAggX10 desc, id asc", 1000);
-    }
+    for (const m of modelTbl.rows()) { if (viewer.maker || visibleModels.has(m.slug)) { models.set(m.slug, m); } }
+    for (const e of engineTbl.rows()) { if (viewer.maker || visibleEngines.has(e.slug)) { engines.set(e.slug, e); } }
+    for (const h of hwTbl.rows()) { if (viewer.maker || visibleHardware.has(h.slug)) { hardware.set(h.slug, h); } }
 
     const fault = context.meter.fault.load();
     if (fault.status >= 400) { throw fault; }
@@ -256,18 +271,23 @@ export function loadCatalog(context: Table.Context, includeRemoved: bool = false
     return { models, engines, hardware, runs, runsById, computers: computersOf(runs) };
 }
 
-/** Looks up a single run + its hydrated dimensions in SQL via `Table.where`. */
-export function loadRunView(context: Table.Context, id: string, includeRemoved: bool = false): Option<RunView> throws Model.Rejection {
-    const runTbl = Table.table<BenchRun>(context, "id asc");
-    const found = runTbl.where(r => r.id === id, "id asc", 1);
-    const fault = context.meter.fault.load();
-    if (fault.status >= 400) { throw fault; }
-    if (found.length === 0) { return undefined; }
-    const r = found[0];
-    if (r.status === "removed" && !includeRemoved) { return undefined; }
-    const mRows = Table.table<BenchModel>(context, "slug asc").where(m => m.slug === r.modelSlug, "slug asc", 1);
-    const eRows = Table.table<BenchEngine>(context, "slug asc").where(e => e.slug === r.engineSlug, "slug asc", 1);
-    const hRows = Table.table<BenchHardware>(context, "slug asc").where(h => h.slug === r.hardwareSlug, "slug asc", 1);
+/** Looks up a single readable run + its hydrated dimensions through `Visibility.readableRunById`. */
+export function loadRunView(
+    context: Table.Context,
+    id: string,
+    includeRemoved: bool = false,
+    viewerOpt: Option<Visibility.Viewer> = undefined
+): Option<RunView> throws Model.Rejection {
+    const viewer = viewerOpt ?? Visibility.viewerOf(context);
+    const found = Visibility.readableRunById(context, viewer, id, includeRemoved);
+    if (found === undefined) { return undefined; }
+    const r = found!;
+    const tctx = Visibility.trustedContext(context);
+    const mRows = Table.table<BenchModel>(tctx, "slug asc").where(m => m.slug === r.modelSlug, "slug asc", 1);
+    const eRows = Table.table<BenchEngine>(tctx, "slug asc").where(e => e.slug === r.engineSlug, "slug asc", 1);
+    const hRows = Table.table<BenchHardware>(tctx, "slug asc").where(h => h.slug === r.hardwareSlug, "slug asc", 1);
+    const peers = Visibility.readableRuns(context, viewer, false, r.modelSlug)
+        .filter(other => other.hardwareSlug === r.hardwareSlug && other.workload === r.workload && other.slots === r.slots);
     const f2 = context.meter.fault.load();
     if (f2.status >= 400) { throw f2; }
     return {
@@ -275,7 +295,7 @@ export function loadRunView(context: Table.Context, id: string, includeRemoved: 
         model: mRows.length > 0 ? mRows[0] : fallbackModel(r.modelSlug),
         engine: eRows.length > 0 ? eRows[0] : fallbackEngine(r.engineSlug),
         hw: hRows.length > 0 ? hRows[0] : fallbackHw(r.hardwareSlug),
-        olderVersions: 0, gap: gapOf(r, computerFor(runTbl.where(other => other.status !== "removed" && other.modelSlug === r.modelSlug && other.hardwareSlug === r.hardwareSlug && other.workload === r.workload && other.slots === r.slots, "id asc", 1000)))
+        olderVersions: 0, gap: gapOf(r, computerFor(peers))
     };
 }
 
@@ -315,29 +335,45 @@ export function hydrate(cat: Catalog, r: BenchRun, olderVersions: i64 = 0): RunV
     };
 }
 
-/** Computes aggregate catalog KPIs via SQL `Table.countWhere` & `Table.distinctOne` plus active dimensions. */
-export function catalogMeta(context: Table.Context, catOpt: Option<Catalog> = undefined): CatalogMeta throws Model.Rejection {
-    const cat = catOpt ?? loadCatalog(context);
-    const runTbl = Table.table<BenchRun>(context, "id asc");
-    const totalRuns = runTbl.countWhere(r => r.status !== "removed");
-    const makersRuns = cat.runs.filter(r => r.status !== "removed" && measuredByUs(r)).length;
-    const verifiedRuns = runTbl.countWhere(r => r.status === "verified");
-    const attestedRuns = runTbl.countWhere(r => r.status !== "removed" && r.attested);
-    const labRuns = runTbl.countWhere(r => r.status !== "removed" && !r.attested && r.sourceKind === "internal");
-    const citedRuns = runTbl.countWhere(r => r.status !== "removed" && !r.attested && r.sourceKind === "curated");
-    const exactRuns = runTbl.countWhere(r => r.status !== "removed" && r.exactPass > 0);
-    const flaggedRuns = runTbl.countWhere(r => r.status === "flagged");
-    const communityRuns = runTbl.countWhere(r => r.status !== "removed" && (r.sourceKind === "cli" || r.sourceKind === "monitor" || r.sourceKind === "community"));
-    const quants = runTbl.distinctOne<BenchRun, string>(Query.keyField("quant"), r => r.status !== "removed" && r.quant !== "", "quant asc", 200);
-    const activeModelSlugs = runTbl.distinctOne<BenchRun, string>(Query.keyField("modelSlug"), r => r.status !== "removed", "", 500);
-    const activeEngineSlugs = runTbl.distinctOne<BenchRun, string>(Query.keyField("engineSlug"), r => r.status !== "removed", "", 500);
-    const fault = context.meter.fault.load();
-    if (fault.status >= 400) { throw fault; }
-
+/** Computes aggregate catalog KPIs strictly from the viewer's readable catalog rows (never raw unfiltered SQL counts). */
+export function catalogMeta(
+    context: Table.Context,
+    catOpt: Option<Catalog> = undefined,
+    viewerOpt: Option<Visibility.Viewer> = undefined
+): CatalogMeta throws Model.Rejection {
+    const cat = catOpt ?? loadCatalog(context, false, "", "", viewerOpt);
+    let totalRuns: i64 = 0;
+    let makersRuns: i64 = 0;
+    let verifiedRuns: i64 = 0;
+    let attestedRuns: i64 = 0;
+    let labRuns: i64 = 0;
+    let citedRuns: i64 = 0;
+    let exactRuns: i64 = 0;
+    let flaggedRuns: i64 = 0;
+    let communityRuns: i64 = 0;
+    let quantSet = new Set<string>();
     let activeModelSet = new Set<string>();
-    for (const s of activeModelSlugs) { activeModelSet.add(s); }
     let activeEngineSet = new Set<string>();
-    for (const s of activeEngineSlugs) { activeEngineSet.add(s); }
+    let active: Vec<RunView> = [];
+    let concSet = new Set<i64>();
+    for (const r of cat.runs) {
+        if (r.status === "removed") { continue; }
+        totalRuns += 1;
+        if (measuredByUs(r)) { makersRuns += 1; }
+        if (r.status === "verified") { verifiedRuns += 1; }
+        if (r.attested) { attestedRuns += 1; }
+        if (!r.attested && r.sourceKind === "internal") { labRuns += 1; }
+        if (!r.attested && r.sourceKind === "curated") { citedRuns += 1; }
+        if (r.exactPass > 0) { exactRuns += 1; }
+        if (r.status === "flagged") { flaggedRuns += 1; }
+        if (r.sourceKind === "cli" || r.sourceKind === "monitor" || r.sourceKind === "community") { communityRuns += 1; }
+        if (r.quant !== "") { quantSet.add(r.quant); }
+        activeModelSet.add(r.modelSlug);
+        activeEngineSet.add(r.engineSlug);
+        active.push(hydrate(cat, r));
+        if (r.slots > 0) { concSet.add(r.slots); }
+    }
+    const quants = [...quantSet.values()].toSorted((a, b) => a < b);
 
     let models: Vec<BenchModel> = [];
     for (const k of cat.models.keys()) { if (activeModelSet.has(k)) { models.push(cat.models.get(k)!); } }
@@ -353,14 +389,6 @@ export function catalogMeta(context: Table.Context, catOpt: Option<Catalog> = un
     engines.sort((a, b) => a.name < b.name);
     allEngines.sort((a, b) => a.name < b.name);
 
-    let active: Vec<RunView> = [];
-    let concSet = new Set<i64>();
-    for (const r of cat.runs) {
-        if (r.status !== "removed") {
-            active.push(hydrate(cat, r));
-            if (r.slots > 0) { concSet.add(r.slots); }
-        }
-    }
     const concurrencies = [...concSet.values()].toSorted((a, b) => a < b);
     // Those with a page: a GPU whose runs are all replaced or under review has none.
     let gpus = facets(filterRuns(cat, entityFilter("", "")), "gpu");
@@ -539,7 +567,8 @@ export function entityPage(cat: Catalog, kind: string, rawKey: string): Option<E
 function versionGroupKey(r: BenchRun): string {
     const who = r.submitterId !== "" ? r.submitterId : (r.submitter !== "" ? r.submitter : r.sourceKind);
     const tier = isComparableTrack(r.track) || r.track === "" ? "std" : r.track;
-    return `${who.toLowerCase()}|${r.modelSlug}|${r.engineSlug}|${r.hardwareSlug}|${r.quant.toLowerCase()}|${r.workload.toLowerCase()}|${r.slots}|${tier}`;
+    const vis = r.visibility === VIS_PRIVATE ? VIS_PRIVATE : VIS_PUBLIC;
+    return `${vis}|${who.toLowerCase()}|${r.modelSlug}|${r.engineSlug}|${r.hardwareSlug}|${r.quant.toLowerCase()}|${r.workload.toLowerCase()}|${r.slots}|${tier}`;
 }
 
 /** Whether A stands for its configuration instead of B: a run that can be ranked before one that cannot, then the newer one. */
@@ -572,12 +601,14 @@ export function filterRuns(cat: Catalog, f: Filter): Vec<RunView> {
     const scopeLo = f.scope.trim().toLowerCase();
     const trackLo = f.track.trim().toLowerCase();
     const ekLo = f.engineKind.trim().toLowerCase();
+    const visLo = (f.visibility ?? "").trim().toLowerCase();
     let matched: Vec<RunView> = [];
     let scanned: i64 = 0;
     for (const r of cat.runs) {
         scanned += 1;
         if ((scanned & 31) === 0) { Task.pause(); }
         if (r.status === "removed") { continue; }
+        if ((visLo === VIS_PUBLIC || visLo === VIS_PRIVATE) && r.visibility !== visLo) { continue; }
         // A run on a replaced package is an older version: it shows with all versions.
         if (!f.allVersions && r.conditions.includes("superseded-weights")) { continue; }
         if (f.verifiedOnly && r.status !== "verified") { continue; }
@@ -702,8 +733,8 @@ export type SummaryRowWire = {
 
 export type SummaryWire = { count: i64; rows: Vec<SummaryRowWire>; };
 
-export function inferenceSummaryWire(context: Table.Context): SummaryWire throws Model.Rejection {
-    const cat = loadCatalog(context);
+export function inferenceSummaryWire(context: Table.Context, viewerOpt: Option<Visibility.Viewer> = undefined): SummaryWire throws Model.Rejection {
+    const cat = loadCatalog(context, false, "", "", viewerOpt);
     let keys: Vec<string> = [];
     let bestC1: Vec<i64> = [];
     let bestPeak: Vec<i64> = [];
@@ -785,7 +816,7 @@ export type RunWire = {
     not_ranked: string;
     command: string; notes: string; submitter: string; submitter_avatar: string;
     source_kind: string; source_label: string; source_url: string; attested: bool;
-    status: string; status_label: string; flag_count: i64; moderation_note: string;
+    status: string; status_label: string; visibility: string; flag_count: i64; moderation_note: string;
     measured_day: string; created: i64; updated: i64;
 };
 
@@ -810,7 +841,7 @@ export function runWire(v: RunView): RunWire {
         vram_used_mib: r.vramUsedMib, ram_used_mib: r.ramUsedMib, wall_ms: r.wallMs, not_ranked: v.gap,
         command: r.command, notes: r.notes, submitter: r.submitter, submitter_avatar: r.submitterAvatar,
         source_kind: r.sourceKind, source_label: srcLbl, source_url: r.sourceUrl, attested: r.attested,
-        status: r.status, status_label: statusLabel(r.status), flag_count: r.flagCount,
+        status: r.status, status_label: statusLabel(r.status), visibility: r.visibility, flag_count: r.flagCount,
         moderation_note: r.moderationNote, measured_day: r.measuredDay, created: r.created, updated: r.updated
     };
 }

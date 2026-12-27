@@ -210,6 +210,16 @@ export function buildApplication(
     return { app, rt };
 }
 
+/** Replaces any public Cache-Control header with `private, no-store` when the request carried authentication credentials. */
+export function hardenAuthCache(request: Request, response: Response): Response {
+    const hasAuth = Http.header(request.headers, "cookie") !== undefined
+        || Http.header(request.headers, "authorization") !== undefined;
+    if (!hasAuth) { return response; }
+    let headers = response.headers.filter(h => h.name.asciiLowerCase() !== "cache-control");
+    headers.push(Http.Header("cache-control", "private, no-store"));
+    return Response(response.status, headers, response.body);
+}
+
 /** Creates an in-process hosted `BenchApp` for unit tests and embedded servers. */
 export function createHostedApp(
     dbPath: string, importPath: string, authCfg: AuthConfig, folder: string = "data"
@@ -217,12 +227,13 @@ export function createHostedApp(
     const store = Sql.open(dbPath);
     const built = buildApplication(store, folder, importPath, authCfg);
     const hosted = built.app.hosted();
+    const rawAnswer = Http.whole(hosted.answer);
     return {
         app: built.app,
         hosted,
         db: built.app.db,
         auth: authCfg,
         runtime: built.rt,
-        answer: Http.whole(hosted.answer)
+        answer: (request: Request): Response => hardenAuthCache(request, rawAnswer(request))
     };
 }

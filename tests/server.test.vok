@@ -1005,7 +1005,7 @@ test("records are published by an admin, kept as sent, and not shown while they 
         // One that the site showed before this rule stays, also in a newer record, as long as nobody changes it.
         const old = hand("fast", [Bench.of("vokdb", 1.0), Bench.of("duckdb", 9.0)]);
         const kept: Bench.Published = { ...sampleRecord(10.0), suite: "db/kept", rows: [old] };
-        ctx.db.trusted().insertAll<BenchRecord>([{ id: "before-the-rule", suite: "db/kept", document: Bench.encode(kept), published: 1 }])!;
+        ctx.db.trusted().insertAll<BenchRecord>([{ id: "before-the-rule", suite: "db/kept", document: Bench.encode(kept), published: 1, visibility: "public" }])!;
         expect(post(utf8(Bench.encode({ ...kept, title: "Another title" })), bearer).status).toBe(201);
         expect(post(utf8(Bench.encode({ ...kept, rows: [{ ...old, date: "2026-12-24" }] })), bearer).status).toBe(400);
         // A withdrawn record leaves the pages, and its suite can be published again.
@@ -1635,6 +1635,292 @@ test("leaderboard: neutral default pair rule, redirects with query, no empty que
         expect(BenchKit.tintForRatio(1.8)).toBe("mid");
         expect(BenchKit.tintForRatio(3.5)).toBe("slow");
         expect(BenchKit.tintForRatio(5.0)).toBe("worse");
+    } finally {
+        cleanupDb(dbPath);
+    }
+});
+
+test("private runs and records leave zero trace for signed-out and non-maker readers, enforce publish rules, and power /api/v1/log", () => {
+    const { ctx, dbPath } = freshContext("private-vis");
+    try {
+        // Record baseline public counts before any private data is added.
+        const baseMeta = JsonMod.parseBytes(ctx.answer(Request("GET", "/api/v1/meta", [], b"")).body)!;
+        const baseRuns = JsonMod.parseBytes(ctx.answer(Request("GET", "/api/v1/runs", [], b"")).body)!;
+        const baseTotal = baseMeta.field("total_runs").integerOr(-1);
+        const baseGpuCount = baseMeta.field("gpu_count").integerOr(-1);
+        const baseContrib = baseMeta.field("contributor_count").integerOr(-1);
+        const baseApiTotal = baseRuns.field("total").integerOr(-1);
+        expect(baseTotal > 0).toBe(true);
+
+        // Issue tokens: maker (twenim, NOT in admins), non-maker (alice), and admin bearer.
+        const makerToken = issueTestUserToken(ctx, "twenim", "4201");
+        const aliceToken = issueTestUserToken(ctx, "alice", "4202");
+        const makerAuth = [Header("authorization", `Bearer ${makerToken}`)];
+        const aliceAuth = [Header("authorization", `Bearer ${aliceToken}`)];
+        const adminBearer = [Header("authorization", "Bearer lab-ingest-token-xyz")];
+
+        // 1. Non-maker cannot create private runs or private records.
+        const privRunBody = utf8(JSON.stringify({
+            visibility: "private",
+            model: "Secret-Prototype-99B",
+            engine: "SecretEngine",
+            engine_version: "118daf1+changed-deadbeef1234",
+            quant: "NVFP4",
+            os: "Linux",
+            backend: "CUDA",
+            gpu_model: "NVIDIA RTX 6090 Prototype",
+            gpu_count: 1,
+            vram_per_gpu_mib: 65536,
+            workload: "solo-conv",
+            slots: 1,
+            decode_solo_tps: 185.4,
+            decode_agg_tps: 185.4,
+            ttft_ms: 42,
+            command: "vok serve Secret-Prototype-99B"
+        }));
+        expect(ctx.answer(Request("POST", "/api/v1/runs", aliceAuth, privRunBody)).status).toBe(403);
+
+        // 2. Maker creates a private run (no live challenge required, dirty tree allowed).
+        const createdPriv = ctx.answer(Request("POST", "/api/v1/runs", makerAuth, privRunBody));
+        expect(createdPriv.status).toBe(201);
+        const createdPrivJson = JsonMod.parseBytes(createdPriv.body)!;
+        const privRunId = createdPrivJson.field("id").text();
+        expect(createdPrivJson.field("visibility").text()).toBe("private");
+        // Idempotent retry (offline queue re-send) returns 200 without duplicating.
+        const retryPriv = ctx.answer(Request("POST", "/api/v1/runs", makerAuth, privRunBody));
+        expect(retryPriv.status).toBe(200);
+        expect(JsonMod.parseBytes(retryPriv.body)!.field("id").text()).toBe(privRunId);
+
+        // 3. Maker stores a private vok.bench.v1 record for a custom suite AND for ai/endpoint.
+        const secretDoc: Bench.Published = {
+            ...sampleRecord(7.5),
+            suite: "db/secret-bench",
+            title: "Secret DB Dev",
+            rows: [{
+                ...sampleRow("q1", "ms", "lower", [Bench.of("vokdb", 7.5), Bench.of("duckdb", 15.0, "DuckDB 1.5.6")]),
+                build: "118daf1+changed-cafe12345678",
+                machine: "Secret Dev Box (16 threads)"
+            }]
+        };
+        const secretRecBytes = utf8(Bench.encode(secretDoc));
+        expect(ctx.answer(Request("POST", "/api/v1/records?visibility=private", [], secretRecBytes)).status).toBe(401);
+        expect(ctx.answer(Request("POST", "/api/v1/records?visibility=private", aliceAuth, secretRecBytes)).status).toBe(403);
+        const recResp = ctx.answer(Request("POST", "/api/v1/records?visibility=private", makerAuth, secretRecBytes));
+        expect(recResp.status).toBe(201);
+        expect(JsonMod.parseBytes(recResp.body)!.field("visibility").text()).toBe("private");
+        // Idempotent retry on private record.
+        expect(ctx.answer(Request("POST", "/api/v1/records?visibility=private", makerAuth, secretRecBytes)).status).toBe(200);
+
+        // 4. Maker reads private data first (tests cache isolation: must NOT poison signed-out cache!).
+        const makerRunsRes = ctx.answer(Request("GET", "/api/v1/runs?visibility=private", makerAuth, b""));
+        expect(makerRunsRes.status).toBe(200);
+        expect(Http.header(makerRunsRes.headers, "cache-control")).toBe(Option.some("private, no-store"));
+        expect(string(makerRunsRes.body)).toContain(privRunId);
+        expect(ctx.answer(Request("GET", `/api/v1/runs/${privRunId}`, makerAuth, b"")).status).toBe(200);
+        expect(ctx.answer(Request("GET", `/api/v1/runs/${privRunId}/document`, makerAuth, b"")).status).toBe(200);
+        const makerRecsRes = ctx.answer(Request("GET", "/api/v1/records/db/secret-bench", makerAuth, b""));
+        expect(makerRecsRes.status).toBe(200);
+        expect(string(makerRecsRes.body)).toContain("Secret Dev Box");
+        const makerMetaRes = ctx.answer(Request("GET", "/api/v1/meta", makerAuth, b""));
+        expect(Http.header(makerMetaRes.headers, "cache-control")).toBe(Option.some("private, no-store"));
+        expect(JsonMod.parseBytes(makerMetaRes.body)!.field("total_runs").integerOr(0)).toBe(baseTotal + 1);
+        // Signed-in maker browser session sees private run on HTML run page, with private, no-store (never public).
+        const makerCookie = [Header("cookie", sessionCookieHdr(ctx, "4201", "twenim", "Kim"))];
+        const makerPage = ctx.answer(Request("GET", `/runs/${privRunId}`, makerCookie, b""));
+        expect(makerPage.status).toBe(200);
+        expect(Http.header(makerPage.headers, "cache-control")).toBe(Option.some("private, no-store"));
+        expect(string(makerPage.body)).toContain("Secret-Prototype-99B");
+        expect(string(makerPage.body)).toContain("Private");
+        const makerHome = ctx.answer(Request("GET", "/", makerCookie, b""));
+        expect(Http.header(makerHome.headers, "cache-control")).toBe(Option.some("private, no-store"));
+
+        // 4b. Security regressions from independent leak review:
+        // (1) VokApp service routes (/_a/*, /_view/*) cannot dump private tables (@PublicRead removed).
+        for (const svc of [
+            Request("POST", "/_a/list_bench_runs", [Header("content-type", "application/json")], utf8("{}")),
+            Request("POST", "/_a/list_bench_records", [Header("content-type", "application/json")], utf8("{}")),
+            Request("POST", "/_a/get_bench_runs", [Header("content-type", "application/json")], utf8(`{"id":"${privRunId}"}`)),
+            Request("POST", "/_view/BenchRun", [Header("content-type", "application/json")], utf8("{}")),
+            Request("POST", "/_view/BenchRecord", [Header("content-type", "application/json")], utf8("{}"))
+        ]) {
+            const r = ctx.answer(svc);
+            const body = string(r.body);
+            expect(r.status >= 400 || body.includes("\"rows\":[]")).toBe(true);
+            expect(body).not.toContain(privRunId);
+            expect(body).not.toContain("Secret-Prototype-99B");
+            expect(body).not.toContain("Secret Dev Box");
+        }
+        // (2) Browser OAuth user without BenchProfile whose mutable Person.name is "twenim" gets ZERO maker/admin rights.
+        const adb = ctx.db.inSchema("auth")!;
+        const spoofPerson = AppAuth.signInWithIdentity(
+            adb, { provider: "github", subject: "99999", email: "", name: "twenim", access: "", expires: 0 }, sys.time()
+        )!;
+        const spoofTok = AppAuth.newApiToken(adb, spoofPerson.id, "spoof", 0, sys.time())!;
+        const spoofAuth = [Header("authorization", `Bearer ${spoofTok}`)];
+        expect(ctx.answer(Request("GET", `/api/v1/runs/${privRunId}`, spoofAuth, b"")).status).toBe(404);
+        expect(ctx.answer(Request("GET", "/api/v1/records/db/secret-bench", spoofAuth, b"")).status).toBe(404);
+        expect(ctx.answer(Request("GET", "/api/v1/log", spoofAuth, b"")).status).toBe(404);
+        expect(ctx.answer(Request("POST", "/api/v1/runs", spoofAuth, privRunBody)).status).toBe(403);
+        // (3) Community submission to POST /api/v1/records cannot probe private BenchRecord unit/values.
+        const aliceProbeDoc: Bench.Published = {
+            ...secretDoc,
+            rows: [{
+                ...secretDoc.rows[0],
+                item: { ...secretDoc.rows[0].item, unit: "s" },
+                values: [Bench.of("vokdb", 0.001), Bench.of("duckdb", 15.0, "DuckDB 1.5.6")]
+            }]
+        };
+        const probeCh = getFreshChallenge(ctx).field("token").text();
+        const probeRes = ctx.answer(Request("POST", "/api/v1/records",
+            [Header("authorization", `Bearer ${aliceToken}`), Header("vokbench-challenge", probeCh)],
+            utf8(Bench.encode(aliceProbeDoc))));
+        expect(probeRes.status).toBe(201);
+        expect(string(probeRes.body)).toContain("\"status\":\"unverified\"");
+
+        // 5. ZERO LEAK CHECK: signed-out reader AND non-maker user (`alice`) see NO trace anywhere.
+        const readers: Vec<Vec<Header>> = [[], aliceAuth];
+        for (const hdrs of readers) {
+            const afterMeta = JsonMod.parseBytes(ctx.answer(Request("GET", "/api/v1/meta", hdrs, b"")).body)!;
+            expect(afterMeta.field("total_runs").integerOr(-1)).toBe(baseTotal);
+            expect(afterMeta.field("gpu_count").integerOr(-1)).toBe(baseGpuCount);
+            expect(afterMeta.field("contributor_count").integerOr(-1)).toBe(baseContrib);
+            expect(string(ctx.answer(Request("GET", "/api/v1/meta", hdrs, b"")).body)).not.toContain("Secret");
+
+            const afterRuns = ctx.answer(Request("GET", "/api/v1/runs", hdrs, b""));
+            expect(JsonMod.parseBytes(afterRuns.body)!.field("total").integerOr(-1)).toBe(baseApiTotal);
+            expect(string(afterRuns.body)).not.toContain("Secret");
+            expect(string(afterRuns.body)).not.toContain(privRunId);
+
+            const qPriv = ctx.answer(Request("GET", "/api/v1/runs?visibility=private", hdrs, b""));
+            expect(JsonMod.parseBytes(qPriv.body)!.field("total").integerOr(-1)).toBe(0);
+            expect(JsonMod.parseBytes(ctx.answer(Request("GET", "/api/v1/runs?q=Secret", hdrs, b"")).body)!.field("total").integerOr(-1)).toBe(0);
+
+            expect(ctx.answer(Request("GET", `/api/v1/runs/${privRunId}`, hdrs, b"")).status).toBe(404);
+            expect(ctx.answer(Request("GET", `/api/v1/runs/${privRunId}/document`, hdrs, b"")).status).toBe(404);
+            expect(ctx.answer(Request("POST", `/api/v1/runs/${privRunId}/flag`, hdrs, utf8(`{"reason":"spam","detail":"probe"}`))).status).toBe(404);
+            expect(string(ctx.answer(Request("GET", "/api/v1/summary", hdrs, b"")).body)).not.toContain("Secret");
+            expect(ctx.answer(Request("GET", "/api/v1/records", hdrs, b"")).status).toBe(404);
+            expect(ctx.answer(Request("GET", "/api/v1/records/db/secret-bench", hdrs, b"")).status).toBe(404);
+            expect(ctx.answer(Request("GET", "/api/v1/log", hdrs, b"")).status).toBe(404);
+
+            // HTML pages: home, search, pareto, matrix, run detail, entity indexes & entity details, submit.
+            for (const path of ["/", "/?q=Secret", "/?all=1", "/?view=pareto", "/?view=matrix", "/models", "/engines", "/gpus", "/users", "/submit"]) {
+                const body = string(ctx.answer(Request("GET", path, hdrs, b"")).body);
+                expect(body).not.toContain("Secret-Prototype-99B");
+                expect(body).not.toContain("SecretEngine");
+                expect(body).not.toContain("6090 Prototype");
+                expect(body).not.toContain(privRunId);
+            }
+            for (const path of [`/runs/${privRunId}`, "/models/secret-prototype-99b", "/engines/secretengine", "/gpus/nvidia-rtx-6090-prototype", "/users/twenim"]) {
+                const resp = ctx.answer(Request("GET", path, hdrs, b""));
+                expect(`${path}:${resp.status}`).toBe(`${path}:404`);
+                expect(string(resp.body)).not.toContain("Secret-Prototype-99B");
+                expect(string(resp.body)).not.toContain("SecretEngine");
+            }
+        }
+
+        // Default admin catalog export excludes private runs unless private=1 is explicitly requested.
+        const defaultExport = string(ctx.answer(Request("GET", "/api/v1/admin/catalog?all=1", adminBearer, b"")).body);
+        expect(defaultExport).not.toContain(privRunId);
+        expect(defaultExport).not.toContain("Secret-Prototype-99B");
+        const privExport = string(ctx.answer(Request("GET", "/api/v1/admin/catalog?all=1&private=1", adminBearer, b"")).body);
+        expect(privExport).toContain(privRunId);
+
+        // 6. Publish rules: dirty tree is refused for both runs and records; clean private run publishes cleanly.
+        const pubDirtyRun = ctx.answer(Request("POST", `/api/v1/runs/${privRunId}/moderate`, adminBearer, utf8(`{"action":"publish","note":"try"}`)));
+        expect(pubDirtyRun.status).toBe(400);
+        expect(string(pubDirtyRun.body)).toContain("dirty tree");
+        const pubDirtyRec = ctx.answer(Request("POST", "/api/v1/admin/records", adminBearer, secretRecBytes));
+        expect(pubDirtyRec.status).toBe(400);
+        expect(string(pubDirtyRec.body)).toContain("dirty tree");
+
+        // Clean private run -> publish -> becomes visible to signed-out readers.
+        const cleanPrivBody = utf8(JSON.stringify({
+            visibility: "private",
+            model: "Qwen4-35B-A3B",
+            engine: "Vok",
+            engine_version: "118daf1",
+            quant: "NVFP4",
+            os: "Linux",
+            backend: "CUDA",
+            gpu_model: "NVIDIA GeForce RTX 4090",
+            gpu_count: 1,
+            vram_per_gpu_mib: 24576,
+            workload: "solo-conv",
+            slots: 1,
+            decode_solo_tps: 120.0,
+            decode_agg_tps: 120.0,
+            ttft_ms: 30,
+            command: "vok serve Qwen4-35B-A3B",
+            measured_day: "2026-12-27"
+        }));
+        const cleanPrivId = JsonMod.parseBytes(ctx.answer(Request("POST", "/api/v1/runs", makerAuth, cleanPrivBody)).body)!.field("id").text();
+        expect(ctx.answer(Request("GET", `/api/v1/runs/${cleanPrivId}`, [], b"")).status).toBe(404);
+        const pubClean = ctx.answer(Request("POST", `/api/v1/runs/${cleanPrivId}/moderate`, adminBearer, utf8(`{"action":"publish","note":"reviewed"}`)));
+        expect(pubClean.status).toBe(200);
+        expect(ctx.answer(Request("GET", `/api/v1/runs/${cleanPrivId}`, [], b"")).status).toBe(200);
+
+        // 7. Secret & private host leak guard rejects tokens and private IPs/hostnames (including IPv6, basic-auth, hyphen-prefixed IP, link-local).
+        for (const badCmd of [
+            "vok serve --token ghp_1234567890abcdef",
+            "vok bench run ai/endpoint -- --url http://192.168.1.50:8000",
+            "vok bench run ai/endpoint -- --url http://10.0.0.12:8000",
+            "vok bench run ai/endpoint -- --host-10.0.0.5",
+            "vok bench run ai/endpoint -- --url http://100.64.10.2:8000",
+            "vok bench run ai/endpoint -- --url http://169.254.169.254/latest",
+            "vok bench run ai/endpoint -- --url http://[fd7a:115c:a1e0::1]:8000",
+            "vok bench run ai/endpoint -- --url https://user:secret@example.com/v1",
+            "vok bench run ai/endpoint -- --url https://gpu4090.tailnet.ts.net?x=1",
+            "vok_bench_token=t.secret vok bench run db/kv",
+            "vok serve --hf-token hf_abc123456"
+        ]) {
+            const badBody = utf8(JSON.stringify({
+                visibility: "private", model: "Qwen4-35B-A3B", engine: "Vok", engine_version: "118daf1",
+                quant: "NVFP4", os: "Linux", backend: "CUDA", gpu_model: "NVIDIA GeForce RTX 4090",
+                gpu_count: 1, vram_per_gpu_mib: 24576, workload: "solo-conv", slots: 1,
+                decode_solo_tps: 100.0, command: badCmd
+            }));
+            expect(ctx.answer(Request("POST", "/api/v1/runs", makerAuth, badBody)).status).toBe(400);
+        }
+
+        // 8. /api/v1/log computes previous-run delta and best competitor comparison.
+        const seppiaBody = utf8(JSON.stringify({
+            visibility: "private", model: "Qwen4-35B-A3B", engine: "Seppia", engine_version: "0.9.1",
+            quant: "NVFP4", os: "Linux", backend: "CUDA", gpu_model: "NVIDIA GeForce RTX 4090",
+            gpu_count: 1, vram_per_gpu_mib: 24576, workload: "solo-conv", slots: 1,
+            decode_solo_tps: 110.0, decode_agg_tps: 110.0, ttft_ms: 35,
+            command: "seppia serve Qwen4-35B-A3B", measured_day: "2026-12-27"
+        }));
+        expect(ctx.answer(Request("POST", "/api/v1/runs", makerAuth, seppiaBody)).status).toBe(201);
+        const vokNextBody = utf8(JSON.stringify({
+            visibility: "private", model: "Qwen4-35B-A3B", engine: "Vok", engine_version: "49ddfda+changed-aabbccdd1122",
+            quant: "NVFP4", os: "Linux", backend: "CUDA", gpu_model: "NVIDIA GeForce RTX 4090",
+            gpu_count: 1, vram_per_gpu_mib: 24576, workload: "solo-conv", slots: 1,
+            decode_solo_tps: 132.0, decode_agg_tps: 132.0, ttft_ms: 28,
+            command: "vok serve Qwen4-35B-A3B", measured_day: "2026-12-28"
+        }));
+        expect(ctx.answer(Request("POST", "/api/v1/runs", makerAuth, vokNextBody)).status).toBe(201);
+
+        const logRes = ctx.answer(Request("GET", "/api/v1/log?suite=ai/endpoint&machine=4090&model=qwen4&since=2026-12-27", makerAuth, b""));
+        expect(logRes.status).toBe(200);
+        expect(Http.header(logRes.headers, "cache-control")).toBe(Option.some("private, no-store"));
+        const entries = JsonMod.parseBytes(logRes.body)!.field("entries").list();
+        const latestVok = entries.find(e => e.field("subject").text() === "vok" && e.field("date").text() === "2026-12-28")!;
+        expect(latestVok.field("vis").text()).toBe("private");
+        expect(latestVok.field("val").numberOr(0.0)).toBe(132.0);
+        expect(latestVok.field("prev").numberOr(0.0)).toBe(120.0);
+        expect(latestVok.field("d_prev_pct").numberOr(0.0)).toBe(10.0);
+        expect(latestVok.field("best_comp").text() !== "").toBe(true);
+        expect(latestVok.field("vs_best").numberOr(0.0) > 0.0).toBe(true);
+
+        // And db/secret-bench record appears in /api/v1/log with DuckDB competitor ratio (15 / 7.5 = 2.0x).
+        const dbLogRes = ctx.answer(Request("GET", "/api/v1/log?suite=db/secret-bench", makerAuth, b""));
+        expect(dbLogRes.status).toBe(200);
+        const dbEntries = JsonMod.parseBytes(dbLogRes.body)!.field("entries").list();
+        const vokdbEntry = dbEntries.find(e => e.field("subject").text() === "vokdb")!;
+        expect(vokdbEntry.field("val").numberOr(0.0)).toBe(7.5);
+        expect(vokdbEntry.field("best_comp").text()).toBe("duckdb");
+        expect(vokdbEntry.field("vs_best").numberOr(0.0)).toBe(2.0);
     } finally {
         cleanupDb(dbPath);
     }

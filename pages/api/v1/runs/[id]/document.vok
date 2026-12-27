@@ -7,12 +7,18 @@ import * as Http from "vok/http";
 import * as Pages from "@vok/app/pages";
 import * as Catalog from "../../../../../web/catalog_query.vok";
 import * as Document from "../../../../../web/document.vok";
+import * as Visibility from "../../../../../web/visibility.vok";
 import {errJson} from "../../../../../web/api_util.vok";
 
 export function GET(props: Pages.Props): Http.Response {
     try {
-        const view = Catalog.loadRunView(props.context, props.params.get("id"), false);
+        const viewer = Visibility.viewerOf(props.context, props.request);
+        const view = Catalog.loadRunView(props.context, props.params.get("id"), false, viewer);
         if (view === undefined) { return errJson(Http.STATUS_NOT_FOUND, "Benchmark run not found."); }
-        return Http.json(Http.STATUS_OK, utf8(Bench.encode(Document.documentOf(view.run, view.hw))));
+        const body = utf8(Bench.encode(Document.documentOf(view.run, view.hw)));
+        const headers = viewer.maker
+            ? [Http.Header("content-type", "application/json; charset=utf-8"), Http.Header("cache-control", "no-store")]
+            : [Http.Header("content-type", "application/json; charset=utf-8")];
+        return Http.Response(Http.STATUS_OK, headers, body);
     } catch (r) { return errJson(Http.STATUS_INTERNAL_ERROR, r.message); }
 }

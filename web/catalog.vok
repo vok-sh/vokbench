@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Giz Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-import {EngineSpec} from "../common/engines.vok";
+import {EngineSpec, engineSpecs} from "../common/engines.vok";
 // Used identically by both built-in seed bootstrap (`data/engines.json` + `data/catalog.json`)
 // and the zero-deploy live admin catalog API (`/api/v1/admin/catalog`).
 import * as Data from "@vok/model/data";
@@ -11,8 +11,10 @@ import * as Security from "vok/security";
 import * as Task from "vok/task";
 import {
     BenchModel, BenchEngine, BenchHardware, BenchRun, BenchMeta,
+    VIS_PUBLIC, VIS_PRIVATE, validVisibility,
     MAX_SLOTS, defaultWorkloadForSlots, validSourceKind, validStatus, canonicalEngineKind
 } from "./schema.vok";
+import * as Visibility from "./visibility.vok";
 import {
     cleanText, cleanCommand, slugify, isoDay,
     canonicalOs, canonicalBackend, canonicalVendor,
@@ -54,7 +56,7 @@ export type CatalogRunWire = {
     decode_solo_tps: f64; decode_agg_tps: f64; prefill_tps: f64; ttft_ms: i64;
     watts: i64; tok_per_w: f64; exact_pass: i64; vram_used_mib: i64; ram_used_mib: i64; wall_ms: i64; cpu_model: string; host_ram_mib: i64; topology: string;
     command: string; notes: string; submitter: string; source_kind: string;
-    source_label: string; source_url: string; status: string; measured_day: string;
+    source_label: string; source_url: string; status: string; visibility?: string; measured_day: string;
 };
 
 export type CatalogExportWire = {
@@ -247,6 +249,19 @@ function upsertCatalogRuns(
         const id = rawId !== ""
             ? rawId
             : `cat-${Security.digest(utf8(`${modelSlug}|${engineSlug}|${hwSlug}|${quant}|${kvFormat}|${draftMethod}|${workload}|${slots}|${engineVersion}`)).byteSlice(0, 16)}`;
+        const catCmd = cleanCommand(item.field("command").text(), 400);
+        const catNotes = cleanText(item.field("notes").text(), 600);
+        const catCpu = pickStr(item, "cpu_model", "", 80);
+        const catTopo = pickStr(item, "topology", "", 160);
+        const catSub = cleanText(item.field("submitter").text(), 60);
+        const catSrcLbl = cleanText(item.field("source_label").text(), 60);
+        if (!seedMode) {
+            const leak = Visibility.leakViolation([
+                rawModel, rawEngine, rawHw, engineVersion, quant, kvFormat, draftMethod,
+                catCpu, catTopo, catCmd, catNotes, catSub, catSrcLbl, sourceUrl
+            ].join("\n"));
+            if (leak !== "") { throw leak; }
+        }
 
         try {
             const gpuCount = Math.maxI64(1, item.field("gpu_count").integerOr(1));
@@ -276,8 +291,6 @@ function upsertCatalogRuns(
                 ? cur!.status
                 : (validStatus(statusRaw) ? statusRaw : (cur !== undefined ? cur!.status : "verified"));
             const day = cleanText(item.field("measured_day").text(), 16);
-            const catCmd = cleanCommand(item.field("command").text(), 400);
-            const catNotes = cleanText(item.field("notes").text(), 600);
             const rawTrack = seedMode
                 ? cleanText(item.field("track").text(), 24)
                 : (item.get("track") !== undefined ? cleanText(item.field("track").text(), 24) : (cur !== undefined ? cur!.track : ""));
@@ -291,6 +304,8 @@ function upsertCatalogRuns(
             const itemCreated = item.field("created").integerOr(now);
             const itemUpdated = item.field("updated").integerOr(now);
             const defaultModBy = seedMode ? "seed" : "catalog";
+            const visRaw = cleanText(item.field("visibility").text(), 16).toLowerCase();
+            const vis = validVisibility(visRaw) ? visRaw : VIS_PUBLIC;
             const rec: BenchRun = {
                 id, modelSlug, engineSlug, hardwareSlug: hwSlug, engineVersion, quant, kvFormat, draftMethod,
                 workload, suiteVersion, track: catCl.track, conditions: catCl.conditions,
@@ -313,6 +328,7 @@ function upsertCatalogRuns(
                 moderatedBy: cur !== undefined && cur!.moderatedBy !== "" ? cur!.moderatedBy : defaultModBy,
                 moderatedAt: cur !== undefined && cur!.moderatedAt > 0 ? cur!.moderatedAt : (seedMode ? itemCreated : now),
                 dedupHash: seedMode ? `seed:${id}` : `catalog:${id}`,
+                visibility: vis,
                 measuredDay: day !== "" ? day : (cur !== undefined && cur!.measuredDay !== "" ? cur!.measuredDay : isoDay(now)),
                 created: seedMode ? itemCreated : (cur !== undefined ? cur!.created : itemCreated),
                 updated: seedMode ? itemUpdated : now
@@ -413,31 +429,23 @@ export function applyCatalog(db: Data.Db, doc: Json, now: i64, seedMode: bool = 
     };
 }
 
-/** Exports the live DB catalog in the exact round-trip schema accepted by `applyCatalog` (admin-only). */
-export function exportCatalogWire(db: Data.Db, includeAllRuns: bool = false): CatalogExportWire throws string {
+/** Exports the live DB catalog in the exact round-trip schema accepted by `applyCatalog` (admin-only).
+ * Private runs are excluded by default so catalog pulls never leak private dev data into public catalog files. */
+export function exportCatalogWire(db: Data.Db, includeAllRuns: bool = false, includePrivate: bool = false): CatalogExportWire throws string {
     try {
         const meta = db.from<BenchMeta>().filter((it) => it.key === "seed_version").first();
-        const models: Vec<CatalogModelWire> = db.from<BenchModel>().rows().map((m): CatalogModelWire => ({
-            slug: m.slug, name: m.name, family: m.family, architecture: m.architecture,
-            params_total_m: m.paramsTotalM, params_active_m: m.paramsActiveM,
-            hf_repo: m.hfRepo, context_max: m.contextMax, notes: m.notes
-        }));
-        const engines: Vec<CatalogEngineWire> = db.from<BenchEngine>().rows().map((e): CatalogEngineWire => ({
-            slug: e.slug, name: e.name, license: e.license, website: e.website,
-            runtime_stack: e.runtimeStack, backends: e.backends, os_list: e.osList,
-            pros: e.pros, cons: e.cons, install_cmd: e.installCmd,
-            engine_kind: e.engineKind, base_engine: e.baseEngine
-        }));
-        const hardware: Vec<CatalogHardwareWire> = db.from<BenchHardware>().rows().map((h): CatalogHardwareWire => ({
-            slug: h.slug, os: h.os, os_version: h.osVersion, backend: h.backend,
-            gpu_vendor: h.gpuVendor, gpu_model: h.gpuModel, gpu_arch: h.gpuArch, gpu_count: h.gpuCount,
-            vram_per_gpu_mib: h.vramPerGpuMib, vram_total_mib: h.vramTotalMib,
-            cpu_model: h.cpuModel, host_ram_mib: h.hostRamMib, topology: h.topology
-        }));
         let runs: Vec<CatalogRunWire> = [];
+        let refModels = new Set<string>();
+        let refEngines = new Set<string>();
+        let refHw = new Set<string>();
+        const exportViewer: Visibility.Viewer = { maker: includePrivate, admin: includePrivate, user: undefined };
         for (const r of db.from<BenchRun>().rows()) {
-            if (!includeAllRuns && r.attested) { continue; }
             if (r.status === "removed") { continue; }
+            if (!Visibility.canRead(exportViewer, r.visibility)) { continue; }
+            if (!includeAllRuns && r.attested) { continue; }
+            refModels.add(r.modelSlug);
+            refEngines.add(r.engineSlug);
+            refHw.add(r.hardwareSlug);
             runs.push({
                 id: r.id, model_slug: r.modelSlug, engine_slug: r.engineSlug, hardware_slug: r.hardwareSlug,
                 engine_version: r.engineVersion, quant: r.quant, kv_format: r.kvFormat, draft_method: r.draftMethod,
@@ -450,9 +458,34 @@ export function exportCatalogWire(db: Data.Db, includeAllRuns: bool = false): Ca
                 vram_used_mib: r.vramUsedMib, ram_used_mib: r.ramUsedMib, wall_ms: r.wallMs, cpu_model: r.cpuModel, host_ram_mib: r.hostRamMib, topology: r.topology,
                 command: r.command, notes: r.notes, submitter: r.submitter,
                 source_kind: r.sourceKind, source_label: r.sourceLabel, source_url: r.sourceUrl,
-                status: r.status, measured_day: r.measuredDay
+                status: r.status, visibility: r.visibility, measured_day: r.measuredDay
             });
         }
+        const models: Vec<CatalogModelWire> = db.from<BenchModel>().rows()
+            .filter(m => includePrivate || refModels.has(m.slug))
+            .map((m): CatalogModelWire => ({
+                slug: m.slug, name: m.name, family: m.family, architecture: m.architecture,
+                params_total_m: m.paramsTotalM, params_active_m: m.paramsActiveM,
+                hf_repo: m.hfRepo, context_max: m.contextMax, notes: m.notes
+            }));
+        let builtinEngines = new Set<string>();
+        for (const s of engineSpecs()) { builtinEngines.add(s.slug); }
+        const engines: Vec<CatalogEngineWire> = db.from<BenchEngine>().rows()
+            .filter(e => includePrivate || refEngines.has(e.slug) || builtinEngines.has(e.slug))
+            .map((e): CatalogEngineWire => ({
+                slug: e.slug, name: e.name, license: e.license, website: e.website,
+                runtime_stack: e.runtimeStack, backends: e.backends, os_list: e.osList,
+                pros: e.pros, cons: e.cons, install_cmd: e.installCmd,
+                engine_kind: e.engineKind, base_engine: e.baseEngine
+            }));
+        const hardware: Vec<CatalogHardwareWire> = db.from<BenchHardware>().rows()
+            .filter(h => includePrivate || refHw.has(h.slug))
+            .map((h): CatalogHardwareWire => ({
+                slug: h.slug, os: h.os, os_version: h.osVersion, backend: h.backend,
+                gpu_vendor: h.gpuVendor, gpu_model: h.gpuModel, gpu_arch: h.gpuArch, gpu_count: h.gpuCount,
+                vram_per_gpu_mib: h.vramPerGpuMib, vram_total_mib: h.vramTotalMib,
+                cpu_model: h.cpuModel, host_ram_mib: h.hostRamMib, topology: h.topology
+            }));
         return {
             seed_version: meta !== undefined ? meta!.value : "",
             models, engines, hardware, runs

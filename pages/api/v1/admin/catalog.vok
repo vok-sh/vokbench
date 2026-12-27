@@ -11,8 +11,9 @@ import {noStoreJson, errJson, invalidateCatalog} from "../../../../web/api_util.
 export function GET(props: Pages.Props): Http.Response {
     const q = Http.queryOf(props.request);
     const includeAll = q.get("all") === "1" || q.get("all") === "true";
+    const includePrivate = q.get("private") === "1" || q.get("private") === "true";
     try {
-        return noStoreJson(Catalog.exportCatalogWire(props.context.scoped!.trusted(), includeAll));
+        return noStoreJson(Catalog.exportCatalogWire(props.context.scoped!.trusted(), includeAll, includePrivate));
     } catch (why: string) {
         return errJson(Http.STATUS_INTERNAL_ERROR, why);
     }

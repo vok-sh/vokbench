@@ -7,18 +7,22 @@ import * as Http from "vok/http";
 import {Response} from "vok/http";
 import * as Model from "@vok/model/model";
 import * as Pages from "@vok/app/pages";
+import * as Security from "vok/security";
 import * as Store from "./store.vok";
 import * as Auth from "./auth.vok";
 import * as Attest from "./attest.vok";
 import * as Input from "./input.vok";
+import {VIS_PUBLIC, VIS_PRIVATE} from "./schema.vok";
+import * as Visibility from "./visibility.vok";
 import {SubmitBatchWire, SubmitRunWire} from "../common/wire.vok";
 import {
     BenchRuntime, MAX_BODY_BYTES, runtimeFor, throttle, errJson, noStoreJson, invalidateCatalog
 } from "./api_util.vok";
 
-type ReceiptItemWire = { workload: string; id: string; status: string; updated: bool; auto_flagged: bool; url: string; };
+type ReceiptItemWire = { workload: string; id: string; status: string; visibility: string; updated: bool; auto_flagged: bool; url: string; };
 type BatchTxOut = {
     attested: bool;
+    visibility: string;
     resultsWire: Vec<ReceiptItemWire>;
     firstId: string;
     firstStatus: string;
@@ -29,14 +33,15 @@ type BatchTxOut = {
 
 function runBatchTx(
     db: Data.Db, authCfg: Auth.AuthConfig, root: SubmitBatchWire, items: Vec<SubmitRunWire>,
-    telems: Vec<Attest.RunTelemetry>, adminBearerOnly: bool, user: Option<Auth.User>,
-    defaultSource: string, now: i64
+    telems: Vec<Attest.RunTelemetry>, adminBearerOnly: bool, isPrivate: bool, user: Option<Auth.User>,
+    defaultSource: string, idempotencyKey: string, now: i64
 ): BatchTxOut throws Model.Rejection {
     return db.transaction<BatchTxOut>((tx: Data.Db): BatchTxOut throws Model.Rejection => {
         let attested = false;
         let exactOverride: i64 = -1;
         let resolvedSource = defaultSource;
-        if (!adminBearerOnly) {
+        const skipAttest = adminBearerOnly || (isPrivate && root.attestation === undefined);
+        if (!skipAttest) {
             try {
                 const verified = Attest.verifyAndConsume(
                     tx, authCfg.secret, root.attestation, telems,
@@ -52,16 +57,17 @@ function runBatchTx(
             }
         }
 
+        const defaultVis = isPrivate ? VIS_PRIVATE : VIS_PUBLIC;
         let resultsWire: Vec<ReceiptItemWire> = [];
         let firstRes: Option<Store.SubmitResult> = undefined;
         for (const it of items) {
             try {
-                const input = Input.submitInputFromWire(root, it, resolvedSource, adminBearerOnly, user, attested, exactOverride);
-                const res = Store.submit(tx, input, now, adminBearerOnly);
+                const input = Input.submitInputFromWire(root, it, resolvedSource, adminBearerOnly, user, attested, exactOverride, defaultVis, idempotencyKey);
+                const res = Store.submit(tx, { ...input, visibility: defaultVis }, now, adminBearerOnly);
                 if (firstRes === undefined) { firstRes = res; }
                 resultsWire.push({
                     workload: res.run.workload, id: res.run.id, status: res.run.status,
-                    updated: res.updated, auto_flagged: res.autoFlagged,
+                    visibility: res.run.visibility, updated: res.updated, auto_flagged: res.autoFlagged,
                     url: `${authCfg.origin}/runs/${res.run.id}`
                 });
             } catch (why) {
@@ -71,6 +77,7 @@ function runBatchTx(
         const first = firstRes!;
         return {
             attested,
+            visibility: first.run.visibility,
             resultsWire,
             firstId: first.run.id,
             firstStatus: first.run.status,
@@ -88,7 +95,8 @@ export function handleAttestedSubmission(props: Pages.Props, defaultSource: stri
     } catch (r) {
         return errJson(r.status, r.message);
     }
-    const user = Auth.resolveContextUser(props.context, rt.auth);
+    const viewer = Visibility.viewerOf(props.context, props.request);
+    const user = viewer.user;
     const adminBearerOnly = Auth.isAdminBearer(rt.auth, props.request) && user === undefined;
     if (user === undefined && !adminBearerOnly) {
         return errJson(Http.STATUS_UNAUTHORIZED, "GitHub authentication is required to submit benchmarks. Run `vok bench login` or sign in with GitHub on bench.vok.sh.");
@@ -110,14 +118,28 @@ export function handleAttestedSubmission(props: Pages.Props, defaultSource: stri
     if (items.length > 24) {
         return errJson(Http.STATUS_BAD_REQUEST, "Too many workloads in one submission batch (max 24).");
     }
+    const qVis = Http.queryOf(props.request).get("visibility").trim().toLowerCase();
+    const hVis = (Http.header(props.request.headers, "vokbench-visibility") ?? "").trim().toLowerCase();
+    const reqVis = (root.visibility ?? "").trim().toLowerCase() !== ""
+        ? (root.visibility ?? "").trim().toLowerCase()
+        : (qVis !== "" ? qVis : hVis);
+    if (reqVis !== "" && reqVis !== VIS_PUBLIC && reqVis !== VIS_PRIVATE) {
+        return errJson(Http.STATUS_BAD_REQUEST, "Visibility must be 'private' or 'public'.");
+    }
+    if (reqVis === VIS_PRIVATE && !viewer.maker) {
+        return errJson(Http.STATUS_FORBIDDEN, "Only signed-in makers can submit private development runs.");
+    }
+    // Development submissions from makers without explicit public attestation default to private.
+    const isPrivate = reqVis === VIS_PRIVATE || (reqVis === "" && viewer.maker && root.attestation === undefined);
     const db = props.context.scoped!.trusted();
     const now = sys.time();
     let telems: Vec<Attest.RunTelemetry> = [];
     for (const it of items) { telems.push(Input.telemetryFromWire(root, it)); }
+    const idemKey = isPrivate ? Security.digest(props.request.body) : "";
 
     let out: BatchTxOut;
     try {
-        out = runBatchTx(db, rt.auth, root, items, telems, adminBearerOnly, user, defaultSource, now);
+        out = runBatchTx(db, rt.auth, root, items, telems, adminBearerOnly, isPrivate, user, defaultSource, idemKey, now);
     } catch (r) {
         props.context.meter.fault.store(r);
         return errJson(r.status >= 400 ? r.status : Http.STATUS_BAD_REQUEST, r.message);
@@ -128,6 +150,7 @@ export function handleAttestedSubmission(props: Pages.Props, defaultSource: stri
         ok: true,
         id: out.firstId,
         status: out.firstStatus,
+        visibility: out.visibility,
         updated: out.firstUpdated,
         attested: out.attested,
         auto_flagged: out.firstAutoFlagged,

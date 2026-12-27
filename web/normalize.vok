@@ -8,7 +8,7 @@ import * as Data from "@vok/model/data";
 import * as Query from "@vok/model/query";
 import * as Security from "vok/security";
 import {
-    BenchModel, BenchEngine, BenchHardware,
+    BenchModel, BenchEngine, BenchHardware, BenchRun, VIS_PUBLIC,
     canonicalEngineKind, isUnifiedHardware, classifyRun, RunClassification
 } from "./schema.vok";
 import {
@@ -20,7 +20,7 @@ export {
     cleanText, cleanCommand, slugify, isoDay, canonicalOs, canonicalBackend, canonicalVendor
 };
 
-export function canonicalEngineSlug(raw: string, db: Option<Data.Db> = undefined): string {
+export function canonicalEngineSlug(raw: string, db: Option<Data.Db> = undefined, publicOnly: bool = true): string {
     const trimmed = raw.trim();
     if (trimmed === "") { return "vok"; }
     const lo = trimmed.toLowerCase();
@@ -30,7 +30,12 @@ export function canonicalEngineSlug(raw: string, db: Option<Data.Db> = undefined
     if (db !== undefined) {
         try {
             for (const e of db!.from<BenchEngine>().rows()) {
-                if (lo === e.slug || lo === e.name.toLowerCase()) { return e.slug; }
+                if (lo === e.slug || lo === e.name.toLowerCase()) {
+                    if (!publicOnly) { return e.slug; }
+                    // Only resolve dynamic DB engines that have at least one public run so private-only engines cannot be probed.
+                    const hasPub = db!.from<BenchRun>().filter((it) => it.engineSlug === e.slug && it.visibility === VIS_PUBLIC && it.status !== "removed").count() > 0;
+                    if (hasPub) { return e.slug; }
+                }
             }
         } catch { /* fall through to substring match / slugify when DB lookup is unavailable */ }
     }

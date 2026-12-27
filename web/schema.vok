@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // VokBench relational schema (VokModel @Table definitions + canonical enums/constants).
-import {Table, PublicRead, Key, Index, Column} from "@vok/model/model";
+import {Table, Key, Index, Column} from "@vok/model/model";
 import {VERSION, USER_AGENT, MAX_SLOTS, trimTrailingSlash} from "../common/format.vok";
 
 export {VERSION, USER_AGENT, MAX_SLOTS, trimTrailingSlash};
@@ -10,7 +10,6 @@ export const SEED_VERSION = "2026-12-23-nemochonk-1";
 
 /** Canonical LLM model metadata tracked across inference engines. */
 @Table("bench_models")
-@PublicRead
 export type BenchModel = {
     @Key
     slug: string;
@@ -32,7 +31,6 @@ export type BenchModel = {
 
 /** Canonical inference engine catalog with runtime trade-offs (pros/cons shown by the Advisor). */
 @Table("bench_engines")
-@PublicRead
 export type BenchEngine = {
     @Key
     slug: string;
@@ -60,7 +58,6 @@ export type BenchEngine = {
 
 /** Canonical hardware and OS environment profile for apples-to-apples comparisons. */
 @Table("bench_hardware")
-@PublicRead
 export type BenchHardware = {
     @Key
     slug: string;
@@ -95,7 +92,6 @@ export type BenchHardware = {
 /** One standardized benchmark run linking model, engine, hardware, metrics, provenance, attestation, and moderation state.
  * Throughput metrics are stored in fixed-point tenths of tok/s (x10) for exact sorting across SQL backends. */
 @Table("bench_runs")
-@PublicRead
 export type BenchRun = {
     @Key
     id: string;
@@ -194,6 +190,9 @@ export type BenchRun = {
     @Index("dedup")
     @Column("dedup_hash")
     dedupHash: string;
+    /** "public" or "private"; private runs are readable only by signed-in makers. */
+    @Index("visibility")
+    visibility: string;
     @Column("measured_day")
     measuredDay: string;
     created: i64;
@@ -231,7 +230,6 @@ export type BenchChallenge = {
 
 /** Public GitHub profile cache linked to VokApp Auth person IDs (`users` / `identities` in schema `auth`). */
 @Table("bench_profiles")
-@PublicRead
 export type BenchProfile = {
     @Key
     @Column("person_id")
@@ -250,7 +248,6 @@ export type BenchProfile = {
 /** One record of a suite, as `vok bench` wrote it (vok.bench.v1). The newest one of a suite is shown; none is changed.
  * A suite whose newest document is "" is withdrawn: the pages do not show it. */
 @Table("bench_records")
-@PublicRead
 export type BenchRecord = {
     /** The SHA-256 of the document. */
     @Key
@@ -259,12 +256,14 @@ export type BenchRecord = {
     suite: string;
     document: string;
     published: i64;
+    /** "public" or "private"; private records are readable only by signed-in makers. */
+    @Index("visibility")
+    visibility: string;
 };
 
 /** A record that a signed-in person sent. It never takes the place of a record of the site: its lines stand beside, under the
  * name of the sender. */
 @Table("bench_submissions")
-@PublicRead
 export type BenchSubmission = {
     /** `sub-` and a part of the SHA-256 of the sender and the document. */
     @Key
@@ -384,14 +383,32 @@ export function validStatus(s: string): bool {
     return s === "verified" || s === "unverified" || s === "flagged" || s === "removed";
 }
 
+/** Canonical visibility states for runs and records (fail-closed: only "public" is visible to signed-out readers). */
+export const VIS_PUBLIC: string = "public";
+export const VIS_PRIVATE: string = "private";
+
+export function validVisibility(v: string): bool {
+    return v === VIS_PUBLIC || v === VIS_PRIVATE;
+}
+
+export function isPublicVisibility(v: string): bool {
+    return v === VIS_PUBLIC;
+}
+
 /** What the site says of a run that the people who make Vok measured, whichever engine it is of. */
 export const MEASURED_BY_US: string = "Measured by the makers of Vok";
-/** The GitHub logins of the makers of Vok, in lower case: their runs of a rival engine are not that engine's own. */
-const MAKERS = ["twenim"];
+/** The GitHub logins of the makers of Vok, in lower case: their runs of a rival engine are not that engine's own,
+ * and they are the members who may read and record private development runs. */
+export const MAKERS: Vec<string> = ["twenim"];
+
+export function isMakerLogin(login: string): bool {
+    const clean = login.trim().withoutPrefix("@").toLowerCase();
+    return clean !== "" && MAKERS.includes(clean);
+}
 
 /** Whether the makers of Vok measured R: in their lab ("internal"), or with the public tool under their own account. */
 export function measuredByUs(r: BenchRun): bool {
-    return r.sourceKind === "internal" || (r.sourceKind === "cli" && MAKERS.includes(r.submitter.withoutPrefix("@").toLowerCase()));
+    return r.sourceKind === "internal" || (r.sourceKind === "cli" && isMakerLogin(r.submitter));
 }
 
 /** Values within 2% of each other are level: a second run of the same program differs by as much. */

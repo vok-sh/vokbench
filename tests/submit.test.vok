@@ -152,6 +152,55 @@ test("vok bench measures a server, sends the run as its document, and a second r
         // The same server measured again takes the place of its rows.
         expect(measured(llmPort, benchOrigin, cliToken).code).toBe(0);
         expect(bench.db.trusted().from<BenchRun>().filter((it) => it.submitterId === "github:9001").rows().length).toBe(sent.length);
+
+        // End-to-end private flow: maker runs `--keep` offline (queues locally), flushes via `vok bench keep`,
+        // verifies signed-out reader sees 404, and reads compact history via `vok bench log --json`.
+        const makerPid = Auth.ensureGithubAccount(
+            bench.db.inSchema("auth"), bench.db, "9002", "twenim", "Kim", "", now
+        );
+        const makerTok = AppAuth.newApiToken(bench.db.inSchema("auth"), makerPid, "maker-cli", 0, now);
+        const vok = sys.environment("VOK_CLI") ?? "vok";
+        const qDir = `${tmpDir.temporaryPath()}/bench-queue`;
+        const privDocPath = `${tmpDir.temporaryPath()}/priv-run.json`;
+        const privDoc: Bench.Published = {
+            suite: "db/e2e-dev",
+            title: "E2E Dev Suite",
+            subjects: [{ id: "vokdb", name: "VokDB" }, { id: "duckdb", name: "DuckDB" }],
+            groups: [{ id: "main", title: "Main", method: "" }],
+            goals: [],
+            rows: [{
+                item: { id: "q1", group: "main", title: "Q1", unit: "ms", better: "lower" },
+                size: "full", date: "2026-12-28", machine: "RTX 4090 Dev",
+                build: "118daf1+changed-a1b2c3d4e5f6", source: "run", note: "",
+                values: [Bench.of("vokdb", 8.0), Bench.of("duckdb", 12.0, "DuckDB 1.5.6")]
+            }]
+        };
+        sys.replaceFile(privDocPath, utf8(Bench.encode(privDoc)));
+
+        // 1) Offline keep -> queues locally without losing the run.
+        const offlineEnv = { ...spawnOptions(), environment: [`VOK_BENCH_SITE=http://127.0.0.1:1`, `VOK_BENCH_TOKEN=${makerTok}`, `VOK_BENCH_QUEUE=${qDir}`] };
+        const off = sys.ranBounded(vok, ["bench", "keep", privDocPath], offlineEnv, undefined, { milliseconds: 60000, outputBytes: 65536 });
+        expect(off.code === 0 ? "" : `${off.out}${off.err}`).toBe("");
+        expect(`${off.out}${off.err}`).toContain("queued locally");
+
+        // 2) Site reachable -> `vok bench keep` flushes queue privately.
+        const onlineEnv = { ...spawnOptions(), environment: [`VOK_BENCH_SITE=${benchOrigin}`, `VOK_BENCH_TOKEN=${makerTok}`, `VOK_BENCH_QUEUE=${qDir}`] };
+        const flushed = sys.ranBounded(vok, ["bench", "keep"], onlineEnv, undefined, { milliseconds: 60000, outputBytes: 65536 });
+        expect(flushed.code === 0 ? "" : `${flushed.out}${flushed.err}`).toBe("");
+        expect(`${flushed.out}${flushed.err}`).toContain("flushed 1 queued run(s), 0 remaining");
+
+        // 3) Signed-out reader still sees 404 for private record and /api/v1/log.
+        expect(bench.answer(Request("GET", "/api/v1/records/db/e2e-dev", [], b"")).status).toBe(404);
+        expect(bench.answer(Request("GET", "/api/v1/log", [], b"")).status).toBe(404);
+
+        // 4) `vok bench log db/e2e-dev --machine 4090 --json` returns compact JSON with competitor ratio (12 / 8 = 1.5x).
+        const logRun = sys.ranBounded(vok, ["bench", "log", "db/e2e-dev", "--machine", "4090", "--json"], onlineEnv, undefined, { milliseconds: 60000, outputBytes: 65536 });
+        expect(logRun.code === 0 ? "" : `${logRun.out}${logRun.err}`).toBe("");
+        expect(logRun.out).toContain("\"suite\":\"db/e2e-dev\"");
+        expect(logRun.out).toContain("\"vis\":\"private\"");
+        expect(logRun.out).toContain("\"build\":\"118daf1+changed-a1b2c3d4e5f6\"");
+        expect(logRun.out).toContain("\"best_comp\":\"duckdb\"");
+        expect(logRun.out).toContain("\"vs_best\":1.5");
     } finally {
         llmListener.dispose();
         benchListener.dispose();

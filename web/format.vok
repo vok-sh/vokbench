@@ -5,7 +5,7 @@
 import * as Text from "vok/text";
 import * as Pages from "@vok/app/pages";
 import {
-    BenchRun, BenchFlag,
+    BenchRun, BenchFlag, VIS_PRIVATE,
     parseConditions, conditionLabel, conditionSummary,
     sourceLabel, statusLabel, trackLabel, engineKindLabel, measuredByUs, MEASURED_BY_US
 } from "./schema.vok";
@@ -142,6 +142,7 @@ export function displayEngineVersion(raw: string): string {
 }
 
 export function provenanceBadgeClass(r: BenchRun): string {
+    if (r.visibility === VIS_PRIVATE) { return "b-pill b-flagged"; }
     if (r.status === "flagged") { return "b-pill b-flagged"; }
     if (r.status === "removed") { return "b-pill b-removed"; }
     if (r.sourceKind === "curated") { return "b-pill b-src-curated"; }
@@ -152,6 +153,7 @@ export function provenanceBadgeClass(r: BenchRun): string {
 }
 
 export function provenanceBadgeLabel(r: BenchRun): string {
+    if (r.visibility === VIS_PRIVATE) { return "Private"; }
     if (r.status === "flagged") { return "Flagged"; }
     if (r.status === "removed") { return "Removed"; }
     if (r.sourceKind === "curated") { return "Cited"; }

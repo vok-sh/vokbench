@@ -7,30 +7,118 @@ import * as Data from "@vok/model/data";
 import * as Model from "@vok/model/model";
 import * as Auth from "../../../../web/auth.vok";
 import * as Attest from "../../../../web/attest.vok";
+import * as Document from "../../../../web/document.vok";
+import * as Input from "../../../../web/input.vok";
 import * as Records from "../../../../web/records.vok";
+import * as Store from "../../../../web/store.vok";
 import * as Submissions from "../../../../web/submissions.vok";
+import * as Visibility from "../../../../web/visibility.vok";
+import {VIS_PRIVATE, VIS_PUBLIC} from "../../../../web/schema.vok";
 import {runtimeFor, throttle, noStoreJson, errJson, invalidateCatalog} from "../../../../web/api_util.vok";
 
-/** The records are kept, and are not published while each number in them is checked against its source. */
-export function GET(_props: Pages.Props): Http.Response { return errJson(Http.STATUS_NOT_FOUND, Records.CHECKING); }
+type SuiteSummaryWire = { suite: string; published: i64; visibility: string; };
+type RecordItemWire = { id: string; suite: string; visibility: string; published: i64; document: string; };
 
-/** Keeps the record in the body, sent by a signed-in person, as an unverified one. The header `vokbench-challenge` has the
- * `token` of `POST /api/v1/challenge`, which counts once. */
+/** Signed-out / non-maker readers receive 404 (no trace of private records).
+ * Signed-in makers receive active public suites (`suites`, used by `vok bench publish`) and readable records (`records`). */
+export function GET(props: Pages.Props): Http.Response {
+    try {
+        const viewer = Visibility.viewerOf(props.context, props.request);
+        if (!viewer.maker) { return errJson(Http.STATUS_NOT_FOUND, Records.CHECKING); }
+        const q = Http.queryOf(props.request);
+        const suiteFilter = q.get("suite").trim();
+        const visFilter = q.get("visibility").trim().toLowerCase();
+        const limit = Math.maxI64(1, Math.minI64(500, Input.parseI64Or(q.get("limit"), 100)));
+
+        const pubActive = Records.newestOnes(Records.documents(props.context));
+        const suites: Vec<SuiteSummaryWire> = pubActive.map((r): SuiteSummaryWire => ({
+            suite: r.suite, published: r.published, visibility: r.visibility
+        }));
+
+        let all = Records.readableHistory(props.context, viewer);
+        if (suiteFilter !== "") {
+            all = all.filter(r => r.suite === suiteFilter || r.suite.startsWith(`${suiteFilter}/`));
+        }
+        if (visFilter === VIS_PRIVATE || visFilter === VIS_PUBLIC) {
+            all = all.filter(r => r.visibility === visFilter);
+        }
+        const sliced = all.length > limit ? all.slice(0, limit) : all;
+        const records: Vec<RecordItemWire> = sliced.map((r): RecordItemWire => ({
+            id: r.id, suite: r.suite, visibility: r.visibility, published: r.published, document: r.document
+        }));
+        return noStoreJson({ suites, total: all.length, count: records.length, records });
+    } catch (r) {
+        return errJson(Http.STATUS_INTERNAL_ERROR, r.message);
+    }
+}
+
+type PrivateKeepOut = { id: string; suite: string; changed: bool; runIds: Vec<string>; };
+
+/** Keeps a private development record (`visibility=private`, maker-only, no challenge required so offline queue works)
+ * or a community submission (signed-in user + live challenge). */
 export function POST(props: Pages.Props): Http.Response {
     try {
         const rt = runtimeFor(props.context);
-        const user = Auth.resolveContextUser(props.context, rt.auth);
-        if (user === undefined) { return errJson(Http.STATUS_UNAUTHORIZED, `Sign in first: ${rt.auth.origin}/submit gives you a token.`); }
-        if (!throttle(rt, props.request, "rec", 60, 1200, user!.sub)) { return errJson(Http.STATUS_TOO_MANY_REQUESTS, "Too many submissions. Try again later."); }
+        const viewer = Visibility.viewerOf(props.context, props.request);
+        const qVis = Http.queryOf(props.request).get("visibility").trim().toLowerCase();
+        const hVis = (Http.header(props.request.headers, "vokbench-visibility") ?? "").trim().toLowerCase();
+        const reqVis = qVis !== "" ? qVis : hVis;
+        const challengeHeader = (Http.header(props.request.headers, "vokbench-challenge") ?? "").trim();
+
         const body = props.request.body;
         if (body.length > Records.MOST_DOCUMENT) { return errJson(Http.STATUS_CONTENT_TOO_LARGE, "The record is larger than 1 MiB."); }
         if (!body.isUtf8(0, body.length)) { return errJson(Http.STATUS_BAD_REQUEST, "The record is not UTF-8."); }
+
+        const wantsPrivate = reqVis === VIS_PRIVATE || (reqVis === "" && viewer.maker && challengeHeader === "");
+        if (wantsPrivate) {
+            if (viewer.user === undefined && !viewer.admin) {
+                return errJson(Http.STATUS_UNAUTHORIZED, `Sign in first: ${rt.auth.origin}/submit gives you a token.`);
+            }
+            if (!viewer.maker) {
+                return errJson(Http.STATUS_FORBIDDEN, "Only signed-in makers can store private development records.");
+            }
+            const clientKey = viewer.user !== undefined ? viewer.user!.sub : "admin";
+            if (!throttle(rt, props.request, "rec", 120, 2400, clientKey)) {
+                return errJson(Http.STATUS_TOO_MANY_REQUESTS, "Too many submissions. Try again later.");
+            }
+            const db = props.context.scoped!.trusted();
+            const now = sys.time();
+            const docText = string(body);
+            const kept = db.transaction<PrivateKeepOut>((tx: Data.Db): PrivateKeepOut throws Model.Rejection => {
+                try {
+                    const rec = Records.keepPrivate(tx, docText, now);
+                    let runIds: Vec<string> = [];
+                    if (rec.suite === "ai/endpoint") {
+                        try {
+                            const batch = Document.batchOf(docText);
+                            const items = Input.batchItems(batch);
+                            for (const it of items) {
+                                const inp = Input.submitInputFromWire(
+                                    batch, it, "internal", false, viewer.user, false, -1, VIS_PRIVATE, rec.id
+                                );
+                                runIds.push(Store.submit(tx, { ...inp, visibility: VIS_PRIVATE }, now, true).run.id);
+                            }
+                        } catch { /* non-endpoint or summary-only ai/endpoint record still stays in bench_records */ }
+                    }
+                    return { id: rec.id, suite: rec.suite, changed: rec.changed, runIds };
+                } catch (why) { throw Model.rejection(Http.STATUS_BAD_REQUEST, why); }
+            });
+            if (kept.changed) { invalidateCatalog(props.context); }
+            return noStoreJson({
+                ok: true, id: kept.id, suite: kept.suite, visibility: VIS_PRIVATE,
+                changed: kept.changed, run_ids: kept.runIds,
+                url: kept.runIds.length > 0 ? `${rt.auth.origin}/runs/${kept.runIds[0]}` : `${rt.auth.origin}/api/v1/records/${kept.suite}`
+            }, kept.changed ? Http.STATUS_CREATED : Http.STATUS_OK);
+        }
+
+        const user = viewer.user;
+        if (user === undefined) { return errJson(Http.STATUS_UNAUTHORIZED, `Sign in first: ${rt.auth.origin}/submit gives you a token.`); }
+        if (!throttle(rt, props.request, "rec", 60, 1200, user!.sub)) { return errJson(Http.STATUS_TOO_MANY_REQUESTS, "Too many submissions. Try again later."); }
         const db = props.context.scoped!.trusted(); const now = sys.time();
-        const token = (Http.header(props.request.headers, "vokbench-challenge") ?? "").trim();
         // A refused record leaves its challenge unused.
         const kept = db.transaction<Submissions.Receipt>((tx: Data.Db): Submissions.Receipt throws Model.Rejection => {
             try {
-                Attest.useChallenge(tx, rt.auth.secret, token, user!.sub, now);
+                Attest.useChallenge(tx, rt.auth.secret, challengeHeader, user!.sub, now);
                 return Submissions.submit(tx, string(body), user!.sub, user!.login, now);
             } catch (why) { throw Model.rejection(why.includes("replay") ? Http.STATUS_CONFLICT : Http.STATUS_BAD_REQUEST, why); }
         });

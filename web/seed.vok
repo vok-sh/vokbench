@@ -7,11 +7,31 @@
 // strictly for challenge-verified CLI and /monitor submissions.
 import * as Data from "@vok/model/data";
 import * as JsonMod from "vok/json";
+import * as Memory from "vok/memory";
 import {engineSpecs} from "../common/engines.vok";
 import {applyCatalog, upsertEngineSpecs, CatalogSyncResult} from "./catalog.vok";
+import {slugify} from "./normalize.vok";
 import {text as CATALOG_JSON} from "../data/catalog.json";
 
 const SEED_TS: i64 = 1796860800000; // 2026-12-10T00:00:00Z
+const BUILTIN_MODEL_SLUGS = Memory.create<Option<Vec<string>>>(undefined);
+
+/** Slugs of models declared in the static public `data/catalog.json` seed (never includes dynamic private-only stubs). */
+export function builtinModelSlugs(): Vec<string> {
+    const cached = Memory.load(BUILTIN_MODEL_SLUGS);
+    if (cached !== undefined) { return cached!; }
+    let out: Vec<string> = [];
+    const doc = JsonMod.parse(CATALOG_JSON).maybe();
+    if (doc !== undefined) {
+        for (const item of doc!.field("models").list()) {
+            const raw = item.field("slug").text().trim();
+            const s = raw !== "" ? slugify(raw) : slugify(item.field("name").text().trim());
+            if (s !== "" && !out.includes(s)) { out.push(s); }
+        }
+    }
+    Memory.store(BUILTIN_MODEL_SLUGS, out);
+    return out;
+}
 
 /** Applies the embedded `data/engines.json` and `data/catalog.json` catalogs into SQLite in seed mode. */
 export function applyBuiltinCatalog(db: Data.Db): CatalogSyncResult throws string {

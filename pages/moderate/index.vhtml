@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script>
 import * as Http from "vok/http";
-import {BenchRun, BenchFlag, BenchSubmission, workloads, workloadLabel, statusLabel} from "../../web/schema.vok";
+import {BenchRun, BenchFlag, BenchSubmission, VIS_PRIVATE, workloads, workloadLabel, statusLabel} from "../../web/schema.vok";
 import * as Catalog from "../../web/catalog_query.vok";
 import * as Store from "../../web/store.vok";
 import * as Input from "../../web/input.vok";
@@ -222,6 +222,7 @@ const records = filterRecords(Submissions.sent(runsTbl.context, true)!, tab);
             <div class="b-detail-top b-mod-top">
                 <div>
                     <div class="b-badges">
+                        <span if={item.view.run.visibility === VIS_PRIVATE} class="b-pill b-flagged">Private</span>
                         <span class={statusBadgeClass(item.view.run.status)}>{statusLabel(item.view.run.status)}</span>
                         <span if={item.view.run.attested} class="b-pill b-attested">Attested</span>
                         <span class={sourceBadgeClass(item.view.run.sourceKind)}>{displaySourceText(item.view.run)}</span>
@@ -244,6 +245,8 @@ const records = filterRecords(Submissions.sent(runsTbl.context, true)!, tab);
                 <input value={modNote} placeholder={item.view.run.moderationNote !== "" ? item.view.run.moderationNote : "Audit note…"} aria-label="Audit note" maxlength="280"/>
                 <div class="b-mod-buttons">
                     <button class="ui-button pri sm" type="button" onclick={moderateItem(item.view.run.id, "verify")}>Verify</button>
+                    <button if={item.view.run.visibility === VIS_PRIVATE} class="ui-button pri sm" type="button" onclick={moderateItem(item.view.run.id, "publish")}>Publish</button>
+                    <button if={item.view.run.visibility !== VIS_PRIVATE} class="ui-button sm" type="button" onclick={moderateItem(item.view.run.id, "unpublish")}>Make Private</button>
                     <button class="ui-button sm" type="button" onclick={moderateItem(item.view.run.id, "unverify")}>Unverify</button>
                     <button class="ui-button sm" type="button" onclick={moderateItem(item.view.run.id, "flag")}>Flag</button>
                     <button class="ui-button danger sm" type="button" onclick={moderateItem(item.view.run.id, "remove")}>Remove</button>

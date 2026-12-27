@@ -1,0 +1,293 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Compact history computation for `vok bench log` (`GET /api/v1/log`).
+// Reads strictly through `Visibility.readableRuns` and `Visibility.readableRecords`.
+// Computes delta against the previous run and ratio against the best competitor on the same suite/item/model/machine.
+import * as Bench from "vok/bench";
+import * as Model from "@vok/model/model";
+import * as Table from "@vok/app/table";
+import * as Text from "vok/text";
+import * as Catalog from "./catalog_query.vok";
+import * as Records from "./records.vok";
+import * as Visibility from "./visibility.vok";
+import {VIS_PRIVATE, VIS_PUBLIC} from "./schema.vok";
+import {isoDay} from "../common/format.vok";
+
+export type LogFilter = {
+    suite: string;
+    machine: string;
+    model: string;
+    since: string;
+    visibility: string;
+    limit: i64;
+};
+
+export type LogEntryWire = {
+    date: string;
+    ts: i64;
+    vis: string;
+    suite: string;
+    item: string;
+    model: string;
+    machine: string;
+    build: string;
+    subject: string;
+    val: f64;
+    unit: string;
+    better: string;
+    prev?: f64;
+    d_prev_pct?: f64;
+    best_comp?: string;
+    best_val?: f64;
+    vs_best?: f64;
+    id: string;
+};
+
+export type LogWire = {
+    total: i64;
+    count: i64;
+    entries: Vec<LogEntryWire>;
+};
+
+type RawPoint = {
+    date: string;
+    ts: i64;
+    vis: string;
+    suite: string;
+    item: string;
+    model: string;
+    machine: string;
+    machineKey: string;
+    build: string;
+    subject: string;
+    val: f64;
+    unit: string;
+    better: string;
+    id: string;
+};
+
+const OWN_SUBJECTS: Vec<string> = ["vok", "vokdb", "vokdb-memory", "vokdb-disk", "vokfs", "native"];
+
+function isOwnSubject(s: string): bool {
+    const lo = s.trim().toLowerCase();
+    return OWN_SUBJECTS.includes(lo) || lo.startsWith("vok-");
+}
+
+function round1(x: f64): f64 { return Math.round(x * 10.0) / 10.0; }
+function round2(x: f64): f64 { return Math.round(x * 100.0) / 100.0; }
+
+/** Parses SINCE as YYYY-MM-DD or relative duration (`7d`, `24h`, `30d`) into an ISO day cutoff. */
+export function sinceCutoffDay(since: string, nowMs: i64): string {
+    const s = since.trim().toLowerCase();
+    if (s === "") { return ""; }
+    if (s.byteLength === 10 && s.byteAt(4) === 45u && s.byteAt(7) === 45u) { return s; }
+    if (s.endsWith("d")) {
+        const n = Text.parseI64(s.withoutSuffix("d")).valueOr(0);
+        if (n > 0) { return isoDay(nowMs - n * 86400000); }
+    }
+    if (s.endsWith("h")) {
+        const n = Text.parseI64(s.withoutSuffix("h")).valueOr(0);
+        if (n > 0) { return isoDay(nowMs - n * 3600000); }
+    }
+    return s;
+}
+
+function normalizeMachineKey(s: string): string {
+    return s.trim().toLowerCase().replaceAll("nvidia geforce ", "").replaceAll("nvidia ", "");
+}
+
+function collectRunPoints(context: Table.Context, viewer: Visibility.Viewer): Vec<RawPoint> throws Model.Rejection {
+    const cat = Catalog.loadCatalog(context, false, "", "", viewer);
+    let out: Vec<RawPoint> = [];
+    for (const r of cat.runs) {
+        if (r.status === "removed" || r.status === "flagged") { continue; }
+        const v = Catalog.hydrate(cat, r);
+        const machine = Catalog.gpuShortLabel(v.hw);
+        const machineKey = normalizeMachineKey(machine);
+        let val = 0.0;
+        let unit = "tok/s";
+        let better = "higher";
+        if (r.workload.startsWith("prefill-") && r.prefillX10 > 0) {
+            val = f64(r.prefillX10) / 10.0;
+        } else if (r.workload === "prefix-cache" && r.ttftMs > 0) {
+            val = f64(r.ttftMs);
+            unit = "ms";
+            better = "lower";
+        } else if (r.slots > 1 && r.decodeAggX10 > 0) {
+            val = f64(r.decodeAggX10) / 10.0;
+        } else if (r.decodeSoloX10 > 0) {
+            val = f64(r.decodeSoloX10) / 10.0;
+        } else if (r.decodeAggX10 > 0) {
+            val = f64(r.decodeAggX10) / 10.0;
+        } else if (r.prefillX10 > 0) {
+            val = f64(r.prefillX10) / 10.0;
+        } else {
+            continue;
+        }
+        out.push({
+            date: r.measuredDay,
+            ts: r.created,
+            vis: r.visibility,
+            suite: "ai/endpoint",
+            item: r.workload,
+            model: v.model.slug,
+            machine,
+            machineKey,
+            build: r.engineVersion,
+            subject: v.engine.slug,
+            val: round1(val),
+            unit,
+            better,
+            id: r.id
+        });
+    }
+    return out;
+}
+
+function collectRecordPoints(context: Table.Context, viewer: Visibility.Viewer, skipEndpointIndexed: Set<string>): Vec<RawPoint> throws Model.Rejection {
+    const recs = Records.readableHistory(context, viewer);
+    let out: Vec<RawPoint> = [];
+    for (const rec of recs) {
+        if (rec.suite === "ai/endpoint" && skipEndpointIndexed.has(rec.id)) { continue; }
+        let doc: Bench.Published;
+        try { doc = Bench.decode(rec.document); } catch { continue; }
+        const model = Bench.fact(doc.facts, "model");
+        for (const row of doc.rows) {
+            const machine = row.machine;
+            const machineKey = normalizeMachineKey(machine);
+            for (const v of row.values) {
+                if (!(v.value > 0.0)) { continue; }
+                const build = row.build !== "" ? row.build : v.version;
+                out.push({
+                    date: row.date,
+                    ts: rec.published,
+                    vis: rec.visibility,
+                    suite: rec.suite,
+                    item: row.item.id,
+                    model,
+                    machine,
+                    machineKey,
+                    build,
+                    subject: v.subject,
+                    val: round2(v.value),
+                    unit: row.item.unit,
+                    better: row.item.better === "lower" ? "lower" : "higher",
+                    id: rec.id.byteSlice(0, Math.minI64(12, rec.id.byteLength))
+                });
+            }
+        }
+    }
+    return out;
+}
+
+/** Computes improvement percentage from PREV to CUR (>0 is better regardless of higher/lower). */
+function pctDelta(cur: f64, prev: f64, better: string): f64 {
+    if (prev <= 0.0 || cur <= 0.0) { return 0.0; }
+    const raw = better === "lower" ? (prev - cur) / prev * 100.0 : (cur - prev) / prev * 100.0;
+    return round1(raw);
+}
+
+/** Computes ratio of CUR against COMP (>1.0 is better than competitor regardless of higher/lower). */
+function compRatio(cur: f64, comp: f64, better: string): f64 {
+    if (comp <= 0.0 || cur <= 0.0) { return 0.0; }
+    const r = better === "lower" ? comp / cur : cur / comp;
+    return round2(r);
+}
+
+/** Builds the filtered, delta-annotated log for VIEWER. */
+export function buildLog(context: Table.Context, viewer: Visibility.Viewer, f: LogFilter, nowMs: i64): LogWire throws Model.Rejection {
+    const suiteFilter = f.suite.trim().toLowerCase();
+    const wantRuns = suiteFilter === "" || suiteFilter === "ai" || suiteFilter === "ai/endpoint" || "ai/endpoint".startsWith(`${suiteFilter}/`);
+    let points: Vec<RawPoint> = [];
+    let indexedRecordIds = new Set<string>();
+    if (wantRuns) {
+        const runPts = collectRunPoints(context, viewer);
+        points = points.concat(runPts);
+        // Any ai/endpoint record whose workloads were indexed as BenchRun uses BenchRun directly (avoids double rows).
+        const recs = Records.readableHistory(context, viewer).filter(r => r.suite === "ai/endpoint");
+        for (const r of recs) {
+            try {
+                const doc = Bench.decode(r.document);
+                if (doc.rows.some(row => Bench.fact(row.facts, "slots") !== "")) { indexedRecordIds.add(r.id); }
+            } catch { /* skip malformed historical ai/endpoint document when scanning for indexed workloads */ }
+        }
+    }
+    points = points.concat(collectRecordPoints(context, viewer, indexedRecordIds));
+
+    // Pre-index best competitor per (suite, item, model, machineKey) across ALL readable points (public + private)
+    // before filtering by --since or --visibility so competitors measured earlier still appear as baseline.
+    let bestCompByGroup = new Map<string, { subject: string; val: f64; better: string; }>();
+    for (const p of points) {
+        if (isOwnSubject(p.subject)) { continue; }
+        const gk = `${p.suite}|${p.item}|${p.model.toLowerCase()}|${p.machineKey}`;
+        const cur = bestCompByGroup.get(gk);
+        const better = p.better;
+        if (cur === undefined || (better === "lower" ? p.val < cur!.val : p.val > cur!.val)) {
+            bestCompByGroup.set(gk, { subject: p.subject, val: p.val, better });
+        }
+    }
+
+    // Sort chronologically ascending to compute exact previous-run deltas per (suite, item, model, machineKey, subject).
+    points.sort((a, b) => {
+        if (a.date !== b.date) { return a.date < b.date; }
+        if (a.ts !== b.ts) { return a.ts < b.ts; }
+        return a.id < b.id;
+    });
+
+    const machineLo = f.machine.trim().toLowerCase();
+    const modelLo = f.model.trim().toLowerCase();
+    const cutoff = sinceCutoffDay(f.since, nowMs);
+    const visLo = f.visibility.trim().toLowerCase();
+
+    let prevBySeries = new Map<string, f64>();
+    let entries: Vec<LogEntryWire> = [];
+    for (const p of points) {
+        const sk = `${p.suite}|${p.item}|${p.model.toLowerCase()}|${p.machineKey}|${p.subject.toLowerCase()}`;
+        const prevVal = prevBySeries.get(sk);
+        prevBySeries.set(sk, p.val);
+
+        if (suiteFilter !== "" && p.suite.toLowerCase() !== suiteFilter && !p.suite.toLowerCase().startsWith(`${suiteFilter}/`)) { continue; }
+        if (machineLo !== "" && !p.machine.toLowerCase().includes(machineLo)) { continue; }
+        if (modelLo !== "" && !p.model.toLowerCase().includes(modelLo)) { continue; }
+        if (cutoff !== "" && p.date < cutoff) { continue; }
+        if ((visLo === VIS_PRIVATE || visLo === VIS_PUBLIC) && p.vis !== visLo) { continue; }
+
+        const gk = `${p.suite}|${p.item}|${p.model.toLowerCase()}|${p.machineKey}`;
+        const best = bestCompByGroup.get(gk);
+        const showComp = best !== undefined && best!.subject.toLowerCase() !== p.subject.toLowerCase();
+
+        entries.push({
+            date: p.date,
+            ts: p.ts,
+            vis: p.vis,
+            suite: p.suite,
+            item: p.item,
+            model: p.model,
+            machine: p.machine,
+            build: p.build,
+            subject: p.subject,
+            val: p.val,
+            unit: p.unit,
+            better: p.better,
+            prev: prevVal,
+            d_prev_pct: prevVal !== undefined ? pctDelta(p.val, prevVal!, p.better) : undefined,
+            best_comp: showComp ? best!.subject : undefined,
+            best_val: showComp ? best!.val : undefined,
+            vs_best: showComp ? compRatio(p.val, best!.val, p.better) : undefined,
+            id: p.id
+        });
+    }
+
+    // Return newest first.
+    entries.sort((a, b) => {
+        if (a.date !== b.date) { return a.date > b.date; }
+        if (a.ts !== b.ts) { return a.ts > b.ts; }
+        if (a.suite !== b.suite) { return a.suite < b.suite; }
+        return a.item < b.item;
+    });
+    const total = entries.length;
+    const lim = Math.maxI64(1, Math.minI64(500, f.limit > 0 ? f.limit : 50));
+    const sliced = entries.length > lim ? entries.slice(0, lim) : entries;
+    return { total, count: sliced.length, entries: sliced };
+}

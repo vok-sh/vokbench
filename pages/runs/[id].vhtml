@@ -14,7 +14,8 @@ import {
 import * as Catalog from "../../web/catalog_query.vok";
 import * as Ranking from "../../web/ranking.vok";
 import * as Store from "../../web/store.vok";
-import {resolveContextUser} from "../../web/auth.vok";
+import * as Visibility from "../../web/visibility.vok";
+import {VIS_PRIVATE} from "../../web/schema.vok";
 import {runtimeFor, throttle, clientHash, invalidateCatalog} from "../../web/api_util.vok";
 import {
     modelHref, engineHref, gpuHref, revsHref, runHref,
@@ -32,13 +33,21 @@ let banner = "";
 let bannerKind = "note";
 
 const rt = runtimeFor(context)!;
-const user = resolveContextUser(context, rt.auth);
-const isAdmin = user !== undefined && user!.admin;
+const viewer = Visibility.viewerOf(context, request);
+const user = viewer.user;
+const isAdmin = viewer.admin;
 const runId = params.get("id");
 
 function reportFlag(): void {
     if (!throttle(rt, request, "flg", 30, 600)) {
         banner = "Too many reports. Please try again later.";
+        bannerKind = "warning";
+        return;
+    }
+    let found: Option<BenchRun> = undefined;
+    try { found = Visibility.readableRunById(context, viewer, runId, false); } catch { found = undefined; }
+    if (found === undefined || found!.visibility === VIS_PRIVATE) {
+        banner = "Benchmark run not found.";
         bannerKind = "warning";
         return;
     }
@@ -68,7 +77,9 @@ function moderateRun(action: string): void {
             : (action === "unverify" ? "Run marked unverified."
             : (action === "flag" ? "Run flagged for review."
             : (action === "supersede" ? "Run marked as measured on superseded weights."
-            : (action === "remove" ? "Run removed." : "Run restored."))));
+            : (action === "publish" ? "Run published to public leaderboard."
+            : (action === "unpublish" ? "Run set to private."
+            : (action === "remove" ? "Run removed." : "Run restored."))))));
         bannerKind = "note";
     } catch (why) {
         banner = why;
@@ -114,7 +125,7 @@ function loadNeighbours(cat: Catalog.Catalog, v: Option<Catalog.RunView>): Optio
     return Ranking.unifiedTable(cat, f, rows, b);
 }
 
-const cat = Catalog.loadCatalog(context, isAdmin)!;
+const cat = Catalog.loadCatalog(context, isAdmin, "", "", viewer)!;
 const v = loadRun(context, cat, runId, isAdmin);
 const r = v !== undefined ? v!.run : undefined;
 const login = r !== undefined ? Catalog.userHandle(r!) : "";
@@ -144,6 +155,7 @@ const neighbours = loadNeighbours(cat, v);
             <div class="b-detail-top">
                 <div>
                     <div class="b-badges">
+                        <span if={r!.visibility === VIS_PRIVATE} class="b-pill b-flagged">Private</span>
                         <span class={provenanceBadgeClass(r!)}>{provenanceBadgeLabel(r!)}</span>
                         <span if={r!.attested && measuredByUs(r!)} class="b-pill b-src-internal">Lab</span>
                         <span if={gapBadgeLabel(v!) !== ""} class="b-pill b-gap">{gapBadgeLabel(v!)}</span>
@@ -333,6 +345,8 @@ const neighbours = loadNeighbours(cat, v);
                 </label>
                 <div class="b-mod-buttons">
                     <button class="ui-button pri sm" type="button" onclick={moderateRun("verify")}>Verify Run</button>
+                    <button if={r!.visibility === VIS_PRIVATE} class="ui-button pri sm" type="button" onclick={moderateRun("publish")}>Publish</button>
+                    <button if={r!.visibility !== VIS_PRIVATE} class="ui-button sm" type="button" onclick={moderateRun("unpublish")}>Make Private</button>
                     <button class="ui-button sm" type="button" onclick={moderateRun("unverify")}>Mark Unverified</button>
                     <button class="ui-button sm" type="button" onclick={moderateRun("flag")}>Flag for Review</button>
                     <button class="ui-button sm" type="button" onclick={moderateRun("supersede")}>Superseded Weights</button>

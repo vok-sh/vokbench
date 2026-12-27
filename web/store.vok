@@ -14,15 +14,18 @@ import * as Security from "vok/security";
 import {
     BenchModel, BenchEngine, BenchHardware, BenchRun, BenchFlag,
     BenchChallenge, BenchProfile, BenchRecord, BenchSubmission, BenchMeta,
+    VIS_PUBLIC, VIS_PRIVATE, validVisibility,
     MAX_SLOTS, SEED_VERSION, defaultWorkloadForSlots, parseConditions, validFlagReason, validSourceKind, validStatus
 } from "./schema.vok";
+import * as Visibility from "./visibility.vok";
 import {
     cleanText, cleanCommand, slugify, isoDay,
     canonicalOs, canonicalBackend, canonicalVendor,
     canonicalEngineSlug, canonicalModelSlug, canonicalHardwareSlug,
     inferFamily, toX10, validFloat, resolveTokPerWX10, ensureDimensionStubs, configSlotHash, classifyForDb
 } from "./normalize.vok";
-import {applyBuiltinCatalog} from "./seed.vok";
+import {applyBuiltinCatalog, builtinModelSlugs} from "./seed.vok";
+import {engineSpecs} from "../common/engines.vok";
 
 export type SubmitInput = {
     modelName: string;
@@ -73,6 +76,8 @@ export type SubmitInput = {
     attested: bool;
     measuredDay: string;
     verified: bool;
+    visibility?: string;
+    idempotencyKey?: string;
 };
 
 export type SubmitResult = {
@@ -119,6 +124,13 @@ export function bootstrap(db: Data.Db, importPath: string = ""): i64 throws stri
                 }
             }
             db.insertAll<BenchMeta>([{ key: "seed_version", value: SEED_VERSION, updated: sys.time() }], Query.Existing.replace());
+        }
+        // One-time visibility backfill: pre-migration rows in existing DBs have visibility == "" and were public.
+        const visMig = db.from<BenchMeta>().filter((it) => it.key === "visibility_v1").first();
+        if (visMig === undefined) {
+            void(db.from<BenchRun>().filter((it) => it.visibility === "").update(() => ({ visibility: VIS_PUBLIC })));
+            void(db.from<BenchRecord>().filter((it) => it.visibility === "").update(() => ({ visibility: VIS_PUBLIC })));
+            db.insertAll<BenchMeta>([{ key: "visibility_v1", value: "1", updated: sys.time() }], Query.Existing.replace());
         }
     } catch (e: Error) {
         throw `benchmark seed failed: ${e.message}`;
@@ -237,7 +249,7 @@ function importOneRunRecord(db: Data.Db, r: Json, idx: i64): i64 throws string {
             status, flagCount: r.field("flag_count").integerOr(0),
             moderationNote: modNote, moderatedBy: status === "verified" ? "import" : "",
             moderatedAt: status === "verified" ? ts : 0,
-            dedupHash: `import:${id}`, measuredDay: day, created: ts, updated: ts
+            dedupHash: `import:${id}`, visibility: validVisibility(cleanText(r.field("visibility").text(), 16)) ? cleanText(r.field("visibility").text(), 16) : VIS_PUBLIC, measuredDay: day, created: ts, updated: ts
         });
         return 1;
     } catch (e) {
@@ -328,7 +340,7 @@ function isStatisticalOutlier(
     let peers: Vec<BenchRun> = [];
     try {
         peers = db.from<BenchRun>()
-            .filter((it) => it.modelSlug === modelSlug && it.hardwareSlug === hwSlug && it.status === "verified")
+            .filter((it) => it.modelSlug === modelSlug && it.hardwareSlug === hwSlug && it.visibility === VIS_PUBLIC && it.status === "verified")
             .rows();
     } catch (e) { throw `Could not check baselines: ${e.message}`; }
     let maxSolo: i64 = 0;
@@ -359,11 +371,12 @@ export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bo
         throw "Model, engine, and GPU model are required.";
     }
     const checked = validateMetrics(raw);
+    const vis = (raw.visibility ?? "").trim().toLowerCase() === VIS_PRIVATE ? VIS_PRIVATE : VIS_PUBLIC;
     const os = canonicalOs(raw.os);
     const backend = canonicalBackend(raw.backend, gpuModel);
     const vendor = canonicalVendor(raw.gpuVendor, gpuModel, backend);
     const modelSlug = canonicalModelSlug(modelName);
-    const engineSlug = canonicalEngineSlug(engineName, db);
+    const engineSlug = canonicalEngineSlug(engineName, db, vis !== VIS_PRIVATE);
     const hwSlug = canonicalHardwareSlug(gpuModel, raw.gpuCount, raw.vramPerGpuMib, os, backend);
     const quant = cleanText(raw.quant === "" ? "Unknown" : raw.quant, 32);
     const kvFormat = cleanText(raw.kvFormat === "" ? "auto" : raw.kvFormat, 32);
@@ -391,33 +404,55 @@ export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bo
     const hfRepo = cleanText(raw.modelHfRepo !== "" ? raw.modelHfRepo : (modelName.includes("/") ? modelName : ""), 140);
     const command = cleanCommand(raw.command, 400);
     const notes = cleanText(raw.notes, 600);
+    const leak = Visibility.leakViolation([
+        modelName, hfRepo, engineName, engineVersion, quant, kvFormat, draftMethod,
+        raw.osVersion, gpuModel, raw.gpuArch, raw.cpuModel, raw.topology,
+        command, notes, submitter, sourceLabelStr, checked.sourceUrl
+    ].join("\n"));
+    if (leak !== "") { throw leak; }
 
     let status = trustedAdmin && raw.verified ? "verified" : "unverified";
     let modNote = "";
     let autoFlagged = false;
-    if (!trustedAdmin && isStatisticalOutlier(db, modelSlug, hwSlug, workload, soloX10, aggX10, prefillX10)) {
+    if (!trustedAdmin && vis === VIS_PUBLIC && isStatisticalOutlier(db, modelSlug, hwSlug, workload, soloX10, aggX10, prefillX10)) {
         status = "flagged";
         modNote = "Auto-flagged outlier (>3x verified baseline or extreme decode speed) pending admin review.";
         autoFlagged = true;
     }
 
     // Ensure dimension records exist first so physics-based classification sees exact model params and hardware VRAM.
+    // When a public run arrives for a slug that only had a private stub (no public runs & not in static builtin catalog),
+    // replace the stub with the public run's own values so private stub metadata can never leak into public views.
     try {
-        ensureDimensionStubs(db, {
+        const mRec: BenchModel = {
             slug: modelSlug, name: modelName, family: inferFamily(modelName), architecture: "Community",
             paramsTotalM: 0, paramsActiveM: 0, hfRepo, contextMax: raw.contextLen, notes: "",
             created: now, updated: now
-        }, {
+        };
+        const eRec: BenchEngine = {
             slug: engineSlug, name: engineName, license: "Unknown", website: "",
             runtimeStack: "Submitted engine", backends: backend, osList: os,
             pros: "", cons: "", installCmd: "", engineKind: "core", baseEngine: "", created: now, updated: now
-        }, {
+        };
+        const hRec: BenchHardware = {
             slug: hwSlug, os, osVersion: cleanText(raw.osVersion, 48), backend, gpuVendor: vendor,
             gpuModel, gpuArch: cleanText(raw.gpuArch, 32), gpuCount: raw.gpuCount,
             vramPerGpuMib: raw.vramPerGpuMib, vramTotalMib: raw.vramPerGpuMib * raw.gpuCount,
             cpuModel: cleanText(raw.cpuModel, 80), hostRamMib: raw.hostRamMib,
             topology: cleanText(raw.topology, 120), created: now, updated: now
-        });
+        };
+        if (vis === VIS_PUBLIC) {
+            const hasPubModel = builtinModelSlugs().includes(modelSlug)
+                || db.from<BenchRun>().filter((it) => it.modelSlug === modelSlug && it.visibility === VIS_PUBLIC && it.status !== "removed").count() > 0;
+            const hasPubEngine = engineSpecs().some(s => s.slug === engineSlug)
+                || db.from<BenchRun>().filter((it) => it.engineSlug === engineSlug && it.visibility === VIS_PUBLIC && it.status !== "removed").count() > 0;
+            const hasPubHw = db.from<BenchRun>().filter((it) => it.hardwareSlug === hwSlug && it.visibility === VIS_PUBLIC && it.status !== "removed").count() > 0;
+            db.insertAll<BenchModel>([mRec], hasPubModel ? Query.Existing.keep() : Query.Existing.replace());
+            db.insertAll<BenchEngine>([eRec], hasPubEngine ? Query.Existing.keep() : Query.Existing.replace());
+            db.insertAll<BenchHardware>([hRec], hasPubHw ? Query.Existing.keep() : Query.Existing.replace());
+        } else {
+            ensureDimensionStubs(db, mRec, eRec, hRec);
+        }
     } catch (e) {
         throw `Could not save catalog dimensions: ${e.message}`;
     }
@@ -429,15 +464,19 @@ export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bo
     const conditions = cl.conditions;
     const track = cl.track;
 
-    const slotHash = configSlotHash(
-        submitterKey, engineSlug, engineVersion, modelSlug, hwSlug,
-        quant, kvFormat, draftMethod, workload, raw.slots, track
-    );
+    const idem = (raw.idempotencyKey ?? "").trim();
+    const slotHash = vis === VIS_PRIVATE
+        ? (idem !== "" ? `priv:${Security.digest(utf8(`${idem}|${workload}|${raw.slots}`)).byteSlice(0, 28)}` : `priv:${Data.newKey()}`)
+        : configSlotHash(
+            submitterKey, engineSlug, engineVersion, modelSlug, hwSlug,
+            quant, kvFormat, draftMethod, workload, raw.slots, track
+        );
 
-    // Slot-key upsert: if this submitter already submitted this exact config + engine_version + workload, update in place!
+    // Public slot-key upsert: same submitter + config + engine_version updates in place.
+    // Private runs keep each measurement in history (deduplicated only by explicit idempotencyKey on queue retries).
     let existing: Option<BenchRun> = undefined;
     try {
-        existing = db.from<BenchRun>().filter((it) => it.dedupHash === slotHash && it.status !== "removed").first();
+        existing = db.from<BenchRun>().filter((it) => it.dedupHash === slotHash && it.visibility === vis && it.status !== "removed").first();
     } catch (e) { throw `Could not check existing benchmark slot: ${e.message}`; }
 
     if (existing !== undefined) {
@@ -477,7 +516,7 @@ export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bo
                 updated: now
             }));
             const refreshed = db.from<BenchRun>().filter((it) => it.id === prev.id).first()!;
-            const total = db.from<BenchRun>().filter((it) => it.status !== "removed").count();
+            const total = db.from<BenchRun>().filter((it) => it.status !== "removed" && it.visibility === VIS_PUBLIC).count();
             return { run: refreshed, updated: true, duplicate: true, autoFlagged, totalRuns: total };
         } catch (e) {
             throw `Could not update existing benchmark run: ${e.message}`;
@@ -497,11 +536,11 @@ export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bo
         attested: raw.attested, status, flagCount: 0,
         moderationNote: modNote, moderatedBy: trustedAdmin && raw.verified ? "admin" : "",
         moderatedAt: trustedAdmin && raw.verified ? now : 0,
-        dedupHash: slotHash, measuredDay: day, created: now, updated: now
+        dedupHash: slotHash, visibility: vis, measuredDay: day, created: now, updated: now
     };
     try {
         db.insert<BenchRun>(rec);
-        const total = db.from<BenchRun>().filter((it) => it.status !== "removed").count();
+        const total = db.from<BenchRun>().filter((it) => it.status !== "removed" && it.visibility === VIS_PUBLIC).count();
         return { run: rec, updated: false, duplicate: false, autoFlagged, totalRuns: total };
     } catch (e) {
         throw `Could not save benchmark: ${e.message}`;
@@ -522,7 +561,7 @@ export function flagRun(
             .filter((it) => it.runId === runId && it.reporterHash === reporterHash && it.resolved === false)
             .first();
     } catch (e) { throw `Could not look up benchmark run: ${e.message}`; }
-    if (found === undefined || found!.status === "removed") {
+    if (found === undefined || found!.status === "removed" || found!.visibility !== VIS_PUBLIC) {
         throw "Benchmark run not found.";
     }
     if (already !== undefined) {
@@ -572,18 +611,48 @@ export function moderateRun(
     db: Data.Db, runId: string, action: string, note: string, moderator: string, now: i64
 ): BenchRun throws string {
     if (action === "supersede") { return supersedeRun(db, runId, note, moderator, now); }
-    let nextStatus = "";
-    if (action === "verify") { nextStatus = "verified"; }
-    else if (action === "unverify" || action === "restore") { nextStatus = "unverified"; }
-    else if (action === "flag") { nextStatus = "flagged"; }
-    else if (action === "remove") { nextStatus = "removed"; }
-    else { throw "Invalid moderation action (expected verify, unverify, flag, supersede, remove, or restore)."; }
     const cleanNote = cleanText(note, 300);
     let found: Option<BenchRun> = undefined;
     try {
         found = db.from<BenchRun>().filter((it) => it.id === runId).first();
     } catch (e) { throw `Could not load benchmark run: ${e.message}`; }
     if (found === undefined) { throw "Benchmark run not found."; }
+    if (action === "publish") {
+        const r = found!;
+        if (r.status === "removed") { throw "Cannot publish a removed benchmark run."; }
+        if (r.engineVersion.includes("+changed-")) {
+            throw `Cannot publish a run built from a dirty tree (${r.engineVersion}); measure a clean commit on main first.`;
+        }
+        const given = (text: string): bool => text.trim() !== "" && text.trim().toLowerCase() !== "unknown";
+        if (!given(r.engineVersion) || !given(r.quant) || r.command.trim() === "") {
+            throw "Cannot publish: engine version, quantization, and launch command are required.";
+        }
+        const leak = Visibility.leakViolation([
+            r.modelSlug, r.engineSlug, r.engineVersion, r.quant, r.kvFormat, r.draftMethod,
+            r.cpuModel, r.topology, r.command, r.notes, r.submitter, r.sourceLabel, r.sourceUrl, cleanNote
+        ].join("\n"));
+        if (leak !== "") { throw leak; }
+        try {
+            db.from<BenchRun>().filter((it) => it.id === runId).update(() => ({
+                visibility: VIS_PUBLIC, status: "verified", moderationNote: cleanNote, moderatedBy: moderator, moderatedAt: now, updated: now
+            }));
+            return db.from<BenchRun>().filter((it) => it.id === runId).first()!;
+        } catch (e) { throw `Publish failed: ${e.message}`; }
+    }
+    if (action === "unpublish" || action === "private") {
+        try {
+            db.from<BenchRun>().filter((it) => it.id === runId).update(() => ({
+                visibility: VIS_PRIVATE, moderationNote: cleanNote, moderatedBy: moderator, moderatedAt: now, updated: now
+            }));
+            return db.from<BenchRun>().filter((it) => it.id === runId).first()!;
+        } catch (e) { throw `Moderation failed: ${e.message}`; }
+    }
+    let nextStatus = "";
+    if (action === "verify") { nextStatus = "verified"; }
+    else if (action === "unverify" || action === "restore") { nextStatus = "unverified"; }
+    else if (action === "flag") { nextStatus = "flagged"; }
+    else if (action === "remove") { nextStatus = "removed"; }
+    else { throw "Invalid moderation action (expected verify, unverify, flag, supersede, publish, unpublish, remove, or restore)."; }
     try {
         db.from<BenchRun>().filter((it) => it.id === runId).update(() => ({
             status: nextStatus, moderationNote: cleanNote, moderatedBy: moderator, moderatedAt: now, updated: now

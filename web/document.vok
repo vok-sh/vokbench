@@ -120,8 +120,10 @@ export function batchOf(text: string): SubmitBatchWire throws string {
         });
     }
     if (runs.length === 0) { throw "the document has no measured workload"; }
+    const rowBuild = document.rows[0].build;
+    const engVer = about("engine_version") !== "" ? about("engine_version") : rowBuild;
     return {
-        model: about("model"), engine: about("engine"), engine_version: about("engine_version"), quant: about("quantization"),
+        model: about("model"), engine: about("engine"), engine_version: engVer, quant: about("quantization"),
         kv_format: about("kv_format"), draft_method: about("draft_method"), os: about("os"), os_version: about("os_version"),
         backend: about("backend"), gpu_vendor: about("gpu_vendor"), gpu_model: about("gpu"), gpu_arch: about("gpu_arch"),
         gpu_count: Math.maxI64(1, count("gpus")), vram_per_gpu_mib: count("gpu_mib"), cpu_model: about("cpu"),
