@@ -5,6 +5,7 @@
 // GPU × engine pivot matrix, head-to-head comparison, VRAM fit discovery, and entity pages.
 import * as Http from "vok/http";
 import * as Pages from "@vok/app/pages";
+import {withRenderSlot} from "./api_util.vok";
 import * as Table from "@vok/app/table";
 import * as Model from "@vok/model/model";
 import {hasEmptyQueryKey, stripEmptyQuery} from "./input.vok";
@@ -600,15 +601,17 @@ export function loadEntity(context: Table.Context, kind: string, key: string, as
     try { return entityData(context, kind, key, asked); } catch (fault) { context.meter.fault.store(fault); return undefined; }
 }
 function entityData(context: Table.Context, kind: string, key: string, asked: Filter): Option<EntityData> throws Model.Rejection {
-    const cat = loadCatalog(context); const entity = entityPage(cat, kind, key);
-    if (entity === undefined) { Pages.notFound(context); return undefined; }
-    let f = { ...asked };
-    if (kind === "model") { f.model = entity!.key; }
-    else if (kind === "engine") {
-        if (f.versus === "" && f.engine !== entity!.key) { f.versus = f.engine; }
-        f.engine = entity!.key;
-    }
-    else if (kind === "gpu") { f.gpu = entity!.key; }
-    else { f.user = entity!.key; }
-    return { meta: catalogMeta(context, cat), entity: entity!, f, shown: shown(context, cat, f, entityHref(kind, entity!.key), kind) };
+    return withRenderSlot<Option<EntityData>>(context, (): Option<EntityData> throws Model.Rejection => {
+        const cat = loadCatalog(context); const entity = entityPage(cat, kind, key);
+        if (entity === undefined) { Pages.notFound(context); return undefined; }
+        let f = { ...asked };
+        if (kind === "model") { f.model = entity!.key; }
+        else if (kind === "engine") {
+            if (f.versus === "" && f.engine !== entity!.key) { f.versus = f.engine; }
+            f.engine = entity!.key;
+        }
+        else if (kind === "gpu") { f.gpu = entity!.key; }
+        else { f.user = entity!.key; }
+        return Option.some({ meta: catalogMeta(context, cat), entity: entity!, f, shown: shown(context, cat, f, entityHref(kind, entity!.key), kind) });
+    }, undefined);
 }

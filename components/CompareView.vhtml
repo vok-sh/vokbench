@@ -248,7 +248,7 @@ function lineTitle(row: ItemRow): string { return row.unit === "" ? row.title : 
 
         <div if={p.switches.length > 0 || p.expandAllHref !== ""} class="lb-matrix-head">
             <template if={p.switches.length > 0}>{BenchKit.switchBar(switchTabs(p), activeSwitchKey(p), p.switchLabel)}</template>
-            <a if={p.expandAllHref !== ""} class="small" href={p.expandAllHref} data-keep-scroll="">{p.expandAllLabel}</a>
+            <a if={p.expandAllHref !== ""} class="small" href={p.expandAllHref} rel={p.expandAllHref.includes("?") ? "nofollow" : ""} data-keep-scroll="">{p.expandAllLabel}</a>
         </div>
 
         <section class="c-part">

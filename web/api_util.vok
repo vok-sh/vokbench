@@ -6,6 +6,7 @@ import * as Http from "vok/http";
 import {Request, Response, Header, Budget, Limiter} from "vok/http";
 import * as Security from "vok/security";
 import * as Data from "@vok/model/data";
+import * as Math from "vok/math";
 import * as Memory from "vok/memory";
 import * as Model from "@vok/model/model";
 import * as Task from "vok/task";
@@ -16,11 +17,17 @@ import {AuthConfig} from "./auth.vok";
 
 export const MAX_BODY_BYTES: i64 = 131072;
 
+export const RENDER_WAIT_MS: i64 = 1000;
+
 export type BenchRuntime = {
     id: string;
     auth: AuthConfig;
     limiter: Limiter;
     proxies: Vec<string>;
+    catalogVersion: Task.Atomic;
+    catalogBuilds: Task.Atomic;
+    renderSlots: Task.Channel<bool>;
+    renderLimit: i64;
 };
 
 const RUNTIMES = Memory.create<Map<string, BenchRuntime>>(new Map<string, BenchRuntime>());
@@ -50,10 +57,17 @@ export function registerRuntime(db: Data.Db, auth: AuthConfig): BenchRuntime thr
         throw `Could not register runtime in bench_meta: ${e.message}`;
     }
     const proxies = trustedProxies();
+    const renderLimit = Math.maxI64(1, Task.cores());
+    const renderSlots = Task.crossing<bool>(renderLimit).lasting();
+    for (const _ of range(0, renderLimit)) { void Task.send(renderSlots, true); }
     const rt: BenchRuntime = {
         id, auth,
         limiter: Http.limiter(300, 3600000, proxies),
-        proxies
+        proxies,
+        catalogVersion: Task.atomic(1),
+        catalogBuilds: Task.atomic(0),
+        renderSlots,
+        renderLimit
     };
     acquireLock();
     try {
@@ -134,6 +148,49 @@ export function cacheableJson<T>(value: T): Response {
     return Http.jsonReply(value, Http.STATUS_OK, [Header("cache-control", "public, max-age=30")]);
 }
 
+export function busyResponse(): Response {
+    return Response(
+        Http.STATUS_SERVICE_UNAVAILABLE,
+        [
+            Header("content-type", "text/plain; charset=utf-8"),
+            Header("retry-after", "5"),
+            Header("cache-control", "no-store")
+        ],
+        utf8("Service busy; retry shortly.\n")
+    );
+}
+
+/** Acquires one uncached-render slot, waiting up to WAIT_MS ms; returns false when saturated. */
+export function acquireRenderSlot(rt: BenchRuntime, waitMs: i64 = RENDER_WAIT_MS): bool {
+    if (Task.tryReceive(rt.renderSlots) !== undefined) { return true; }
+    if (waitMs <= 0) { return false; }
+    const deadline = Task.now() + waitMs;
+    while (Task.now() < deadline) {
+        Task.sleep(5);
+        if (Task.tryReceive(rt.renderSlots) !== undefined) { return true; }
+    }
+    return false;
+}
+
+export function releaseRenderSlot(rt: BenchRuntime): void {
+    void Task.send(rt.renderSlots, true);
+}
+
+/** Bounds concurrent uncached page renders to at most CPU cores; times out after 1 s with 503 Retry-After: 5. */
+export function withRenderSlot<T>(
+    context: Table.Context,
+    work: () => T throws Model.Rejection,
+    fallback: T
+): T throws Model.Rejection {
+    const rt = runtimeFor(context);
+    if (!acquireRenderSlot(rt, RENDER_WAIT_MS)) {
+        context.meter.answer.store(Option.some(busyResponse()));
+        return fallback;
+    }
+    try { return work(); } finally { releaseRenderSlot(rt); }
+}
+
 export function invalidateCatalog(context: Table.Context): void {
+    try { runtimeFor(context).catalogVersion.fetchAdd(1); } catch {}
     Pages.invalidate(context, "catalog");
 }

@@ -42,6 +42,8 @@ function embeddedStaticMount(origin: string): Pages.Mounting {
         embeddedAsset("/favicon.ico", "image/svg+xml; charset=utf-8", MARK_SVG, "public, max-age=86400"),
         embeddedAsset("/favicon.svg", "image/svg+xml; charset=utf-8", MARK_SVG, "public, max-age=86400"),
         embeddedAsset("/install.sh", "text/x-shellscript; charset=utf-8", INSTALL_SH, "public, max-age=300"),
+        embeddedAsset("/robots.txt", "text/plain; charset=utf-8", "User-agent: *\nDisallow: /*?\n", "public, max-age=3600"),
+        embeddedAsset("/healthz", "text/plain; charset=utf-8", "ok\n", "no-store"),
         embeddedAsset("/.well-known/oauth-authorization-server", "application/json", Device.described(origin), "public, max-age=300")
     ];
     return (_context, _shell): Pages.Mount => {

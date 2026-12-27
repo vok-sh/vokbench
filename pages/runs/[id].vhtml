@@ -3,6 +3,7 @@
 <script>
 import * as Http from "vok/http";
 import * as Text from "vok/text";
+import * as Model from "@vok/model/model";
 import * as Pages from "@vok/app/pages";
 import * as Table from "@vok/app/table";
 import {
@@ -16,7 +17,7 @@ import * as Ranking from "../../web/ranking.vok";
 import * as Store from "../../web/store.vok";
 import * as Visibility from "../../web/visibility.vok";
 import {VIS_PRIVATE} from "../../web/schema.vok";
-import {runtimeFor, throttle, clientHash, invalidateCatalog} from "../../web/api_util.vok";
+import {runtimeFor, throttle, clientHash, invalidateCatalog, withRenderSlot} from "../../web/api_util.vok";
 import {
     modelHref, engineHref, gpuHref, revsHref, runHref,
     provenanceBadgeClass, provenanceBadgeLabel, gapBadgeLabel, sourceTooltip,
@@ -125,15 +126,37 @@ function loadNeighbours(cat: Catalog.Catalog, v: Option<Catalog.RunView>): Optio
     return Ranking.unifiedTable(cat, f, rows, b);
 }
 
-const cat = Catalog.loadCatalog(context, isAdmin, "", "", viewer)!;
-const v = loadRun(context, cat, runId, isAdmin);
+type RunDetail = {
+    v: Option<Catalog.RunView>;
+    parentEngineName: string;
+    lineage: string;
+    neighbours: Option<Ranking.UnifiedTable>;
+};
+
+function loadDetail(context: Table.Context, runId: string, isAdmin: bool, viewer: Visibility.Viewer): Option<RunDetail> {
+    try {
+        return withRenderSlot<Option<RunDetail>>(context, (): Option<RunDetail> throws Model.Rejection => {
+            const cat = Catalog.loadCatalog(context, isAdmin, "", "", viewer);
+            const v0 = loadRun(context, cat, runId, isAdmin);
+            const parentName = v0 !== undefined ? Catalog.engineBaseName(cat, v0!.engine) : "";
+            const lin = v0 !== undefined ? engineLineageShort(v0!.engine.engineKind, parentName) : "";
+            return Option.some({ v: v0, parentEngineName: parentName, lineage: lin, neighbours: loadNeighbours(cat, v0) });
+        }, undefined);
+    } catch (fault) {
+        context.meter.fault.store(fault);
+        return undefined;
+    }
+}
+
+const detail = loadDetail(context, runId, isAdmin, viewer);
+const v = detail !== undefined ? detail!.v : undefined;
 const r = v !== undefined ? v!.run : undefined;
 const login = r !== undefined ? Catalog.userHandle(r!) : "";
 const condList = r !== undefined ? parseConditions(r!.conditions) : [];
-const parentEngineName = v !== undefined ? Catalog.engineBaseName(cat, v!.engine) : "";
-const lineage = v !== undefined ? engineLineageShort(v!.engine.engineKind, parentEngineName) : "";
+const parentEngineName = detail !== undefined ? detail!.parentEngineName : "";
+const lineage = detail !== undefined ? detail!.lineage : "";
 const flags: Vec<BenchFlag> = (v !== undefined && isAdmin) ? Catalog.flagsOf(context.scoped!, v!.run.id) : [];
-const neighbours = loadNeighbours(cat, v);
+const neighbours = detail !== undefined ? detail!.neighbours : undefined;
 </script>
 
 <title>{v !== undefined ? `${v!.engine.name} · ${v!.model.name} · VokBench` : "Benchmark run not found · VokBench"}</title>
@@ -166,8 +189,8 @@ const neighbours = loadNeighbours(cat, v);
                     <p class="b-lede">{workloadLabel(r!.workload) + " · Concurrency " + string(r!.slots) + " · " + r!.quant + " · " + v!.hw.os + " · " + v!.hw.backend + " · " + r!.measuredDay}</p>
                 </div>
                 <div class="b-hero-actions">
-                    <a class="ui-button pri" href={"/?model=" + Http.encode(v!.model.slug) + "&gpu=" + Http.encode(Catalog.gpuSlug(v!.hw.gpuModel))}>Compare on this GPU</a>
-                    <a class="ui-button" href={revsHref(v!)}>All versions</a>
+                    <a class="ui-button pri" href={"/?model=" + Http.encode(v!.model.slug) + "&gpu=" + Http.encode(Catalog.gpuSlug(v!.hw.gpuModel))} rel="nofollow">Compare on this GPU</a>
+                    <a class="ui-button" href={revsHref(v!)} rel="nofollow">All versions</a>
                 </div>
             </div>
 
@@ -221,17 +244,17 @@ const neighbours = loadNeighbours(cat, v);
                 <tbody>
                     <tr><th scope="row">Model</th><td><a class="b-cell-link" href={modelHref(v!)}>{v!.model.name}</a><span if={v!.model.paramsTotalM > 0}>{" · " + Catalog.fmtParams(v!.model.paramsTotalM, v!.model.paramsActiveM)}</span></td></tr>
                     <tr><th scope="row">Engine &amp; version</th><td><a class="b-cell-link" href={engineHref(v!)}>{v!.engine.name}</a><span if={r!.engineVersion !== ""}>{" " + r!.engineVersion}</span><span if={lineage !== ""}>{" (" + lineage + ")"}</span></td></tr>
-                    <tr><th scope="row">Quantization</th><td><a if={r!.quant !== ""} class="b-cell-link mono" href={"/?quant=" + Http.encode(r!.quant)}>{r!.quant}</a><span if={r!.quant === ""}>—</span></td></tr>
+                    <tr><th scope="row">Quantization</th><td><a if={r!.quant !== ""} class="b-cell-link mono" href={"/?quant=" + Http.encode(r!.quant)} rel="nofollow">{r!.quant}</a><span if={r!.quant === ""}>—</span></td></tr>
                     <tr><th scope="row">KV cache</th><td class="mono">{r!.kvFormat !== "" ? r!.kvFormat : "auto"}</td></tr>
                     <tr><th scope="row">Speculative decoding</th><td>{specDecodingLabel(r!.draftMethod)}</td></tr>
-                    <tr><th scope="row">Workload</th><td><a class="b-cell-link" href={"/?workload=" + Http.encode(r!.workload)}>{workloadLabel(r!.workload)}</a></td></tr>
+                    <tr><th scope="row">Workload</th><td><a class="b-cell-link" href={"/?workload=" + Http.encode(r!.workload)} rel="nofollow">{workloadLabel(r!.workload)}</a></td></tr>
                     <tr><th scope="row">Concurrency</th><td class="mono">{string(r!.slots)}</td></tr>
                     <tr><th scope="row">Context</th><td class="mono">{r!.contextLen > 0 ? Text.grouped(r!.contextLen) + " tokens" : "—"}</td></tr>
                     <tr><th scope="row">Tokens (prompt / cached / output)</th><td class="mono">{formatTokensTriple(r!.promptTokens, r!.cachedTokens, r!.outputTokens)}</td></tr>
                     <tr><th scope="row">Measurement method</th><td>{measureText(r!)}</td></tr>
                     <tr><th scope="row">GPU</th><td><a class="b-cell-link" href={gpuHref(v!)}>{Catalog.gpuShortLabel(v!.hw)}</a><span if={v!.hw.gpuArch !== ""}>{" (" + v!.hw.gpuArch + ")"}</span></td></tr>
                     <tr><th scope="row">VRAM capacity</th><td>{Catalog.fmtVram(v!.hw.vramPerGpuMib, v!.hw.gpuCount) + (v!.hw.vramTotalMib > 0 ? " (" + Text.grouped(v!.hw.vramTotalMib) + " MiB)" : "")}</td></tr>
-                    <tr><th scope="row">OS &amp; Backend</th><td><a class="b-cell-link" href={"/?os=" + Http.encode(v!.hw.os)}>{v!.hw.os}</a><span if={v!.hw.osVersion !== ""}>{" (" + v!.hw.osVersion + ")"}</span>{" · "}<a class="b-cell-link" href={"/?backend=" + Http.encode(v!.hw.backend)}>{v!.hw.backend}</a></td></tr>
+                    <tr><th scope="row">OS &amp; Backend</th><td><a class="b-cell-link" href={"/?os=" + Http.encode(v!.hw.os)} rel="nofollow">{v!.hw.os}</a><span if={v!.hw.osVersion !== ""}>{" (" + v!.hw.osVersion + ")"}</span>{" · "}<a class="b-cell-link" href={"/?backend=" + Http.encode(v!.hw.backend)} rel="nofollow">{v!.hw.backend}</a></td></tr>
                     <tr><th scope="row">CPU</th><td>{r!.cpuModel !== "" ? r!.cpuModel : "Not recorded"}</td></tr>
                     <tr><th scope="row">Host RAM</th><td>{r!.hostRamMib > 0 ? Catalog.fmtMib(r!.hostRamMib) : "Not recorded"}</td></tr>
                     <tr if={r!.ramUsedMib > 0}><th scope="row">Host RAM used</th><td class="mono">{Catalog.fmtMib(r!.ramUsedMib)}</td></tr>

@@ -33,6 +33,7 @@ import * as Submissions from "../web/submissions.vok";
 import * as BenchKit from "../components/BenchKit.vhtml";
 import {engineSpecs} from "../common/engines.vok";
 import * as Auth from "../web/auth.vok";
+import * as ApiUtil from "../web/api_util.vok";
 import * as WebServer from "../web/server.vok";
 
 function freshContext(tag: string, importFile: string = "", origin: string = "http://127.0.0.1:18810"): { ctx: WebServer.BenchApp; dbPath: string; } {
@@ -1921,6 +1922,132 @@ test("private runs and records leave zero trace for signed-out and non-maker rea
         expect(vokdbEntry.field("val").numberOr(0.0)).toBe(7.5);
         expect(vokdbEntry.field("best_comp").text()).toBe("duckdb");
         expect(vokdbEntry.field("vs_best").numberOr(0.0)).toBe(2.0);
+    } finally {
+        cleanupDb(dbPath);
+    }
+});
+
+test("shared public catalog snapshot builds once across concurrent filter misses and isolates private maker views", () => {
+    const {ctx, dbPath} = freshContext("crawler-snapshot");
+    try {
+        // 1. Insert a private run as maker, then let maker query FIRST.
+        const makerAuth = [
+            Header("authorization", `Bearer ${ctx.auth.ingestToken}`),
+            Header("content-type", "application/json")
+        ];
+        const privBody = utf8(JSON.stringify({
+            visibility: "private",
+            model: "Private-Crawler-Check-7B",
+            engine: "Vok",
+            engine_version: "0.9.9-priv",
+            quant: "FP8",
+            os: "Linux",
+            backend: "CUDA",
+            gpu_model: "NVIDIA GeForce RTX 4090",
+            gpu_count: 1,
+            vram_per_gpu_mib: 24576,
+            workload: "solo-conv",
+            slots: 1,
+            decode_solo_tps: 155.0,
+            decode_agg_tps: 155.0,
+            ttft_ms: 21,
+            command: "vok serve Private-Crawler-Check-7B",
+            measured_day: "2026-12-28"
+        }));
+        expect(ctx.answer(Request("POST", "/api/v1/runs", makerAuth, privBody)).status).toBe(201);
+
+        // Maker asks first (must see the private run, and must NOT populate public snapshot).
+        const makerFirst = ctx.answer(Request("GET", "/api/v1/runs", [Header("authorization", `Bearer ${ctx.auth.ingestToken}`)], b""));
+        expect(makerFirst.status).toBe(200);
+        expect(string(makerFirst.body).includes("private-crawler-check-7b")).toBe(true);
+
+        // 2. Concurrent public requests (fitting renderLimit) with distinct filter URLs miss the page cache together:
+        //    the shared public catalog snapshot must be built ONCE and must NEVER contain the private run.
+        ctx.runtime.catalogBuilds.store(0);
+        const burst = Math.maxI64(2, ctx.runtime.renderLimit);
+        let tasks: Vec<Task.Task<Http.Response>> = [];
+        for (const i of range(0, burst)) {
+            const idx = i;
+            tasks.push(Task.spawn((): Http.Response =>
+                ctx.answer(Request("GET", `/?q=crawl${idx}&sort=${idx % 2 === 0 ? "solo" : "ttft"}`, [], b""))
+            ));
+        }
+        for (const t of tasks) {
+            const res = Task.join(t);
+            expect(res.status).toBe(200);
+            expect(string(res.body).includes("Private-Crawler-Check-7B")).toBe(false);
+        }
+        expect(ctx.runtime.catalogBuilds.load()).toBe(1);
+
+        // Public /api/v1/runs also never leaks the private run.
+        const pubRuns = ctx.answer(Request("GET", "/api/v1/runs", [], b""));
+        expect(pubRuns.status).toBe(200);
+        expect(string(pubRuns.body).includes("private-crawler-check-7b")).toBe(false);
+
+        // Maker asking AFTER public populated the shared snapshot still sees the private run (never reads public snapshot).
+        const makerAfter = ctx.answer(Request("GET", "/api/v1/runs", [Header("authorization", `Bearer ${ctx.auth.ingestToken}`)], b""));
+        expect(makerAfter.status).toBe(200);
+        expect(string(makerAfter.body).includes("private-crawler-check-7b")).toBe(true);
+
+        // Invalidation rebuilds the public snapshot on the next public miss.
+        ApiUtil.invalidateCatalog(tableCtx(ctx));
+        const afterInv = ctx.answer(Request("GET", "/?q=after-inv-check", [], b""));
+        expect(afterInv.status).toBe(200);
+        expect(ctx.runtime.catalogBuilds.load()).toBeGreaterThan(1);
+    } finally {
+        cleanupDb(dbPath);
+    }
+});
+
+test("bounded concurrent renders return 503 Retry-After while kept pages, /healthz, and static files bypass wait; crawler hygiene", () => {
+    const {ctx, dbPath} = freshContext("crawler-gate");
+    try {
+        // Crawler hygiene: robots.txt, canonical on filtered pages, rel="nofollow" on filter links.
+        const robots = ctx.answer(Request("GET", "/robots.txt", [], b""));
+        expect(robots.status).toBe(200);
+        expect(string(robots.body).includes("Disallow: /*?")).toBe(true);
+
+        const filtered = ctx.answer(Request("GET", "/?sort=ttft", [], b""));
+        expect(filtered.status).toBe(200);
+        const filteredHtml = string(filtered.body);
+        expect(filteredHtml.includes(`rel="canonical"`)).toBe(true);
+        expect(filteredHtml.includes(`href="${ctx.auth.origin}/"`)).toBe(true);
+        expect(filteredHtml.includes(`rel="nofollow"`)).toBe(true);
+
+        // Warm a kept page so it is served from the page cache.
+        const warmed = ctx.answer(Request("GET", "/?q=kept-fast-path", [], b""));
+        expect(warmed.status).toBe(200);
+
+        // Saturate all render slots.
+        let held: i64 = 0;
+        for (const _ of range(0, ctx.runtime.renderLimit)) {
+            if (ApiUtil.acquireRenderSlot(ctx.runtime, 0)) { held += 1; }
+        }
+        expect(held).toBe(ctx.runtime.renderLimit);
+        try {
+            // /healthz, static files, and kept pages must NOT wait.
+            const t0 = Task.now();
+            const hz = ctx.answer(Request("GET", "/healthz", [], b""));
+            expect(hz.status).toBe(200);
+            const st = ctx.answer(Request("GET", "/assets/mark.svg", [], b""));
+            expect(st.status).toBe(200);
+            const rb = ctx.answer(Request("GET", "/robots.txt", [], b""));
+            expect(rb.status).toBe(200);
+            const kept = ctx.answer(Request("GET", "/?q=kept-fast-path", [], b""));
+            expect(kept.status).toBe(200);
+            expect(Task.now() - t0 < 500).toBe(true);
+
+            // An uncached render waits ~1 s and returns 503 with Retry-After: 5.
+            const busy = ctx.answer(Request("GET", "/?q=uncached-when-saturated", [], b""));
+            expect(busy.status).toBe(503);
+            expect(Http.header(busy.headers, "retry-after")).toBe(Option.some("5"));
+        } finally {
+            for (const _ of range(0, held)) { ApiUtil.releaseRenderSlot(ctx.runtime); }
+        }
+
+        // Once slots are released, the previously busy address renders normally (was not cached as 503).
+        const recovered = ctx.answer(Request("GET", "/?q=uncached-when-saturated", [], b""));
+        expect(recovered.status).toBe(200);
     } finally {
         cleanupDb(dbPath);
     }

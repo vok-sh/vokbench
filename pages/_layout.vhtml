@@ -1,6 +1,7 @@
 <!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script>
+import * as Http from "vok/http";
 import {resolveContextUser} from "../web/auth.vok";
 import {runtimeFor} from "../web/api_util.vok";
 import {activeNavForPath, activeSubForPath} from "../components/BenchChrome.vhtml";
@@ -12,6 +13,8 @@ const isAdmin = user !== undefined && user!.admin;
 const activeNav = activeNavForPath(request.path);
 const activeSub = activeSubForPath(request.path);
 const compared = Comparisons.menu(context)!;
+const canonicalHref = request.path.includes("?") ? `${rt.auth.origin}${Http.pathOf(request)}` : "";
 </script>
+<link if={canonicalHref !== ""} rel="canonical" href={canonicalHref}/>
 
 <BenchChrome activeNav={activeNav} activeSub={activeSub} reqPath={request.path} user={user} isAdmin={isAdmin} compared={compared}><slot/></BenchChrome>

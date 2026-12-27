@@ -166,7 +166,7 @@ export function activeSubForPath(path: string): string {
         </div>
         <div if={activeNav === "llm"} class="gb-subnav-wrap">
             <nav class="gb-subnav" aria-label="LLM benchmark views">
-                <a each={link of llmSubLinks(reqPath)} class={subClass(activeSub, link.key)} aria-current={activeSub === link.key ? "page" : "false"} href={link.href}>{link.title}</a>
+                <a each={link of llmSubLinks(reqPath)} class={subClass(activeSub, link.key)} aria-current={activeSub === link.key ? "page" : "false"} href={link.href} rel={link.href.includes("?") ? "nofollow" : ""}>{link.title}</a>
             </nav>
         </div>
     </header>

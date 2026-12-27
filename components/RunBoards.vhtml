@@ -320,28 +320,28 @@ function rowDetailMeta(v: RunView, cols: TableCols): string {
                     <th scope="col" class="lb-eng-col">Engine</th>
                     <th scope="col" class="c-wide">Workload</th>
                     <th scope="col" class="num" aria-sort={ariaSort(f.sort, "solo")} title={TIP_DECODE}>
-                        <a class={f.sort === "solo" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "solo")} data-keep-scroll=""><span>{"Decode" + sortArrow(f.sort, "solo")}</span><span class="lb-th-unit">(tok/s per request)</span></a>
+                        <a class={f.sort === "solo" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "solo")} rel="nofollow" data-keep-scroll=""><span>{"Decode" + sortArrow(f.sort, "solo")}</span><span class="lb-th-unit">(tok/s per request)</span></a>
                     </th>
                     <th if={cols.showAgg} scope="col" class="num" aria-sort={ariaSort(f.sort, "agg")} title={TIP_THROUGHPUT}>
-                        <a class={f.sort === "agg" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "agg")} data-keep-scroll=""><span>{"Throughput" + sortArrow(f.sort, "agg")}</span><span class="lb-th-unit">(tok/s, all requests)</span></a>
+                        <a class={f.sort === "agg" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "agg")} rel="nofollow" data-keep-scroll=""><span>{"Throughput" + sortArrow(f.sort, "agg")}</span><span class="lb-th-unit">(tok/s, all requests)</span></a>
                     </th>
                     <th if={cols.showTtft} scope="col" class="num c-wide" aria-sort={ariaSort(f.sort, "ttft")} title={TIP_TTFT}>
-                        <a class={f.sort === "ttft" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "ttft")} data-keep-scroll=""><span>{"TTFT" + sortArrow(f.sort, "ttft")}</span><span class="lb-th-unit">(ms)</span></a>
+                        <a class={f.sort === "ttft" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "ttft")} rel="nofollow" data-keep-scroll=""><span>{"TTFT" + sortArrow(f.sort, "ttft")}</span><span class="lb-th-unit">(ms)</span></a>
                     </th>
                     <th if={cols.showPrefill} scope="col" class="num c-wide" aria-sort={ariaSort(f.sort, "prefill")} title={TIP_PREFILL}>
-                        <a class={f.sort === "prefill" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "prefill")} data-keep-scroll=""><span>{"Prefill" + sortArrow(f.sort, "prefill")}</span><span class="lb-th-unit">(tok/s)</span></a>
+                        <a class={f.sort === "prefill" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "prefill")} rel="nofollow" data-keep-scroll=""><span>{"Prefill" + sortArrow(f.sort, "prefill")}</span><span class="lb-th-unit">(tok/s)</span></a>
                     </th>
                     <th scope="col" class="c-wide" title={TIP_QUANT}>Quantization</th>
                     <th scope="col" class="c-wide" title={TIP_SPEC}>Spec. decoding</th>
                     <th if={cols.showVram} scope="col" class="num c-wide" aria-sort={ariaSort(f.sort, "vram")} title={TIP_VRAM}>
-                        <a class={f.sort === "vram" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "vram")} data-keep-scroll=""><span>{"VRAM" + sortArrow(f.sort, "vram")}</span><span class="lb-th-unit">(GiB)</span></a>
+                        <a class={f.sort === "vram" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "vram")} rel="nofollow" data-keep-scroll=""><span>{"VRAM" + sortArrow(f.sort, "vram")}</span><span class="lb-th-unit">(GiB)</span></a>
                     </th>
                     <th if={cols.showEff} scope="col" class="num c-wide" aria-sort={ariaSort(f.sort, "tok_per_w")} title={TIP_EFF}>
-                        <a class={f.sort === "tok_per_w" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "tok_per_w")} data-keep-scroll=""><span>{"Efficiency" + sortArrow(f.sort, "tok_per_w")}</span><span class="lb-th-unit">(tok/s/W)</span></a>
+                        <a class={f.sort === "tok_per_w" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "tok_per_w")} rel="nofollow" data-keep-scroll=""><span>{"Efficiency" + sortArrow(f.sort, "tok_per_w")}</span><span class="lb-th-unit">(tok/s/W)</span></a>
                     </th>
                     <th scope="col" class="c-wide" title={TIP_SOURCE}>Source</th>
                     <th scope="col" class="c-wide" aria-sort={ariaSort(f.sort, "newest")}>
-                        <a class={f.sort === "newest" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "newest")} data-keep-scroll="">{"Date" + sortArrow(f.sort, "newest")}</a>
+                        <a class={f.sort === "newest" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "newest")} rel="nofollow" data-keep-scroll="">{"Date" + sortArrow(f.sort, "newest")}</a>
                     </th>
                 </tr>
             </thead>
@@ -368,10 +368,10 @@ function rowDetailMeta(v: RunView, cols: TableCols): string {
     </div>
     <p if={!t.hasMultiConcurrency && f.model !== "" && f.gpu !== "" && f.concurrency === 0} class="lb-table-note">
         No multi-request (C &gt; 1) runs recorded for this selection yet.
-        <a if={!f.allVersions} href={filterHref({ ...x, f: { ...f, allVersions: true } })} data-keep-scroll=""> Include older versions →</a>
+        <a if={!f.allVersions} href={filterHref({ ...x, f: { ...f, allVersions: true } })} rel="nofollow" data-keep-scroll=""> Include older versions →</a>
     </p>
     <p if={hiddenCount > 0} class="lb-more-foot">
-        <a class="ui-button sm" href={filterHref({ ...x, f: { ...f, all: true } })} data-keep-scroll="">{"Show " + Text.grouped(hiddenCount) + " more runs"}</a>
+        <a class="ui-button sm" href={filterHref({ ...x, f: { ...f, all: true } })} rel="nofollow" data-keep-scroll="">{"Show " + Text.grouped(hiddenCount) + " more runs"}</a>
     </p>
 </template>
 
@@ -490,7 +490,7 @@ function rowDetailMeta(v: RunView, cols: TableCols): string {
             <th scope="col" class="num" title={TIP_THROUGHPUT}>Throughput (tok/s, all requests)</th>
         </tr></thead>
         <tbody><tr each={c of list} class="lb-row">
-            <th scope="row"><a class="lb-eng-name" href={c.href} data-keep-scroll="">{c.name}</a></th>
+            <th scope="row"><a class="lb-eng-name" href={c.href} rel={c.href.includes("?") ? "nofollow" : ""} data-keep-scroll="">{c.name}</a></th>
             <td class="num mono">{c.memory}</td>
             <td class="num mono">{c.used > 0 ? fmtVramGb(c.used) + " GiB" : "—"}</td>
             <td class="num mono">{pickVal(c.one, false)}<span if={c.one !== undefined} class="lb-ver">{" " + c.one!.engine.name}</span></td>
@@ -569,13 +569,13 @@ function rowDetailMeta(v: RunView, cols: TableCols): string {
     </form>
 
     <div if={x.lock === ""} class="lb-picks" aria-label="Quick picks">
-        <a each={qp of s.quickPicks} class={(f.model === qp.model && f.gpu === qp.gpu && f.view === "") ? "lb-pick active" : "lb-pick"} href={`/?model=${Http.encode(qp.model)}&gpu=${Http.encode(qp.gpu)}`} data-keep-scroll="">{qp.modelName + " · " + qp.gpuLabel}</a>
+        <a each={qp of s.quickPicks} class={(f.model === qp.model && f.gpu === qp.gpu && f.view === "") ? "lb-pick active" : "lb-pick"} href={`/?model=${Http.encode(qp.model)}&gpu=${Http.encode(qp.gpu)}`} rel="nofollow" data-keep-scroll="">{qp.modelName + " · " + qp.gpuLabel}</a>
         <span class="lb-pick-sep" aria-hidden="true">|</span>
-        <a class={f.vramMaxGb === 8 ? "lb-pick active" : "lb-pick"} href="/?vram_max=8" data-keep-scroll="">Fits 8 GB</a>
-        <a class={f.vramMaxGb === 16 ? "lb-pick active" : "lb-pick"} href="/?vram_max=16" data-keep-scroll="">16 GB</a>
-        <a class={f.vramMaxGb === 24 ? "lb-pick active" : "lb-pick"} href="/?vram_max=24" data-keep-scroll="">24 GB</a>
-        <a class={f.os === "macOS" ? "lb-pick active" : "lb-pick"} href="/?os=macOS" data-keep-scroll="">Apple</a>
-        <a class={f.backend === "ROCm/HIP" ? "lb-pick active" : "lb-pick"} href="/?backend=ROCm%2FHIP" data-keep-scroll="">AMD</a>
+        <a class={f.vramMaxGb === 8 ? "lb-pick active" : "lb-pick"} href="/?vram_max=8" rel="nofollow" data-keep-scroll="">Fits 8 GB</a>
+        <a class={f.vramMaxGb === 16 ? "lb-pick active" : "lb-pick"} href="/?vram_max=16" rel="nofollow" data-keep-scroll="">16 GB</a>
+        <a class={f.vramMaxGb === 24 ? "lb-pick active" : "lb-pick"} href="/?vram_max=24" rel="nofollow" data-keep-scroll="">24 GB</a>
+        <a class={f.os === "macOS" ? "lb-pick active" : "lb-pick"} href="/?os=macOS" rel="nofollow" data-keep-scroll="">Apple</a>
+        <a class={f.backend === "ROCm/HIP" ? "lb-pick active" : "lb-pick"} href="/?backend=ROCm%2FHIP" rel="nofollow" data-keep-scroll="">AMD</a>
     </div>
 
     <div class="b-results-wrap" data-k="results">
@@ -592,7 +592,7 @@ function rowDetailMeta(v: RunView, cols: TableCols): string {
             <section if={s.matrix === undefined} class="ui-card b-empty">
                 <h2>No GPU × engine matrix data for this selection</h2>
                 <p class="hint">Select a model to compare engines across GPUs.</p>
-                <p><a class="ui-button" href="/?view=matrix" data-keep-scroll="">Default model matrix</a></p>
+                <p><a class="ui-button" href="/?view=matrix" rel="nofollow" data-keep-scroll="">Default model matrix</a></p>
             </section>
             <template if={s.matrix !== undefined}>{matrixSection(s.matrix!, x)}</template>
         </template>
@@ -602,7 +602,7 @@ function rowDetailMeta(v: RunView, cols: TableCols): string {
                 <h2>No runs match this filter</h2>
                 <p class="hint">Loosen a filter or submit a benchmark run from your own server.</p>
                 <p>
-                    <a if={x.lock === "" && (f.model !== "" || f.gpu !== "")} class="ui-button" href={filterHref({ f: { ...f, model: "", gpu: "", all: true }, base: x.base, lock: x.lock })} data-keep-scroll="">All models and GPUs</a>
+                    <a if={x.lock === "" && (f.model !== "" || f.gpu !== "")} class="ui-button" href={filterHref({ f: { ...f, model: "", gpu: "", all: true }, base: x.base, lock: x.lock })} rel="nofollow" data-keep-scroll="">All models and GPUs</a>
                     <a class="ui-button" href={x.base} data-keep-scroll="">Reset</a>
                     <a class="ui-button pri" href="/submit">Submit a run</a>
                 </p>

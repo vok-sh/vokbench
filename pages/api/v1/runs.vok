@@ -2,26 +2,29 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import * as Http from "vok/http";
+import * as Model from "@vok/model/model";
 import * as Pages from "@vok/app/pages";
 import * as Catalog from "../../../web/catalog_query.vok";
 import * as Input from "../../../web/input.vok";
 import * as Visibility from "../../../web/visibility.vok";
-import {cacheableJson, noStoreJson, errJson} from "../../../web/api_util.vok";
+import {cacheableJson, noStoreJson, errJson, busyResponse, withRenderSlot} from "../../../web/api_util.vok";
 import {handleAttestedSubmission} from "../../../web/ingest.vok";
 
 export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
 
 export function GET(props: Pages.Props): Http.Response {
     try {
-        const viewer = Visibility.viewerOf(props.context, props.request);
-        const cat = Catalog.loadCatalog(props.context, false, "", "", viewer);
-        const q = Http.queryOf(props.request);
-        const f = Input.filterFromQuery(q, props.context.scoped!);
-        const limit = Math.maxI64(1, Math.minI64(500, Input.parseI64Or(q.get("limit"), 200)));
-        const rows = Catalog.filterRuns(cat, f);
-        const sliced = rows.length > limit ? rows.slice(0, limit) : rows;
-        const payload = { total: rows.length, count: sliced.length, runs: sliced.map(Catalog.runWire) };
-        return viewer.maker ? noStoreJson(payload) : cacheableJson(payload);
+        return withRenderSlot<Http.Response>(props.context, (): Http.Response throws Model.Rejection => {
+            const viewer = Visibility.viewerOf(props.context, props.request);
+            const cat = Catalog.loadCatalog(props.context, false, "", "", viewer);
+            const q = Http.queryOf(props.request);
+            const f = Input.filterFromQuery(q, props.context.scoped!);
+            const limit = Math.maxI64(1, Math.minI64(500, Input.parseI64Or(q.get("limit"), 200)));
+            const rows = Catalog.filterRuns(cat, f);
+            const sliced = rows.length > limit ? rows.slice(0, limit) : rows;
+            const payload = { total: rows.length, count: sliced.length, runs: sliced.map(Catalog.runWire) };
+            return viewer.maker ? noStoreJson(payload) : cacheableJson(payload);
+        }, busyResponse());
     } catch (r) {
         return errJson(Http.STATUS_INTERNAL_ERROR, r.message);
     }

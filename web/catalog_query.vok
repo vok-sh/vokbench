@@ -10,6 +10,7 @@ import * as Table from "@vok/app/table";
 import * as Http from "vok/http";
 import * as Task from "vok/task";
 import * as Text from "vok/text";
+import {BenchRuntime, runtimeFor} from "./api_util.vok";
 import {
     BenchModel, BenchEngine, BenchHardware, BenchRun, BenchFlag,
     VIS_PUBLIC, VIS_PRIVATE,
@@ -225,16 +226,58 @@ function entityName(v: RunView, kind: string): string {
     return userHandle(v.run);
 }
 
-/** Loads readable catalog dimensions and runs for VIEWER through `Visibility.readableRuns`.
- * Non-makers receive only public runs and only dimensions referenced by public runs (plus static built-in engines). */
-export function loadCatalog(
+type PublicSnapshot = { version: i64; catalog: Catalog; };
+type CatalogFlight = { version: i64; gate: Task.Channel<bool>; waiters: i64; };
+type PublicCatalogSlot = {
+    snap: Option<PublicSnapshot>;
+    flight: Option<CatalogFlight>;
+};
+
+const PUBLIC_SLOTS = Task.crossing<Map<string, Task.Channel<PublicCatalogSlot>>>(1).lasting();
+const PUBLIC_SLOTS_INIT = Task.atomic(0);
+
+function publicSlotFor(rt: BenchRuntime): Task.Channel<PublicCatalogSlot> {
+    if (PUBLIC_SLOTS_INIT.compareExchange(0, 1)) {
+        void Task.send(PUBLIC_SLOTS, new Map<string, Task.Channel<PublicCatalogSlot>>());
+    }
+    let map = Task.receive(PUBLIC_SLOTS)!;
+    try {
+        const hit = map.get(rt.id);
+        if (hit !== undefined) { return hit!; }
+        const slot = Task.crossing<PublicCatalogSlot>(1).lasting();
+        void Task.send(slot, { snap: undefined, flight: undefined });
+        map.set(rt.id, slot);
+        return slot;
+    } finally {
+        void Task.send(PUBLIC_SLOTS, map);
+    }
+}
+
+function catalogDataVersion(rt: BenchRuntime, context: Table.Context): Option<i64> {
+    const appVer = rt.catalogVersion.load();
+    const scoped = context.scoped;
+    if (scoped === undefined) { return Option.some(appVer); }
+    const snap = scoped!.snapshotVersion();
+    if (snap === "") {
+        const dbVer = scoped!.version();
+        if (dbVer < 0) { return undefined; }
+        const hi = (u64(appVer) & 2147483647u) << 32u;
+        const lo = u64(dbVer) & 4294967295u;
+        return Option.some(i64(hi | lo));
+    }
+    const hi = (u64(appVer) & 2147483647u) << 32u;
+    const lo = snap.hash() & 4294967295u;
+    return Option.some(i64(hi | lo));
+}
+
+function buildCatalog(
     context: Table.Context,
-    includeRemoved: bool = false,
-    modelFilter: string = "",
-    engineFilter: string = "",
-    viewerOpt: Option<Visibility.Viewer> = undefined
+    includeRemoved: bool,
+    modelFilter: string,
+    engineFilter: string,
+    viewer: Visibility.Viewer
 ): Catalog throws Model.Rejection {
-    const viewer = viewerOpt ?? Visibility.viewerOf(context);
+    try { runtimeFor(context).catalogBuilds.fetchAdd(1); } catch {}
     const tctx = Visibility.trustedContext(context);
     const modelTbl = Table.table<BenchModel>(tctx, "name asc");
     const engineTbl = Table.table<BenchEngine>(tctx, "name asc");
@@ -269,6 +312,89 @@ export function loadCatalog(
     let runsById = new Map<string, BenchRun>();
     for (const r of runs) { runsById.set(r.id, r); }
     return { models, engines, hardware, runs, runsById, computers: computersOf(runs) };
+}
+
+/** Loads readable catalog dimensions and runs for VIEWER through `Visibility.readableRuns`.
+ * Public unfiltered requests share one immutable snapshot per Data.version with single-flight build;
+ * makers never read from or write into the shared public snapshot. */
+export function loadCatalog(
+    context: Table.Context,
+    includeRemoved: bool = false,
+    modelFilter: string = "",
+    engineFilter: string = "",
+    viewerOpt: Option<Visibility.Viewer> = undefined
+): Catalog throws Model.Rejection {
+    const viewer = viewerOpt ?? Visibility.viewerOf(context);
+    if (viewer.maker || includeRemoved || modelFilter !== "" || engineFilter !== "") {
+        return buildCatalog(context, includeRemoved, modelFilter, engineFilter, viewer);
+    }
+    let rtOpt: Option<BenchRuntime> = undefined;
+    try { rtOpt = Option.some(runtimeFor(context)); } catch {}
+    if (rtOpt === undefined) {
+        return buildCatalog(context, false, "", "", Visibility.anonymousViewer());
+    }
+    const rt = rtOpt!;
+    const verOpt = catalogDataVersion(rt, context);
+    if (verOpt === undefined) {
+        return buildCatalog(context, false, "", "", Visibility.anonymousViewer());
+    }
+    const ver = verOpt!;
+    const slot = publicSlotFor(rt);
+
+    while (true) {
+        let hit: Option<Catalog> = undefined;
+        let followGate: Option<Task.Channel<bool>> = undefined;
+        let leaderGate: Option<Task.Channel<bool>> = undefined;
+        let st = Task.receive(slot)!;
+        try {
+            if (st.snap !== undefined && st.snap!.version === ver) {
+                hit = Option.some(st.snap!.catalog);
+            } else if (st.flight !== undefined && st.flight!.version === ver) {
+                const f = st.flight!;
+                followGate = Option.some(f.gate);
+                st = { snap: st.snap, flight: Option.some({ version: f.version, gate: f.gate, waiters: f.waiters + 1 }) };
+            } else if (st.flight === undefined) {
+                const gate = Task.crossing<bool>(1).lasting();
+                leaderGate = Option.some(gate);
+                st = { snap: st.snap, flight: Option.some({ version: ver, gate, waiters: 0 }) };
+            } else {
+                const f = st.flight!;
+                followGate = Option.some(f.gate);
+                st = { snap: st.snap, flight: Option.some({ version: f.version, gate: f.gate, waiters: f.waiters + 1 }) };
+            }
+        } finally {
+            void Task.send(slot, st);
+        }
+
+        if (hit !== undefined) { return hit!; }
+        if (followGate !== undefined) {
+            void Task.receive(followGate!);
+            continue;
+        }
+
+        let built: Option<Catalog> = undefined;
+        try {
+            const snap = buildCatalog(context, false, "", "", Visibility.anonymousViewer());
+            built = Option.some(snap);
+            return snap;
+        } finally {
+            const afterVer = catalogDataVersion(rt, context);
+            const keep = built !== undefined && afterVer !== undefined && afterVer! === ver;
+            let doneSt = Task.receive(slot)!;
+            let waiters: i64 = 0;
+            try {
+                if (doneSt.flight !== undefined) { waiters = doneSt.flight!.waiters; }
+                doneSt = {
+                    snap: keep ? Option.some({ version: ver, catalog: built! }) : doneSt.snap,
+                    flight: undefined
+                };
+            } finally {
+                void Task.send(slot, doneSt);
+            }
+            void waiters;
+            void Task.close(leaderGate!);
+        }
+    }
 }
 
 /** Looks up a single readable run + its hydrated dimensions through `Visibility.readableRunById`. */

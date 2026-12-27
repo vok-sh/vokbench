@@ -17,7 +17,7 @@ function cleanRedirect(c: Table.Context, req: Http.Request): bool {
 }
 
 const redirected = cleanRedirect(context, request);
-const h = redirected ? undefined : LlmHome.load(context, request)!;
+const h = redirected ? undefined : LlmHome.load(context, request);
 const title = h === undefined ? "LLM Inference Leaderboard · VokBench"
     : h!.f.view === "pareto" ? "Throughput vs Latency · VokBench"
     : h!.f.view === "matrix" ? "GPU × Engine Matrix · VokBench"

@@ -10,6 +10,7 @@ import * as Catalog from "../web/catalog_query.vok";
 import * as Ranking from "../web/ranking.vok";
 import * as Answers from "../web/answers.vok";
 import * as Input from "../web/input.vok";
+import {withRenderSlot} from "../web/api_util.vok";
 import {hasActiveFilters} from "../web/format.vok";
 import * as RunBoards from "./RunBoards.vhtml";
 
@@ -23,29 +24,35 @@ export type Home = {
 
 /** Loads the LLM leaderboard view. Without an active filter, opens on the neutral default pair:
  * the model and single GPU with the most engines ranked on one computer (newest run breaks ties). */
-export function load(context: Table.Context, request: Http.Request): Home throws Model.Rejection {
-    const cat = Catalog.loadCatalog(context);
-    const q = Http.queryOf(request);
-    let f = Input.filterFromQuery(q, context.scoped!);
-    let isDefaultPair = false;
-    const noExplicitPair = !hasActiveFilters({ f, base: "/", lock: "" }) && !Input.hasQueryKey(q, "model") && !Input.hasQueryKey(q, "gpu");
-    if (noExplicitPair && f.view !== "matrix") {
-        const pair = Ranking.widestPair(cat);
-        f.model = pair.model;
-        f.gpu = pair.gpu;
-        isDefaultPair = true;
-    } else if (f.view === "matrix" && f.model === "" && !f.all) {
-        f.model = Ranking.widestPair(cat).model;
-        isDefaultPair = true;
-    }
-    f.user = "";
-    return {
-        meta: Catalog.catalogMeta(context, cat),
-        f,
-        shown: Answers.shown(context, cat, f, "/", ""),
-        notice: Input.authNoticeMessage(q.get("auth_notice").trim()),
-        isDefaultPair
-    };
+export function load(context: Table.Context, request: Http.Request): Option<Home> {
+    try { return loadHome(context, request); } catch (fault) { context.meter.fault.store(fault); return undefined; }
+}
+
+function loadHome(context: Table.Context, request: Http.Request): Option<Home> throws Model.Rejection {
+    return withRenderSlot<Option<Home>>(context, (): Option<Home> throws Model.Rejection => {
+        const cat = Catalog.loadCatalog(context);
+        const q = Http.queryOf(request);
+        let f = Input.filterFromQuery(q, context.scoped!);
+        let isDefaultPair = false;
+        const noExplicitPair = !hasActiveFilters({ f, base: "/", lock: "" }) && !Input.hasQueryKey(q, "model") && !Input.hasQueryKey(q, "gpu");
+        if (noExplicitPair && f.view !== "matrix") {
+            const pair = Ranking.widestPair(cat);
+            f.model = pair.model;
+            f.gpu = pair.gpu;
+            isDefaultPair = true;
+        } else if (f.view === "matrix" && f.model === "" && !f.all) {
+            f.model = Ranking.widestPair(cat).model;
+            isDefaultPair = true;
+        }
+        f.user = "";
+        return Option.some({
+            meta: Catalog.catalogMeta(context, cat),
+            f,
+            shown: Answers.shown(context, cat, f, "/", ""),
+            notice: Input.authNoticeMessage(q.get("auth_notice").trim()),
+            isDefaultPair
+        });
+    }, undefined);
 }
 
 function pageHeading(f: Catalog.Filter): string {
