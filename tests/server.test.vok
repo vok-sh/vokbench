@@ -1712,6 +1712,98 @@ test("private runs and records leave zero trace for signed-out and non-maker rea
         // Idempotent retry on private record.
         expect(ctx.answer(Request("POST", "/api/v1/records?visibility=private", makerAuth, secretRecBytes)).status).toBe(200);
 
+        // Old-client non-endpoint private record carrying host/note/title/command/flags/unlisted machine must be scrubbed server-side.
+        const oldClientDoc: Bench.Published = {
+            suite: "db/old-client-dev",
+            title: "Secret Project /home/alice/work",
+            subjects: [{ id: "vokdb", name: "VokDB" }],
+            groups: [], goals: [],
+            facts: [
+                { name: "host", value: "private-lab-box" },
+                { name: "note", value: "customer acme secret" },
+                { name: "command", value: "vok bench run --secret tok" },
+                { name: "flags", value: "--size=quick --model /home/alice/weights" }
+            ],
+            rows: [
+                {
+                    item: { id: "q1", group: "olap", title: "Secret Query /home/alice/q1", unit: "ms", better: "lower", pick: "median" },
+                    size: "quick", date: "2026-12-28", machine: "NVIDIA GeForce RTX 4090",
+                    build: "118daf1+changed-a1b2c3d4e5f6", source: "run", note: "private row note",
+                    values: [Bench.of("vokdb", 9.5)],
+                    facts: [{ name: "custom_dump", value: "leaked-row-fact" }]
+                },
+                {
+                    item: { id: "q2", group: "olap", title: "Q2", unit: "ms", better: "lower", pick: "median" },
+                    size: "quick", date: "2026-12-28", machine: "alice@workstation",
+                    build: "118daf1+changed-a1b2c3d4e5f6", source: "run", note: "",
+                    values: [Bench.of("vokdb", 10.1)]
+                },
+                {
+                    item: { id: "q3", group: "olap", title: "Q3", unit: "ms", better: "lower", pick: "median" },
+                    size: "quick", date: "2026-12-28", machine: "Host /home/alice/box",
+                    build: "118daf1+changed-a1b2c3d4e5f6", source: "run", note: "",
+                    values: [Bench.of("vokdb", 10.2)]
+                },
+                {
+                    item: { id: "q4", group: "olap", title: "Q4", unit: "ms", better: "lower", pick: "median" },
+                    size: "quick", date: "2026-12-28", machine: "NVIDIA GeForce RTX 4090 [host-a] [host-b]",
+                    build: "118daf1+changed-a1b2c3d4e5f6", source: "run", note: "",
+                    values: [Bench.of("vokdb", 10.3)]
+                }
+            ]
+        };
+        const oldRecResp = ctx.answer(Request("POST", "/api/v1/records?visibility=private", makerAuth, utf8(Bench.encode(oldClientDoc))));
+        expect(oldRecResp.status).toBe(201);
+        const oldRecBody = string(ctx.answer(Request("GET", "/api/v1/records/db/old-client-dev?visibility=private", makerAuth, b"")).body);
+        const oldLogBody = string(ctx.answer(Request("GET", "/api/v1/log?suite=db/old-client-dev", makerAuth, b"")).body);
+        for (const leaked of [
+            "private-lab-box", "customer acme secret", "/home/alice", "--secret tok", "--size=quick",
+            "private row note", "leaked-row-fact", "alice@workstation", "[host-a]", "[host-b]"
+        ]) {
+            expect(oldRecBody).not.toContain(leaked);
+            expect(oldLogBody).not.toContain(leaked);
+        }
+        expect(oldLogBody).toContain("\"machine\":\"NVIDIA GeForce RTX 4090\"");
+        expect(oldLogBody).toContain("\"machine\":\"unlisted\"");
+        expect(ctx.answer(Request("GET", "/api/v1/records/db/old-client-dev", [], b"")).status).toBe(404);
+
+        const endpointRecord = (model: string, engine: string, card: string): bytes => utf8(Bench.encode({
+            ...secretDoc, suite: "ai/endpoint",
+            facts: [{ name: "model", value: model }, { name: "engine", value: engine },
+                { name: "engine_version", value: "0.6.5" }, { name: "card", value: card },
+                { name: "note", value: "private fixture comment" }],
+            rows: [{ ...secretDoc.rows[0], item: { id: "solo-conv/solo", group: "solo-conv", title: "Chat", unit: "tok/s", better: "higher" },
+                values: [Bench.of("engine", 115.7)], facts: [{ name: "workload", value: "solo-conv" }] }]
+        }));
+        const privateRecords = "/api/v1/records/development";
+        const card = "1x-nvidia-rtx-4090";
+        const qwenRecord = endpointRecord("qwen4-35b-a3b", "vok", card);
+        expect(ctx.answer(Request("POST", privateRecords, [], qwenRecord)).status).toBe(401);
+        expect(ctx.answer(Request("POST", privateRecords, aliceAuth, qwenRecord)).status).toBe(403);
+        const newDev = ctx.answer(Request("POST", `${privateRecords}?visibility=public`, makerAuth, qwenRecord));
+        expect(newDev.status).toBe(201);
+        const oldClientRetry = ctx.answer(Request("POST", "/api/v1/records?visibility=private", makerAuth, qwenRecord));
+        expect(oldClientRetry.status).toBe(200);
+        expect(JsonMod.parseBytes(oldClientRetry.body)!.field("id").text()).toBe(JsonMod.parseBytes(newDev.body)!.field("id").text());
+        expect(ctx.answer(Request("POST", privateRecords, makerAuth, endpointRecord("secret-prototype-99b", "unknown-engine", "unknown-card"))).status).toBe(201);
+        expect(ctx.answer(Request("POST", privateRecords, makerAuth, endpointRecord("https://secret.invalid/model", "a:b", "/tmp/card"))).status).toBe(201);
+        const endpointHistory = "/api/v1/records/ai/endpoint?visibility=private";
+        const privateEndpoint = JsonMod.parseBytes(ctx.answer(Request("GET", endpointHistory, makerAuth, b"")).body)!.field("records").list();
+        const endpointDocs = privateEndpoint.map(it => Bench.decode(it.field("document").text())!);
+        const qwen = endpointDocs.find(it => Bench.fact(it.facts, "model") === "qwen4-35b-a3b")!;
+        expect(Bench.fact(qwen.facts, "engine")).toBe("vok");
+        expect(Bench.fact(qwen.facts, "engine_version")).toBe("0.6.5");
+        expect(Bench.fact(qwen.facts, "card")).toBe(card);
+        expect(Bench.fact(qwen.rows[0].facts, "workload")).toBe("solo-conv");
+        const unlisted = endpointDocs.find(it => Bench.fact(it.facts, "model") === "unlisted")!;
+        expect(Bench.fact(unlisted.facts, "engine")).toBe("unlisted");
+        expect(Bench.fact(unlisted.facts, "card")).toBe("unlisted");
+        expect(endpointDocs.map(Bench.encode).join("\n")).not.toContain("secret-prototype-99b");
+        expect(endpointDocs.map(Bench.encode).join("\n")).not.toContain("secret.invalid");
+        expect(endpointDocs.map(Bench.encode).join("\n")).not.toContain("private fixture comment");
+        expect(ctx.answer(Request("GET", endpointHistory, [], b"")).status).toBe(404);
+        expect(ctx.answer(Request("GET", endpointHistory, aliceAuth, b"")).status).toBe(404);
+
         // 4. Maker reads private data first (tests cache isolation: must NOT poison signed-out cache!).
         const makerRunsRes = ctx.answer(Request("GET", "/api/v1/runs?visibility=private", makerAuth, b""));
         expect(makerRunsRes.status).toBe(200);
@@ -1721,7 +1813,8 @@ test("private runs and records leave zero trace for signed-out and non-maker rea
         expect(ctx.answer(Request("GET", `/api/v1/runs/${privRunId}/document`, makerAuth, b"")).status).toBe(200);
         const makerRecsRes = ctx.answer(Request("GET", "/api/v1/records/db/secret-bench", makerAuth, b""));
         expect(makerRecsRes.status).toBe(200);
-        expect(string(makerRecsRes.body)).toContain("Secret Dev Box");
+        expect(string(makerRecsRes.body)).not.toContain("Secret Dev Box");
+        expect(string(makerRecsRes.body)).toContain("unlisted");
         const makerMetaRes = ctx.answer(Request("GET", "/api/v1/meta", makerAuth, b""));
         expect(Http.header(makerMetaRes.headers, "cache-control")).toBe(Option.some("private, no-store"));
         expect(JsonMod.parseBytes(makerMetaRes.body)!.field("total_runs").integerOr(0)).toBe(baseTotal + 1);

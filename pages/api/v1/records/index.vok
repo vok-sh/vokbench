@@ -7,10 +7,8 @@ import * as Data from "@vok/model/data";
 import * as Model from "@vok/model/model";
 import * as Auth from "../../../../web/auth.vok";
 import * as Attest from "../../../../web/attest.vok";
-import * as Document from "../../../../web/document.vok";
 import * as Input from "../../../../web/input.vok";
 import * as Records from "../../../../web/records.vok";
-import * as Store from "../../../../web/store.vok";
 import * as Submissions from "../../../../web/submissions.vok";
 import * as Visibility from "../../../../web/visibility.vok";
 import {VIS_PRIVATE, VIS_PUBLIC} from "../../../../web/schema.vok";
@@ -52,11 +50,14 @@ export function GET(props: Pages.Props): Http.Response {
     }
 }
 
-type PrivateKeepOut = { id: string; suite: string; changed: bool; runIds: Vec<string>; };
-
 /** Keeps a private development record (`visibility=private`, maker-only, no challenge required so offline queue works)
  * or a community submission (signed-in user + live challenge). */
 export function POST(props: Pages.Props): Http.Response {
+    return postRecord(props, false);
+}
+
+/** Stores a record through the same validation and authorization as POST, with private visibility forced for development clients. */
+export function postRecord(props: Pages.Props, development: bool): Http.Response {
     try {
         const rt = runtimeFor(props.context);
         const viewer = Visibility.viewerOf(props.context, props.request);
@@ -69,7 +70,7 @@ export function POST(props: Pages.Props): Http.Response {
         if (body.length > Records.MOST_DOCUMENT) { return errJson(Http.STATUS_CONTENT_TOO_LARGE, "The record is larger than 1 MiB."); }
         if (!body.isUtf8(0, body.length)) { return errJson(Http.STATUS_BAD_REQUEST, "The record is not UTF-8."); }
 
-        const wantsPrivate = reqVis === VIS_PRIVATE || (reqVis === "" && viewer.maker && challengeHeader === "");
+        const wantsPrivate = development || reqVis === VIS_PRIVATE || (reqVis === "" && viewer.maker && challengeHeader === "");
         if (wantsPrivate) {
             if (viewer.user === undefined && !viewer.admin) {
                 return errJson(Http.STATUS_UNAUTHORIZED, `Sign in first: ${rt.auth.origin}/submit gives you a token.`);
@@ -84,30 +85,16 @@ export function POST(props: Pages.Props): Http.Response {
             const db = props.context.scoped!.trusted();
             const now = sys.time();
             const docText = string(body);
-            const kept = db.transaction<PrivateKeepOut>((tx: Data.Db): PrivateKeepOut throws Model.Rejection => {
+            const kept = db.transaction<Records.PrivateReceipt>((tx: Data.Db): Records.PrivateReceipt throws Model.Rejection => {
                 try {
-                    const rec = Records.keepPrivate(tx, docText, now);
-                    let runIds: Vec<string> = [];
-                    if (rec.suite === "ai/endpoint") {
-                        try {
-                            const batch = Document.batchOf(docText);
-                            const items = Input.batchItems(batch);
-                            for (const it of items) {
-                                const inp = Input.submitInputFromWire(
-                                    batch, it, "internal", false, viewer.user, false, -1, VIS_PRIVATE, rec.id
-                                );
-                                runIds.push(Store.submit(tx, { ...inp, visibility: VIS_PRIVATE }, now, true).run.id);
-                            }
-                        } catch { /* non-endpoint or summary-only ai/endpoint record still stays in bench_records */ }
-                    }
-                    return { id: rec.id, suite: rec.suite, changed: rec.changed, runIds };
+                    return Records.keepPrivate(tx, docText, now);
                 } catch (why) { throw Model.rejection(Http.STATUS_BAD_REQUEST, why); }
             });
             if (kept.changed) { invalidateCatalog(props.context); }
             return noStoreJson({
                 ok: true, id: kept.id, suite: kept.suite, visibility: VIS_PRIVATE,
-                changed: kept.changed, run_ids: kept.runIds,
-                url: kept.runIds.length > 0 ? `${rt.auth.origin}/runs/${kept.runIds[0]}` : `${rt.auth.origin}/api/v1/records/${kept.suite}`
+                changed: kept.changed, run_ids: ([] satisfies Vec<string>),
+                url: `${rt.auth.origin}/api/v1/records/${kept.suite}`
             }, kept.changed ? Http.STATUS_CREATED : Http.STATUS_OK);
         }
 

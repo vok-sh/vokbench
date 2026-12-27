@@ -14,10 +14,13 @@ import * as Data from "@vok/model/data";
 import * as Query from "@vok/model/query";
 import * as Model from "@vok/model/model";
 import * as Table from "@vok/app/table";
+import * as Text from "vok/text";
 import {Json, parse} from "vok/json";
-import {BenchRecord, VIS_PUBLIC, VIS_PRIVATE, isPublicVisibility} from "./schema.vok";
+import {BenchRecord, BenchRun, VIS_PUBLIC, VIS_PRIVATE, MAX_SLOTS, workloads, isPublicVisibility} from "./schema.vok";
 import * as Visibility from "./visibility.vok";
 import {safeLink} from "../common/format.vok";
+import {engineSpecBySlug} from "../common/engines.vok";
+import {builtinCardLabel, builtinMachineLabel, builtinModelSlugs} from "./seed.vok";
 
 /** What an address of a comparison answers while it is off the site. */
 export const CHECKING = "We are checking these comparisons again before we publish them. The LLM runs are open.";
@@ -111,16 +114,67 @@ export function publish(db: Data.Db, document: string, now: i64): bool throws st
     return true;
 }
 
-/** Keeps DOCUMENT as a private development record (never visible to signed-out readers).
- * Dirty trees (COMMIT+changed-HASH) and single-product development runs are allowed. Idempotent on document SHA-256. */
-export function keepPrivate(db: Data.Db, document: string, now: i64): { id: string; suite: string; changed: bool; } throws string {
+function knownWorkload(id: string): bool {
+    if (id === "answers" || workloads().some(w => w.id === id)) { return true; }
+    const prefix = id.startsWith("parallel-") ? "parallel-" : id.startsWith("mixed-") ? "mixed-" : "";
+    if (prefix === "" || !id.endsWith("x")) { return false; }
+    const slots = Text.parseI64(id.withoutPrefix(prefix).withoutSuffix("x")).valueOr(0);
+    return slots >= 2 && slots <= MAX_SLOTS && id === `${prefix}${slots}x`;
+}
+
+function privateRecord(db: Data.Db, doc: Bench.Published): Bench.Published throws string {
+    const clean = Bench.keepRecord(doc).document;
+    if (doc.suite !== "ai/endpoint") {
+        let rows: Vec<Bench.Row> = [];
+        for (const row of clean.rows) {
+            let orig = doc.rows.find(r => r.item.id === row.item.id && r.date === row.date && r.size === row.size);
+            if (orig === undefined) { orig = doc.rows.find(r => r.item.id === row.item.id); }
+            const label = orig !== undefined ? builtinMachineLabel(orig!.machine.trim()) : "";
+            rows.push({ ...row, machine: label !== "" ? label : "unlisted" });
+        }
+        return { ...clean, rows, facts: [] };
+    }
+    const model = Bench.fact(doc.facts, "model");
+    const knownModel = Bench.validPrivateId(model) && (builtinModelSlugs().includes(model) ||
+        db.from<BenchRun>().filter(r => r.visibility === VIS_PUBLIC && r.modelSlug === model && r.status !== "removed").first() !== undefined);
+    const engine = engineSpecBySlug(Bench.fact(doc.facts, "engine"))?.slug ?? "unlisted";
+    const version = engine === "unlisted" ? "" : Bench.privateVersion(Bench.fact(doc.facts, "engine_version"));
+    const card = Bench.fact(doc.facts, "card");
+    const label = builtinCardLabel(card);
+    const facts: Vec<Bench.Fact> = [
+        { name: "model", value: knownModel ? model : "unlisted" }, { name: "engine", value: engine },
+        { name: "card", value: label !== "" ? card : "unlisted" }
+    ];
+    if (version !== "") { facts.push({ name: "engine_version", value: version }); }
+    let rows: Vec<Bench.Row> = [];
+    for (const row of clean.rows) {
+        const workload = row.item.group;
+        const metric = row.item.id.withoutPrefix(`${workload}/`);
+        if (!knownWorkload(workload) || !row.item.id.startsWith(`${workload}/`) ||
+            !["solo", "all", "prefill", "first", "solo-whole", "all-whole", "prefill-whole", "first-whole", "right"].includes(metric)) { continue; }
+        const values = row.values.map(v => ({ ...v, subject: engine, version }));
+        rows.push({ ...row, machine: label !== "" ? label : "unlisted", values, facts: [{ name: "workload", value: workload }] });
+    }
+    return { ...clean, subjects: [{ id: engine, name: engine }], rows, facts };
+}
+
+/** Identifies a private record and says whether it was newly stored. */
+export type PrivateReceipt = { id: string; suite: string; changed: bool; };
+
+/** Keeps a private development record. The private key cannot alias a public record of the same measurements. */
+export function keepPrivate(db: Data.Db, input: string, now: i64): PrivateReceipt throws string {
+    if (input.byteLength > MOST_DOCUMENT) { throw "the record is larger than 1 MiB"; }
+    const supplied = Bench.decode(input);
+    const document = Bench.encode(privateRecord(db, supplied));
     const read = checked(document);
-    const id = Security.digest(utf8(document));
+    // Validation may resolve an unknown catalog ID later. The same queued bytes still identify the same run.
+    const id = Security.digest(utf8(`private\n${input}`));
+    const previousId = Security.digest(utf8(input));
     let existing: Option<BenchRecord> = undefined;
-    try { existing = db.from<BenchRecord>().filter((it) => it.id === id).first(); }
+    try { existing = db.from<BenchRecord>().filter((it) => it.visibility === VIS_PRIVATE && (it.id === id || it.id === previousId)).first(); }
     catch (e: Error) { throw `could not check ${read.suite}: ${e.message}`; }
     if (existing !== undefined) {
-        return { id, suite: read.suite, changed: false };
+        return { id: existing!.id, suite: read.suite, changed: false };
     }
     keep(db, { id, suite: read.suite, document, published: now, visibility: VIS_PRIVATE });
     return { id, suite: read.suite, changed: true };

@@ -8,6 +8,7 @@
 import * as Data from "@vok/model/data";
 import * as JsonMod from "vok/json";
 import * as Memory from "vok/memory";
+import * as Bench from "vok/bench";
 import {engineSpecs} from "../common/engines.vok";
 import {applyCatalog, upsertEngineSpecs, CatalogSyncResult} from "./catalog.vok";
 import {slugify} from "./normalize.vok";
@@ -15,6 +16,8 @@ import {text as CATALOG_JSON} from "../data/catalog.json";
 
 const SEED_TS: i64 = 1796860800000; // 2026-12-10T00:00:00Z
 const BUILTIN_MODEL_SLUGS = Memory.create<Option<Vec<string>>>(undefined);
+const BUILTIN_CARDS = Memory.create<Option<Map<string, string>>>(undefined);
+const BUILTIN_MACHINES = Memory.create<Option<Map<string, string>>>(undefined);
 
 /** Slugs of models declared in the static public `data/catalog.json` seed (never includes dynamic private-only stubs). */
 export function builtinModelSlugs(): Vec<string> {
@@ -31,6 +34,43 @@ export function builtinModelSlugs(): Vec<string> {
     }
     Memory.store(BUILTIN_MODEL_SLUGS, out);
     return out;
+}
+
+/** Display label for a card and count in the fixed hardware catalog, or empty for an unknown key. */
+export function builtinCardLabel(key: string): string {
+    const cached = Memory.load(BUILTIN_CARDS);
+    if (cached !== undefined) { return cached!.get(key) ?? ""; }
+    let cards = new Map<string, string>();
+    const doc = JsonMod.parse(CATALOG_JSON).maybe();
+    for (const item of doc?.field("hardware").list() ?? []) {
+        const model = item.field("gpu_model").text();
+        const count = item.field("gpu_count").integerOr(0);
+        const id = Bench.privateCardId(model, count);
+        if (id !== "") { cards.set(id, count > 1 ? `${count}× ${model}` : model); }
+    }
+    Memory.store(BUILTIN_CARDS, cards);
+    return cards.get(key) ?? "";
+}
+
+/** Display label for a machine name, card ID, or hardware slug in the fixed hardware catalog, or empty if unknown. */
+export function builtinMachineLabel(key: string): string {
+    const cached = Memory.load(BUILTIN_MACHINES);
+    if (cached !== undefined) { return cached!.get(key) ?? ""; }
+    let machines = new Map<string, string>();
+    const doc = JsonMod.parse(CATALOG_JSON).maybe();
+    for (const item of doc?.field("hardware").list() ?? []) {
+        const model = item.field("gpu_model").text().trim();
+        const count = item.field("gpu_count").integerOr(0);
+        const label = count > 1 ? `${count}× ${model}` : model;
+        if (label === "") { continue; }
+        machines.set(label, label);
+        const id = Bench.privateCardId(model, count);
+        if (id !== "") { machines.set(id, label); }
+        const slug = item.field("slug").text().trim();
+        if (slug !== "") { machines.set(slug, label); }
+    }
+    Memory.store(BUILTIN_MACHINES, machines);
+    return machines.get(key) ?? "";
 }
 
 /** Applies the embedded `data/engines.json` and `data/catalog.json` catalogs into SQLite in seed mode. */

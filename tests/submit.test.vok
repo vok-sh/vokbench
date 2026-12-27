@@ -161,7 +161,6 @@ test("vok bench measures a server, sends the run as its document, and a second r
         const makerTok = AppAuth.newApiToken(bench.db.inSchema("auth"), makerPid, "maker-cli", 0, now);
         const vok = sys.environment("VOK_CLI") ?? "vok";
         const qDir = `${tmpDir.temporaryPath()}/bench-queue`;
-        const host = "bench-e2e";
         const sourceMachine = "RTX 4090 Dev";
         const privDocPath = `${tmpDir.temporaryPath()}/priv-run.json`;
         const privDoc: Bench.Published = {
@@ -181,32 +180,42 @@ test("vok bench measures a server, sends the run as its document, and a second r
 
         // 1) Offline keep -> queues locally without losing the run.
         const offlineEnv = { ...spawnOptions(), environment: [
-            "VOK_BENCH_SITE=http://127.0.0.1:1", `VOK_BENCH_TOKEN=${makerTok}`, `VOK_BENCH_QUEUE=${qDir}`, `VOK_BENCH_HOST=${host}`
+            "VOK_BENCH_SITE=http://127.0.0.1:1", "VOK_BENCH_TOKEN=", `VOK_BENCH_QUEUE=${qDir}`,
+            `VOK_BENCH_CONFIG=${tmpDir.temporaryPath()}/unsigned.json`
         ] };
         const off = sys.ranBounded(vok, ["bench", "keep", privDocPath], offlineEnv, undefined, { milliseconds: 60000, outputBytes: 65536 });
         expect(off.code === 0 ? "" : `${off.out}${off.err}`).toBe("");
         expect(`${off.out}${off.err}`).toContain("queued locally");
+        const autoKeep = sys.ranBounded(vok, ["bench", "run", "ai/endpoint", "--", "--url", `http://127.0.0.1:${llmPort}`,
+            "--model-id", "qwen4-35b-a3b", "--engine", "vllm"], offlineEnv, undefined, { milliseconds: 60000, outputBytes: 262144 });
+        expect(autoKeep.code === 0 ? "" : `${autoKeep.out}${autoKeep.err}`).toBe("");
+        expect(autoKeep.out).toContain("queued locally");
 
         // 2) Site reachable -> `vok bench keep` flushes queue privately.
         const onlineEnv = { ...spawnOptions(), environment: [`VOK_BENCH_SITE=${benchOrigin}`, `VOK_BENCH_TOKEN=${makerTok}`, `VOK_BENCH_QUEUE=${qDir}`] };
         const flushed = sys.ranBounded(vok, ["bench", "keep"], onlineEnv, undefined, { milliseconds: 60000, outputBytes: 65536 });
         expect(flushed.code === 0 ? "" : `${flushed.out}${flushed.err}`).toBe("");
-        expect(`${flushed.out}${flushed.err}`).toContain("flushed 1 queued run(s), 0 remaining");
+        expect(`${flushed.out}${flushed.err}`).toContain("flushed 2 queued run(s), 0 remaining");
 
         // 3) Signed-out reader still sees 404 for private record and /api/v1/log.
         expect(bench.answer(Request("GET", "/api/v1/records/db/e2e-dev", [], b"")).status).toBe(404);
         expect(bench.answer(Request("GET", "/api/v1/log", [], b"")).status).toBe(404);
 
-        // 4) History matches the configured host label and keeps the competitor ratio (12 / 8 = 1.5x).
-        const logRun = sys.ranBounded(vok, ["bench", "log", "db/e2e-dev", "--machine", host, "--json"], onlineEnv, undefined, { milliseconds: 60000, outputBytes: 65536 });
+        // 4) History keeps the competitor ratio (12 / 8 = 1.5x).
+        const logRun = sys.ranBounded(vok, ["bench", "log", "db/e2e-dev", "--json"], onlineEnv, undefined, { milliseconds: 60000, outputBytes: 65536 });
         expect(logRun.code === 0 ? "" : `${logRun.out}${logRun.err}`).toBe("");
         expect(logRun.out).toContain("\"suite\":\"db/e2e-dev\"");
         expect(logRun.out).toContain("\"vis\":\"private\"");
-        expect(logRun.out).toContain(`[${host}]`);
         expect(logRun.out.includes(sourceMachine)).toBe(false);
         expect(logRun.out).toContain("\"build\":\"118daf1+changed-a1b2c3d4e5f6\"");
         expect(logRun.out).toContain("\"best_comp\":\"duckdb\"");
         expect(logRun.out).toContain("\"vs_best\":1.5");
+        const aiLog = sys.ranBounded(vok, ["bench", "log", "ai/endpoint", "--model", "qwen4-35b-a3b", "--visibility", "private", "--json"],
+            onlineEnv, undefined, { milliseconds: 60000, outputBytes: 65536 });
+        expect(aiLog.code === 0 ? "" : `${aiLog.out}${aiLog.err}`).toBe("");
+        expect(aiLog.out).toContain("\"model\":\"qwen4-35b-a3b\"");
+        expect(aiLog.out).toContain("\"subject\":\"vllm\"");
+        expect(bench.answer(Request("GET", "/api/v1/records/ai/endpoint", [], b"")).status).toBe(404);
     } finally {
         llmListener.dispose();
         benchListener.dispose();
