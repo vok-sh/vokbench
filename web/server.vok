@@ -7,6 +7,7 @@ import * as Http from "vok/http";
 import {Request, Response} from "vok/http";
 import * as Crypto from "vok/crypto";
 import * as Sql from "vok/sql";
+import * as Task from "vok/task";
 import * as Text from "vok/text";
 import * as Data from "@vok/model/data";
 import * as Pages from "@vok/app/pages";
@@ -16,7 +17,7 @@ import {AuthConfig, peopleConfig} from "./auth.vok";
 import * as Device from "./device.vok";
 import * as Store from "./store.vok";
 import {benchThemeCss} from "./theme.vok";
-import {BenchRuntime, registerRuntime, trustedProxies} from "./api_util.vok";
+import {BenchRuntime, busyResponse, registerRuntime, trustedProxies} from "./api_util.vok";
 import {text as LOGO_LIGHT_SVG} from "../public/assets/logo-light.svg";
 import {text as LOGO_DARK_SVG} from "../public/assets/logo-dark.svg";
 import {text as MARK_SVG} from "../public/assets/mark.svg";
@@ -67,6 +68,37 @@ function embeddedStaticMount(origin: string): Pages.Mounting {
             upload: (_request: Request): Option<Pages.Upload> => undefined
         };
     };
+}
+
+/** How many filtered pages a second strangers to the site may ask for together. */
+const STRANGER_PAGES: i64 = 3;
+const STRANGERS = Task.atomic(0);
+
+/** True for a filtered page that nobody on this site clicked: a crawler, or a link from elsewhere. A browser on the site
+ * says `sec-fetch-site: same-origin`; people who signed in send a cookie, programs a token. */
+export function fromStranger(request: Request): bool {
+    if (request.method !== "GET" && request.method !== "HEAD") { return false; }
+    if (!request.path.includes("?")) { return false; }
+    const path = Http.pathOf(request);
+    for (const own of ["/api/", "/auth/", "/oauth/", "/assets/", "/_"]) { if (path.startsWith(own)) { return false; } }
+    const said = (name: string): string => Http.header(request.headers, name) ?? "";
+    return said("cookie") === "" && said("authorization") === "" && said("sec-fetch-site") !== "same-origin";
+}
+
+/** Counts one stranger in the second SECOND of COUNTER; false when that second is full. */
+export function admitStranger(counter: Task.Atomic, second: i64, most: i64 = STRANGER_PAGES): bool {
+    while (true) {
+        const held = counter.load();
+        const count = held / 1024 === second ? held % 1024 : 0;
+        if (count >= most) { return false; }
+        if (counter.compareExchange(held, second * 1024 + count + 1)) { return true; }
+    }
+}
+
+/** Answers a filtered page with 503 before any work when strangers ask for more than STRANGER_PAGES a second. */
+export function shed(request: Request): Option<Response> {
+    if (!fromStranger(request) || admitStranger(STRANGERS, Task.now() / 1000)) { return undefined; }
+    return Option.some(busyResponse());
 }
 
 const ANALYTICS_JS = `

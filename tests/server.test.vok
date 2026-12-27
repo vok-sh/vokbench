@@ -2052,3 +2052,18 @@ test("bounded concurrent renders return 503 Retry-After while kept pages, /healt
         cleanupDb(dbPath);
     }
 });
+
+test("filtered pages of strangers are few a second, a visitor's own clicks are free", () => {
+    const get = (target: string, headers: Vec<Http.Header> = []): Http.Request => Http.Request("GET", target, headers, b"");
+    expect(WebServer.fromStranger(get("/?q=a"))).toBe(true);
+    expect(WebServer.fromStranger(get("/models/x?sort=ttft", [Http.Header("sec-fetch-site", "cross-site")]))).toBe(true);
+    expect(WebServer.fromStranger(get("/models/x"))).toBe(false);
+    expect(WebServer.fromStranger(get("/api/v1/runs?limit=1"))).toBe(false);
+    expect(WebServer.fromStranger(get("/?q=a", [Http.Header("sec-fetch-site", "same-origin")]))).toBe(false);
+    expect(WebServer.fromStranger(get("/?q=a", [Http.Header("cookie", "s=1")]))).toBe(false);
+    const counter = Task.atomic(0);
+    expect(WebServer.admitStranger(counter, 7, 2)).toBe(true);
+    expect(WebServer.admitStranger(counter, 7, 2)).toBe(true);
+    expect(WebServer.admitStranger(counter, 7, 2)).toBe(false);
+    expect(WebServer.admitStranger(counter, 8, 2)).toBe(true);
+});

@@ -55,7 +55,7 @@ function cmdServe(ctx: Cli.Context): i64 throws string {
     const answer = Http.whole(hosted.answer);
     try {
         void(Http.serve(listener, (req: Http.Request): Http.Response =>
-            Http.compressed(req, WebServer.hardenAuthCache(req, answer(req)))));
+            WebServer.shed(req) ?? Http.compressed(req, WebServer.hardenAuthCache(req, answer(req)))));
     } catch (e) {
         return failMsg(ctx, `Server stopped with error: ${e.message()}`);
     }
