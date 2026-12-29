@@ -9,14 +9,25 @@ export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
 const compared = Comparisons.menu(context)!;
 const hasLanguages = compared.some(c => c.key === "languages");
 const hasDatabases = compared.some(c => c.key === "databases");
+const hasWeb = compared.some(c => c.key === "web");
 </script>
 
 <title>Methodology · VokBench</title>
 <div class="bench-hub c-page">
     <section class="b-hero">
         <h1>Methodology</h1>
-        <p class="b-lede">Exact metric definitions, ranking rules, provenance badges, and known limitations. Run by the makers of <a href="https://vok.sh">Vok</a>; Vok is one of the engines measured here.</p>
+        <p class="b-lede">Exact metric definitions, ranking rules, provenance badges, and known limitations. Operated by the makers of <a href="https://vok.sh">Vok</a>; every engine and system is measured under the same open rules.</p>
     </section>
+
+    <nav class="vb-meth-toc" aria-label="Methodology sections">
+        <a class="vb-toc-link" href="#metrics">Metrics</a>
+        <a class="vb-toc-link" href="#ranking">Ranking &amp; trust</a>
+        <a class="vb-toc-link" href="#known">Limitations</a>
+        <a class="vb-toc-link" href="#workloads">Workloads</a>
+        <a class="vb-toc-link" href="#conditions">Conditions</a>
+        <a class="vb-toc-link" href="#comparisons">Systems</a>
+        <a class="vb-toc-link" href="#api">JSON API</a>
+    </nav>
 
     <section class="c-part" id="metrics">
         <h2>Metrics and units</h2>
@@ -105,12 +116,14 @@ const hasDatabases = compared.some(c => c.key === "databases");
     </section>
 
     <section class="c-part" id="comparisons">
-        <h2>Language &amp; database comparisons</h2>
+        <h2>Systems benchmarks (Databases, Languages &amp; Web)</h2>
         <p>
             {"The "}
-            <a if={hasLanguages} href="/languages">Languages</a><span if={!hasLanguages}>Languages</span>
-            {" and "}
             <a if={hasDatabases} href="/databases">Databases</a><span if={!hasDatabases}>Databases</span>
+            {", "}
+            <a if={hasLanguages} href="/languages">Languages</a><span if={!hasLanguages}>Languages</span>
+            {", and "}
+            <a if={hasWeb} href="/web">Web</a><span if={!hasWeb}>Web</span>
             {" areas come from controlled "}<code>vok bench</code>{" runs on one machine (at least three rounds per item, reporting the median alongside exact versions, date, machine, and reproducible commands). Missing values read "}<code>not measured</code>{", never 0."}
         </p>
     </section>
@@ -121,8 +134,9 @@ const hasDatabases = compared.some(c => c.key === "databases");
             <table class="b-table b-table-plain c-table">
                 <thead><tr><th scope="col">Endpoint</th><th scope="col">Description</th></tr></thead>
                 <tbody>
-                    <tr><th scope="row"><a href="/api/v1/runs" data-hard=""><code>GET /api/v1/runs</code></a></th><td>Filtered benchmark runs as JSON. Filters: <code>model</code>, <code>engine</code>, <code>gpu</code>, <code>workload</code>, <code>concurrency</code>, <code>quant</code>, <code>os</code>, <code>backend</code>, <code>user</code>, <code>versions=all</code>, <code>sort</code>. Fields include <code>decode_solo_tps</code> (tok/s per request), <code>decode_agg_tps</code> (tok/s all requests), <code>prefill_tps</code> (tok/s), <code>ttft_ms</code> (ms), <code>vram_used_mib</code>, <code>watts</code>, <code>tok_per_w</code>, and <code>not_ranked</code>.</td></tr>
-                    <tr><th scope="row"><code>GET /api/v1/runs/ID/document</code></th><td>Single run encoded in the <code>vok.bench.v1</code> document format.</td></tr>
+                    <tr><th scope="row"><a href="/api/v1/runs" data-hard=""><code>GET /api/v1/runs</code></a></th><td>Filtered benchmark runs as JSON. Filters: <code>model</code>, <code>engine</code>, <code>gpu</code>, <code>workload</code>, <code>concurrency</code>, <code>quant</code>, <code>draft</code>, <code>os</code>, <code>backend</code>, <code>user</code>, <code>versions=all</code>, <code>sort</code>. Fields include <code>decode_solo_tps</code> (tok/s per request), <code>decode_agg_tps</code> (tok/s all requests), <code>prefill_tps</code> (tok/s), <code>ttft_ms</code> (ms), <code>vram_used_mib</code>, <code>watts</code>, <code>tok_per_w</code>, and <code>not_ranked</code>.</td></tr>
+                    <tr><th scope="row"><code>GET /api/v1/runs/ID</code></th><td>Full single-run JSON telemetry record including configuration, hardware metadata, command, notes, and correctness fields.</td></tr>
+                    <tr><th scope="row"><code>GET /api/v1/runs/ID/document</code></th><td>Single run encoded in the signed <code>vok.bench.v1</code> document format.</td></tr>
                     <tr><th scope="row"><a href="/api/v1/meta" data-hard=""><code>GET /api/v1/meta</code></a></th><td>Catalog counts, models, engines, workloads, and condition definitions.</td></tr>
                     <tr><th scope="row"><a href="/api/v1/summary" data-hard=""><code>GET /api/v1/summary</code></a></th><td>Best C=1 decode and peak aggregate throughput summary per (GPU, model, engine).</td></tr>
                 </tbody>

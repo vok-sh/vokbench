@@ -20,7 +20,8 @@ import {VIS_PRIVATE} from "../../web/schema.vok";
 import {runtimeFor, throttle, clientHash, invalidateCatalog} from "../../web/api_util.vok";
 import {
     modelHref, engineHref, gpuHref, revsHref, runHref,
-    provenanceBadgeClass, provenanceBadgeLabel, gapBadgeLabel, sourceTooltip,
+    provenanceBadgeClass, provenanceBadgeLabel, provenanceExplanation,
+    gapBadgeLabel, sourceTooltip, clientReproCommand, extractVarianceNote,
     formatTokensTriple, displaySourceText, displayEngineVersion
 } from "../../web/format.vok";
 import * as EntityView from "../../components/EntityView.vhtml";
@@ -109,6 +110,27 @@ function isCircularSource(url: string): bool {
     return lo === "" || lo === "https://vok.sh/inference" || lo === "https://vok.sh/inference/";
 }
 
+function runSubtitle(v: Catalog.RunView): string {
+    const r = v.run;
+    const wl = workloadLabel(r.workload);
+    const hasConc = wl.includes(`C=${string(r.slots)}`);
+    const parts: Vec<string> = [wl];
+    if (!hasConc) { parts.push(`Concurrency ${string(r.slots)}`); }
+    if (r.quant !== "") { parts.push(r.quant); }
+    if (v.hw.os !== "") { parts.push(v.hw.os); }
+    if (v.hw.backend !== "") { parts.push(v.hw.backend); }
+    if (r.measuredDay !== "") { parts.push(r.measuredDay); }
+    return parts.join(" · ");
+}
+
+function distinctSourceLinkLabel(r: BenchRun, primary: string): string {
+    const txt = displaySourceText(r);
+    if (txt === "" || txt.toLowerCase() === primary.trim().toLowerCase()) {
+        return "Source reference";
+    }
+    return txt;
+}
+
 function loadNeighbours(cat: Catalog.Catalog, v: Option<Catalog.RunView>): Option<Ranking.UnifiedTable> {
     if (v === undefined) { return undefined; }
     const r = v!.run;
@@ -155,6 +177,10 @@ const parentEngineName = detail !== undefined ? detail!.parentEngineName : "";
 const lineage = detail !== undefined ? detail!.lineage : "";
 const flags: Vec<BenchFlag> = (v !== undefined && isAdmin) ? Catalog.flagsOf(context.scoped!, v!.run.id) : [];
 const neighbours = detail !== undefined ? detail!.neighbours : undefined;
+const varianceNote = r !== undefined ? extractVarianceNote(r!.notes) : "";
+const clientCmd = v !== undefined ? clientReproCommand(v!) : "";
+const primarySourceLabel = r !== undefined ? (r!.submitter !== "" ? r!.submitter : displaySourceText(r!)) : "";
+const hasHostHw = r !== undefined && (r!.cpuModel !== "" || r!.hostRamMib > 0);
 </script>
 
 <title>{v !== undefined ? `${v!.engine.name} · ${v!.model.name} · VokBench` : "Benchmark run not found · VokBench"}</title>
@@ -183,12 +209,13 @@ const neighbours = detail !== undefined ? detail!.neighbours : undefined;
                         <a if={lineage !== "" && v!.engine.baseEngine !== ""} class="b-lineage-tag b-chip-link" href={Catalog.entityHref("engine", v!.engine.baseEngine)}>{lineage}</a>
                         <span if={r!.flagCount > 0} class="b-pill b-flagged">{"Flagged " + string(r!.flagCount) + "×"}</span>
                     </div>
-                    <h1>{v!.engine.name + (r!.engineVersion !== "" ? " " + r!.engineVersion : "") + " · " + v!.model.name + " on " + Catalog.gpuShortLabel(v!.hw)}</h1>
-                    <p class="b-lede">{workloadLabel(r!.workload) + " · Concurrency " + string(r!.slots) + " · " + r!.quant + " · " + v!.hw.os + " · " + v!.hw.backend + " · " + r!.measuredDay}</p>
+                    <h1>{v!.engine.name + (displayEngineVersion(r!.engineVersion) !== "" ? " " + displayEngineVersion(r!.engineVersion) : "") + " · " + v!.model.name + " on " + Catalog.gpuShortLabel(v!.hw)}</h1>
+                    <p class="b-lede">{runSubtitle(v!)}</p>
                 </div>
                 <div class="b-hero-actions">
                     <a class="ui-button pri" href={"/?model=" + Http.encode(v!.model.slug) + "&gpu=" + Http.encode(Catalog.gpuSlug(v!.hw.gpuModel))} rel="nofollow">Compare on this GPU</a>
                     <a class="ui-button" href={revsHref(v!)} rel="nofollow">All versions</a>
+                    <a class="ui-button" href={"/api/v1/runs/" + Http.encode(r!.id)} data-hard="">Raw JSON</a>
                 </div>
             </div>
 
@@ -231,6 +258,31 @@ const neighbours = detail !== undefined ? detail!.neighbours : undefined;
                     <span>Correctness</span>
                     <strong>{exactLabel(r!.exactPass)}</strong>
                 </div>
+                <div if={varianceNote !== ""} class="b-dkpi">
+                    <span>Repeatability / variance</span>
+                    <strong>{varianceNote}</strong>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <section class="ui-card b-section vb-proof-card">
+        <div class="in">
+            <div class="vb-proof-head">
+                <div>
+                    <h2>Attestation &amp; raw proof</h2>
+                    <p class="hint">{provenanceExplanation(r!)}</p>
+                </div>
+                <div class="b-hero-actions">
+                    <a class="ui-button sm" href={"/api/v1/runs/" + Http.encode(r!.id)} data-hard="">View Raw JSON</a>
+                    <a class="ui-button sm" href={"/api/v1/runs/" + Http.encode(r!.id) + "/document"} data-hard="">vok.bench.v1 Proof</a>
+                </div>
+            </div>
+            <div class="vb-proof-meta">
+                <span><strong>Run ID:</strong>{" "}<code>{r!.id}</code></span>
+                <span><strong>Method:</strong>{" " + measureText(r!)}</span>
+                <span><strong>Correctness:</strong>{" " + exactLabel(r!.exactPass)}</span>
+                <span><strong>Measured:</strong>{" " + r!.measuredDay}</span>
             </div>
         </div>
     </section>
@@ -253,8 +305,9 @@ const neighbours = detail !== undefined ? detail!.neighbours : undefined;
                     <tr><th scope="row">GPU</th><td><a class="b-cell-link" href={gpuHref(v!)}>{Catalog.gpuShortLabel(v!.hw)}</a><span if={v!.hw.gpuArch !== ""}>{" (" + v!.hw.gpuArch + ")"}</span></td></tr>
                     <tr><th scope="row">VRAM capacity</th><td>{Catalog.fmtVram(v!.hw.vramPerGpuMib, v!.hw.gpuCount) + (v!.hw.vramTotalMib > 0 ? " (" + Text.grouped(v!.hw.vramTotalMib) + " MiB)" : "")}</td></tr>
                     <tr><th scope="row">OS &amp; Backend</th><td><a class="b-cell-link" href={"/?os=" + Http.encode(v!.hw.os)} rel="nofollow">{v!.hw.os}</a><span if={v!.hw.osVersion !== ""}>{" (" + v!.hw.osVersion + ")"}</span>{" · "}<a class="b-cell-link" href={"/?backend=" + Http.encode(v!.hw.backend)} rel="nofollow">{v!.hw.backend}</a></td></tr>
-                    <tr><th scope="row">CPU</th><td>{r!.cpuModel !== "" ? r!.cpuModel : "Not recorded"}</td></tr>
-                    <tr><th scope="row">Host RAM</th><td>{r!.hostRamMib > 0 ? Catalog.fmtMib(r!.hostRamMib) : "Not recorded"}</td></tr>
+                    <tr if={r!.cpuModel !== ""}><th scope="row">CPU</th><td>{r!.cpuModel}</td></tr>
+                    <tr if={r!.hostRamMib > 0}><th scope="row">Host RAM</th><td>{Catalog.fmtMib(r!.hostRamMib)}</td></tr>
+                    <tr if={!hasHostHw}><th scope="row">Host CPU &amp; RAM</th><td class="muted">Not recorded in this run&apos;s telemetry</td></tr>
                     <tr if={r!.ramUsedMib > 0}><th scope="row">Host RAM used</th><td class="mono">{Catalog.fmtMib(r!.ramUsedMib)}</td></tr>
                     <tr if={r!.topology !== ""}><th scope="row">Topology</th><td>{r!.topology}</td></tr>
                     <tr>
@@ -264,8 +317,8 @@ const neighbours = detail !== undefined ? detail!.neighbours : undefined;
                                 <img if={r!.submitterAvatar !== ""} class="gb-avatar-xs" src={r!.submitterAvatar} alt={login} width="15" height="15"/>
                                 <span>{r!.submitter}</span>
                             </a>
-                            <span if={login === ""}>{r!.submitter !== "" ? r!.submitter : displaySourceText(r!)}</span>
-                            <a if={!isCircularSource(r!.sourceUrl)} href={r!.sourceUrl} rel="noopener nofollow" target="_blank">{" · " + displaySourceText(r!) + " ↗"}</a>
+                            <span if={login === ""}>{primarySourceLabel}</span>
+                            <a if={!isCircularSource(r!.sourceUrl)} href={r!.sourceUrl} rel="noopener nofollow" target="_blank">{" · " + distinctSourceLinkLabel(r!, primarySourceLabel) + " ↗"}</a>
                         </td>
                     </tr>
                     <tr if={condList.length > 0}>
@@ -279,11 +332,19 @@ const neighbours = detail !== undefined ? detail!.neighbours : undefined;
         </div>
     </section>
 
-    <section if={r!.command !== "" || r!.notes !== ""} class="ui-card b-section">
+    <section class="ui-card b-section">
         <div class="in">
-            <h2>Reproduce</h2>
-            <div if={r!.command !== ""} class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{r!.command}</code></pre></div>
-            <p if={r!.notes !== ""} class="b-notes">{r!.notes}</p>
+            <h2>Reproduce this run</h2>
+            <div if={r!.command !== ""} class="vb-repro-step">
+                <p class="vb-repro-label">1. Server launch command</p>
+                <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{r!.command}</code></pre></div>
+            </div>
+            <p if={r!.command === ""} class="hint">Server launch command was not recorded for this run. Start {v!.engine.name} serving {v!.model.name} on an OpenAI-compatible port, then run the client harness below.</p>
+            <div class="vb-repro-step">
+                <p class="vb-repro-label">{r!.command !== "" ? "2. Client benchmark harness" : "Client benchmark harness"}</p>
+                <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{clientCmd}</code></pre></div>
+            </div>
+            <p if={r!.notes !== ""} class="b-notes"><strong>Run notes:</strong>{" " + r!.notes}</p>
             <p if={r!.moderationNote !== ""} class="muted small"><strong>Moderation note:</strong> {r!.moderationNote}</p>
         </div>
     </section>

@@ -52,6 +52,7 @@ export type Filter = {
     os: string;
     backend: string;
     quant: string;
+    draft?: string;
     workload: string;
     concurrency: i64;
     source: string;
@@ -637,9 +638,58 @@ export function entityFilter(kind: string, key: string): Filter {
     return {
         q: "", model: kind === "model" ? key : "", engine: kind === "engine" ? key : "", versus: "",
         gpu: kind === "gpu" ? key : "", gpuCountMin: 0, vramMinGb: 0, vramMaxGb: 0,
-        os: "", backend: "", quant: "", workload: "", concurrency: 0, source: "", user: kind === "user" ? key : "",
+        os: "", backend: "", quant: "", draft: "", workload: "", concurrency: 0, source: "", user: kind === "user" ? key : "",
         verifiedOnly: false, exactOnly: false, allVersions: false, scope: "", track: "", engineKind: "", sort: "", view: "", all: false
     };
+}
+
+/** Whether a run uses speculative decoding / an external drafter. */
+export function hasDraft(draftMethod: string): bool {
+    const lo = draftMethod.trim().toLowerCase();
+    return lo !== "" && lo !== "none" && lo !== "auto" && lo !== "unknown";
+}
+
+/** Canonical quantization tier bucket for clean filter grouping while preserving exact raw quant strings on rows. */
+export function quantTier(raw: string): string {
+    const lo = raw.trim().toLowerCase();
+    if (lo === "" || lo === "unknown") { return "other"; }
+    if (lo.includes("exl3")) { return "exl3"; }
+    if (lo.includes("fp4") || lo.includes("nvfp4") || lo.includes("mxfp4") || lo.includes("mx4") || lo.includes("nv4")) { return "fp4"; }
+    if (lo.includes("fp8") || lo.includes("e4m3") || lo.includes("e5m2")) { return "fp8"; }
+    if (lo.includes("bf16") || lo.includes("fp16") || lo.includes("f16")) { return "fp16"; }
+    if (lo.includes("q2") || lo.includes("iq2") || lo.includes("q3") || lo.includes("iq3") || lo.includes("2-bit") || lo.includes("3-bit") || lo.includes("2.5bpw") || lo.includes("2.9bpw") || lo.includes("3.0bpw")) { return "lowbit"; }
+    if (lo.includes("q4") || lo.includes("iq4") || lo.includes("int4") || lo.includes("awq") || lo.includes("gptq") || lo.includes("4-bit") || lo.includes("4bit") || lo.includes("q5") || lo.includes("q6") || lo.includes("q8")) { return "q4"; }
+    return "other";
+}
+
+export function matchesQuantFilter(rawQuant: string, askedLo: string): bool {
+    if (askedLo === "") { return true; }
+    if (askedLo.startsWith("tier:")) {
+        return quantTier(rawQuant) === askedLo.withoutPrefix("tier:");
+    }
+    return rawQuant.toLowerCase() === askedLo;
+}
+
+export function matchesDraftFilter(draftMethod: string, askedLo: string): bool {
+    if (askedLo === "") { return true; }
+    if (askedLo === "none" || askedLo === "ar" || askedLo === "no-draft") { return !hasDraft(draftMethod); }
+    if (askedLo === "any" || askedLo === "draft" || askedLo === "drafter") { return hasDraft(draftMethod); }
+    const norm = draftMethod.trim().toLowerCase().replace("dflash2", "dflash 2");
+    return norm === askedLo || norm.includes(askedLo);
+}
+
+/** Canonical GPU family label for clean dropdown grouping while keeping every exact GPU slug intact. */
+export function gpuFamily(label: string): string {
+    const lo = label.toLowerCase();
+    if (lo.includes("rtx 50") || lo.includes("pro 6000") || lo.includes("b200") || lo.includes("b100") || lo.includes("gb10") || lo.includes("gb200") || lo.includes("blackwell")) {
+        return "NVIDIA Blackwell";
+    }
+    if (lo.includes("h100") || lo.includes("h200") || lo.includes("gh200")) { return "NVIDIA Hopper"; }
+    if (lo.includes("rtx 40") || lo.includes("l40") || lo.includes("ada") || lo.includes("rtx 6000 ada")) { return "NVIDIA Ada"; }
+    if (lo.includes("rtx 30") || lo.includes("a100") || lo.includes("a6000") || lo.includes("a40") || lo.includes("a10")) { return "NVIDIA Ampere"; }
+    if (lo.includes("apple") || lo.includes("m1") || lo.includes("m2") || lo.includes("m3") || lo.includes("m4") || lo.includes("m5")) { return "Apple Silicon"; }
+    if (lo.includes("amd") || lo.includes("radeon") || lo.includes("mi300") || lo.includes("mi325") || lo.includes("strix")) { return "AMD"; }
+    return "Other Hardware";
 }
 
 function entitySub(cat: Catalog, v: RunView, kind: string): string {
@@ -828,6 +878,7 @@ function filterRunsInternal(cat: Catalog, f: Filter, needSort: bool): Vec<RunVie
     const qLo = f.q.trim().toLowerCase();
     const userLo = f.user.trim().toLowerCase();
     const quantLo = f.quant.trim().toLowerCase();
+    const draftLo = (f.draft ?? "").trim().toLowerCase();
     const scopeLo = f.scope.trim().toLowerCase();
     const trackLo = f.track.trim().toLowerCase();
     const ekLo = f.engineKind.trim().toLowerCase();
@@ -870,7 +921,8 @@ function filterRunsInternal(cat: Catalog, f: Filter, needSort: bool): Vec<RunVie
         if (f.workload !== "" && !matchesWorkload(r.workload, f.workload)) { continue; }
         if (f.source !== "" && r.sourceKind !== f.source) { continue; }
         if (userLo !== "" && ir.userLo !== userLo) { continue; }
-        if (quantLo !== "" && ir.quantLo !== quantLo) { continue; }
+        if (quantLo !== "" && !matchesQuantFilter(r.quant, quantLo)) { continue; }
+        if (draftLo !== "" && !matchesDraftFilter(r.draftMethod, draftLo)) { continue; }
         if (ekLo !== "" && ir.engKind !== ekLo) { continue; }
         if (osLo !== "" && ir.osLo !== osLo) { continue; }
         if (backendLo !== "" && ir.backendLo !== backendLo) { continue; }

@@ -156,6 +156,30 @@ class BenchAnalytics extends HTMLElement {
         const form = e.target;
         if (form && form.classList && form.classList.contains("lb-filters")) stripEmpty(form);
       }, true);
+      // Responsive <details data-desktop-open>: expanded on desktop (>768px), collapsed on mobile (<=768px) unless toggled.
+      const syncDesktopOpen = () => {
+        const desktop = window.innerWidth > 768;
+        for (const el of document.querySelectorAll("details[data-desktop-open]")) {
+          if (el.getAttribute("data-user-toggled") === "1") continue;
+          if (desktop && !el.open) { el.open = true; }
+          else if (!desktop && el.open) { el.open = false; }
+        }
+      };
+      document.addEventListener("click", (e) => {
+        const sum = e.target && e.target.closest ? e.target.closest("details[data-desktop-open] > summary") : null;
+        if (sum && sum.parentElement) {
+          sum.parentElement.setAttribute("data-user-toggled", "1");
+        }
+      }, true);
+      window.addEventListener("resize", syncDesktopOpen);
+      let syncPending = false;
+      const obs = new MutationObserver(() => {
+        if (syncPending) return;
+        syncPending = true;
+        requestAnimationFrame(() => { syncPending = false; syncDesktopOpen(); });
+      });
+      obs.observe(document.body, { childList: true, subtree: true });
+      syncDesktopOpen();
     }
     if (this._bound || location.hostname !== "bench.vok.sh") return;
     this._bound = true;

@@ -1,7 +1,8 @@
 <!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script>
-// Home page (`/`): the LLM inference leaderboard, Throughput vs latency chart, and GPU × engine matrix.
+// Home page (`/`): Multi-domain benchmark hub strip (AI & LLM, Databases, Languages, Web) +
+// live LLM inference leaderboard, Throughput vs latency chart, and GPU × engine matrix.
 import * as Http from "vok/http";
 import * as Text from "vok/text";
 import * as Model from "@vok/model/model";
@@ -10,6 +11,7 @@ import * as Catalog from "../web/catalog_query.vok";
 import * as Ranking from "../web/ranking.vok";
 import * as Answers from "../web/answers.vok";
 import * as Input from "../web/input.vok";
+import * as Domains from "../web/domains.vok";
 import {hasActiveFilters} from "../web/format.vok";
 import * as RunBoards from "./RunBoards.vhtml";
 
@@ -17,12 +19,13 @@ export type Home = {
     meta: Catalog.CatalogMeta;
     f: Catalog.Filter;
     shown: Answers.Shown;
+    domains: Vec<Domains.DomainSummary>;
     notice: string;
     isDefaultPair: bool;
 };
 
-/** Loads the LLM leaderboard view. Without an active filter, opens on the neutral default pair:
- * the model and single GPU with the most engines ranked on one computer (newest run breaks ties). */
+/** Loads the home view. Without an active filter, shows the multi-domain hub strip above the neutral
+ * default LLM pair (model and single GPU with the most engines ranked on one computer). */
 export function load(context: Table.Context, request: Http.Request): Option<Home> {
     try { return loadHome(context, request); } catch (fault) { context.meter.fault.store(fault); return undefined; }
 }
@@ -43,10 +46,12 @@ function loadHome(context: Table.Context, request: Http.Request): Option<Home> t
         isDefaultPair = true;
     }
     f.user = "";
+    const domains = isDefaultPair && f.view === "" ? Domains.domainSummaries(context, cat) : [];
     return Option.some({
         meta: Catalog.catalogMeta(context, cat),
         f,
         shown: Answers.shown(context, cat, f, "/", ""),
+        domains,
         notice: Input.authNoticeMessage(q.get("auth_notice").trim()),
         isDefaultPair
     });
@@ -63,11 +68,40 @@ function pageHeading(f: Catalog.Filter): string {
     <template const={meta = h.meta}/>
     <div class="bench-hub lb-page">
         <div if={h.notice !== ""} class="b-callout" role="status"><p>{h.notice}</p></div>
+
+        <section if={h.domains.length > 1} class="vb-domains" aria-label="Benchmark domains">
+            <div class="vb-domain-grid">
+                <a each={d of h.domains} class={d.key === "llm" ? "vb-domain-card active" : "vb-domain-card"} href={d.href}>
+                    <div class="vb-domain-top">
+                        <strong>{d.title}</strong>
+                        <span class="vb-domain-count mono">{d.suitesCount}</span>
+                    </div>
+                    <div class="vb-domain-lead">{d.headline}</div>
+                    <div class="vb-domain-meta">{d.scope + (d.latestDay !== "" ? " · " + d.latestDay : "")}</div>
+                </a>
+            </div>
+            <nav class="vb-domain-pills" aria-label="Switch benchmark domain">
+                <a each={d of h.domains} class={d.key === "llm" ? "vb-dpill active" : "vb-dpill"} href={d.href}>
+                    <span>{d.shortTitle}</span>
+                    <span class="vb-dpill-n mono">{d.suitesCount}</span>
+                </a>
+                <a class="vb-dpill" href="/compare">Compare</a>
+            </nav>
+        </section>
+
         <header class="lb-head">
-            <h1>{pageHeading(h.f)}</h1>
-            <p class="lb-disclosure">
-                {"Run by the makers of "}<a href="https://vok.sh">Vok</a>{"; Vok is one of the engines. " + Text.grouped(meta.makersRuns) + " of " + Text.grouped(meta.totalRuns) + " runs are ours."}
-            </p>
+            <div class="lb-head-row">
+                <div>
+                    <h1>{pageHeading(h.f)}</h1>
+                    <p class="lb-disclosure">
+                        {"Run by the makers of "}<a href="https://vok.sh">Vok</a>{"; Vok is one of the engines. " + Text.grouped(meta.makersRuns) + " of " + Text.grouped(meta.totalRuns) + " LLM runs are ours."}
+                    </p>
+                </div>
+                <div class="lb-head-actions">
+                    <a class="ui-button sm" href="/compare">Compare engines</a>
+                    <a class="ui-button sm" href="/submit">Submit run</a>
+                </div>
+            </div>
         </header>
         {RunBoards.runs(meta, { f: h.f, base: "/", lock: "" }, h.shown)}
     </div>

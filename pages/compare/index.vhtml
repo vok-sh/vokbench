@@ -1,0 +1,170 @@
+<!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<script>
+// Dedicated side-by-side comparison workbench (`/compare`):
+// - Compare 2 to 4 LLM inference engines head-to-head across every shared workload on one (model, GPU)
+// - Direct jumps into every published Systems comparison suite (Databases, Languages, Web)
+import * as Http from "vok/http";
+import * as Pages from "@vok/app/pages";
+import * as Table from "@vok/app/table";
+import * as Catalog from "../../web/catalog_query.vok";
+import * as Answers from "../../web/answers.vok";
+import * as Domains from "../../web/domains.vok";
+
+export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
+
+type ComparePageData = {
+    cmp: Answers.MultiCompareView;
+    domains: Vec<Domains.DomainSummary>;
+};
+
+function loadCompare(c: Table.Context, req: Http.Request): Option<ComparePageData> {
+    try {
+        const q = Http.queryOf(req);
+        const cat = Catalog.loadCatalog(c);
+        const rawModel = q.get("model").trim().toLowerCase();
+        const rawGpu = q.get("gpu").trim().toLowerCase();
+        const rawEngines = q.get("engines").trim();
+        const rawDraft = q.get("draft").trim().toLowerCase();
+        const cmp = Answers.buildMultiCompare(cat, rawModel, rawGpu, rawEngines, rawDraft);
+        const domains = Domains.domainSummaries(c, cat).filter(d => d.key !== "llm");
+        return Option.some({ cmp, domains });
+    } catch (fault) {
+        c.meter.fault.store(fault);
+        return undefined;
+    }
+}
+
+function toggleEngineHref(cmp: Answers.MultiCompareView, slug: string): string {
+    const cur = cmp.selectedEngines.map(e => e.slug);
+    let next: Vec<string> = [];
+    if (cur.includes(slug)) {
+        next = cur.filter(s => s !== slug);
+    } else {
+        next = cur.length >= 4 ? [...cur.slice(1, 4), slug] : [...cur, slug];
+    }
+    let parts: Vec<string> = [
+        `model=${Http.encode(cmp.modelSlug)}`,
+        `gpu=${Http.encode(cmp.gpuSlug)}`
+    ];
+    if (next.length > 0) { parts.push(`engines=${Http.encode(next.join(","))}`); }
+    if (cmp.draft !== "") { parts.push(`draft=${Http.encode(cmp.draft)}`); }
+    return `/compare?${parts.join("&")}`;
+}
+
+function cleanGpuLbl(label: string): string {
+    return label.startsWith("NVIDIA ") ? label.slice(7) : label;
+}
+
+const data = loadCompare(context, request);
+</script>
+
+<title>{data !== undefined ? `Compare Engines · ${data!.cmp.modelName} · VokBench` : "Compare · VokBench"}</title>
+
+<div if={data !== undefined} class="bench-hub">
+    <template const={cmp = data!.cmp}/>
+    <header class="lb-head">
+        <div class="lb-head-row">
+            <div>
+                <h1>Side-by-side comparison</h1>
+                <p class="lb-disclosure">Compare up to four LLM inference engines across every shared workload on one model and GPU, or jump into Databases, Languages, and Web head-to-head suites.</p>
+            </div>
+            <div class="lb-head-actions">
+                <a class="ui-button sm" href={`/?model=${Http.encode(cmp.modelSlug)}&gpu=${Http.encode(cmp.gpuSlug)}`} rel="nofollow">Full leaderboard</a>
+                <button type="button" class="ui-button sm lb-copy-url" data-copy-url="" aria-label="Copy comparison link" title="Copy link">Copy link</button>
+            </div>
+        </div>
+    </header>
+
+    <form method="get" action="/compare" class="lb-filters" data-keep-scroll="" aria-label="Configure comparison">
+        <div class="lb-filter-row">
+            <label class="lb-f lb-f-model">
+                <span>Model</span>
+                <select name="model" data-send="">
+                    <option each={m of cmp.meta.models} value={m.slug} selected={m.slug === cmp.modelSlug}>{m.name}</option>
+                </select>
+            </label>
+            <label class="lb-f lb-f-gpu">
+                <span>GPU</span>
+                <select name="gpu" data-send="">
+                    <option each={g of cmp.meta.gpus} value={g.key} selected={g.key === cmp.gpuSlug}>{cleanGpuLbl(g.label)}</option>
+                </select>
+            </label>
+            <label class="lb-f lb-f-draft">
+                <span>Spec. decoding</span>
+                <select name="draft" data-send="">
+                    <option value="" selected={cmp.draft === ""}>All (AR + Draft)</option>
+                    <option value="none" selected={cmp.draft === "none"}>No draft (Pure AR)</option>
+                    <option value="any" selected={cmp.draft === "any"}>With drafter</option>
+                </select>
+            </label>
+            <div class="lb-f-actions">
+                <button type="submit" class="ui-button pri sm">Apply</button>
+            </div>
+        </div>
+    </form>
+
+    <div if={cmp.availableEngines.length > 0} class="lb-picks" aria-label="Toggle engines to compare">
+        <span class="small muted">Engines:</span>
+        <a each={eng of cmp.availableEngines} class={cmp.selectedEngines.some(s => s.slug === eng.slug) ? "lb-pick active" : "lb-pick"} href={toggleEngineHref(cmp, eng.slug)} rel="nofollow" data-keep-scroll="">{eng.name}</a>
+    </div>
+
+    <section if={cmp.rows.length === 0} class="ui-card b-empty b-section">
+        <h2>No comparable runs for this selection</h2>
+        <p class="hint">Choose another model, GPU, or speculative decoding filter to compare engines side by side.</p>
+        <p><a class="ui-button pri" href="/compare">Reset comparison</a></p>
+    </section>
+
+    <section if={cmp.rows.length > 0} class="b-section">
+        <div class="lb-matrix-head">
+            <h2>{cmp.modelName + " on " + cleanGpuLbl(cmp.gpuLabel)}</h2>
+            <span class="small muted">Bold marks the leading engine within each workload (≤2% ties share lead)</span>
+        </div>
+        <div class="lb-table-wrap scrollx">
+            <table class="lb-table lb-sticky-first" aria-label="Side-by-side LLM engine comparison">
+                <thead>
+                    <tr>
+                        <th scope="col">Workload</th>
+                        <th scope="col">Metric</th>
+                        <th each={eng of cmp.selectedEngines} scope="col" class="num">
+                            <a class="lb-th-sort" href={Catalog.entityHref("engine", eng.slug)}>{eng.name}</a>
+                            <span if={eng.version !== ""} class="lb-th-sub mono">{eng.version}</span>
+                        </th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr each={row of cmp.rows} class="lb-row">
+                        <th scope="row">
+                            <span class="lb-eng-name">{row.label}</span>
+                            <span if={!row.sameMachine} class="lb-wl-sub">Different machines</span>
+                        </th>
+                        <td class="small muted">{row.unit + " " + row.dir}</td>
+                        <td each={cell of row.cells} class={"num lb-mx-cell" + (cell.isBest ? " lb-tint-best" : "") + (cell.hasRun && !cell.ranked ? " lb-muted" : "")}>
+                            <a if={cell.hasRun} class="lb-mx-link" href={"/runs/" + cell.runId}>
+                                <strong class="mono">{cell.valueText}</strong>
+                                <span if={cell.ratioText !== ""} class="lb-mx-meta">{cell.ratioText}</span>
+                                <span if={cell.subText !== ""} class="lb-mx-meta mono">{cell.subText}</span>
+                                <span class="lb-mx-meta">{[cell.quant, cell.draft !== "none" ? cell.draft : "Pure AR", cell.exactPass > 0 ? "Pass" : ""].filter(s => s !== "").join(" · ")}</span>
+                            </a>
+                            <span if={!cell.hasRun} class="muted">—</span>
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    </section>
+
+    <section if={data!.domains.length > 0} class="b-section">
+        <h2>Systems &amp; runtime comparisons</h2>
+        <div class="vb-domain-grid">
+            <a each={d of data!.domains} class="vb-domain-card" href={d.href}>
+                <div class="vb-domain-top">
+                    <strong>{d.title}</strong>
+                    <span class="vb-domain-count mono">{d.suitesCount}</span>
+                </div>
+                <div class="vb-domain-lead">{d.headline}</div>
+                <div class="vb-domain-meta">{d.scope + (d.latestDay !== "" ? " · " + d.latestDay : "")}</div>
+            </a>
+        </div>
+    </section>
+</div>

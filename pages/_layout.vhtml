@@ -6,6 +6,7 @@ import {runtimeFor} from "../web/api_util.vok";
 import * as Visibility from "../web/visibility.vok";
 import {activeNavForPath, activeSubForPath} from "../components/BenchChrome.vhtml";
 import * as Comparisons from "../web/comparisons.vok";
+import * as Domains from "../web/domains.vok";
 
 const answered = context.meter.answer.load() !== undefined;
 const rt = runtimeFor(context)!;
@@ -16,8 +17,12 @@ const isMaker = viewer.maker;
 const activeNav = answered ? "" : activeNavForPath(request.path);
 const activeSub = answered ? "" : activeSubForPath(request.path);
 const compared: Vec<Comparisons.NavLink> = answered ? [] : Comparisons.menu(context)!;
+const domainHeld: Comparisons.Held = (!answered && (activeNav === "databases" || activeNav === "languages" || activeNav === "web"))
+    ? Comparisons.loadHeld(context)! : new Map();
+const domainSubs: Vec<Comparisons.NavLink> = (!answered && (activeNav === "databases" || activeNav === "languages" || activeNav === "web"))
+    ? Domains.subLinksForArea(activeNav, request.path, [], domainHeld) : [];
 const canonicalHref = !answered && request.path.includes("?") ? `${rt.auth.origin}${Http.pathOf(request)}` : "";
 </script>
 <link if={canonicalHref !== ""} rel="canonical" href={canonicalHref}/>
 
-<BenchChrome if={!answered} activeNav={activeNav} activeSub={activeSub} reqPath={request.path} user={user} isAdmin={isAdmin} isMaker={isMaker} compared={compared}><slot/></BenchChrome>
+<BenchChrome if={!answered} activeNav={activeNav} activeSub={activeSub} reqPath={request.path} user={user} isAdmin={isAdmin} isMaker={isMaker} compared={compared} domainSubs={domainSubs}><slot/></BenchChrome>

@@ -14,7 +14,7 @@ import {
 } from "./schema.vok";
 import {
     Catalog, CatalogMeta, EntityPage, Filter, RunView,
-    catalogMeta, engineBaseName, entityHref, entityPage, filterRuns, fmtTpsShort, fmtVram,
+    catalogMeta, engineBaseName, entityFilter, entityHref, entityPage, filterRuns, fmtTpsShort, fmtVram,
     gpuShortLabel, gpuSlug, loadCatalog
 } from "./catalog_query.vok";
 import {apart, computerOf, effortOf, sharedComputer, tableOf} from "./computers.vok";
@@ -322,13 +322,14 @@ export function paretoChart(rows: Vec<RunView>): Option<ParetoChart> {
             });
         }
         const draft = specDecodingLabel(firstRun.draftMethod);
-        const setup = [displayEngineVersion(firstRun.engineVersion), firstRun.quant, draft !== "none" ? draft : "", effortWords(firstRun, effort)].filter(w => w !== "").join(", ");
+        const cleanQuant = firstRun.quant.trim().toLowerCase() === "unknown" ? "" : firstRun.quant.trim();
+        const setup = [displayEngineVersion(firstRun.engineVersion), cleanQuant, draft !== "none" ? draft : "", effortWords(firstRun, false)].filter(w => w !== "").join(", ");
         const last = dots[dots.length - 1];
         lines.push({
             engineSlug: s.slug, engine: sorted[0].engine.name, setup, gap: s.gap, comparable: s.comparable,
             slot: COLORED.indexOf(s.slug) + 1,
             path: dots.map((d, i) => `${i === 0 ? "M" : "L"}${d.x} ${d.y}`).join(" "),
-            dots, labelX: last.x + 14, labelY: last.y
+            dots, labelX: Math.minI64(P_RIGHT + 10, last.x + 12), labelY: last.y
         });
     }
 
@@ -362,8 +363,8 @@ export function paretoChart(rows: Vec<RunView>): Option<ParetoChart> {
     lines.sort((a, b) => a.labelY < b.labelY);
     for (const i of range(1, lines.length)) {
         for (const j of range(0, i)) {
-            if (Math.absI64(lines[i].labelX - lines[j].labelX) < 84 && lines[i].labelY < lines[j].labelY + 15) {
-                lines[i].labelY = Math.minI64(P_BOTTOM - 6, lines[j].labelY + 15);
+            if (Math.absI64(lines[i].labelX - lines[j].labelX) < 96 && lines[i].labelY < lines[j].labelY + 18) {
+                lines[i].labelY = Math.minI64(P_BOTTOM - 6, lines[j].labelY + 18);
             }
         }
     }
@@ -611,4 +612,188 @@ function entityData(context: Table.Context, kind: string, key: string, asked: Fi
     else if (kind === "gpu") { f.gpu = entity!.key; }
     else { f.user = entity!.key; }
     return Option.some({ meta: catalogMeta(context, cat), entity: entity!, f, shown: shown(context, cat, f, entityHref(kind, entity!.key), kind) });
+}
+
+export type CompareCell = {
+    hasRun: bool;
+    runId: string;
+    valueText: string;
+    subText: string;
+    ratioText: string;
+    isBest: bool;
+    ranked: bool;
+    quant: string;
+    draft: string;
+    exactPass: i64;
+    day: string;
+    sourceKind: string;
+    attested: bool;
+};
+
+export type CompareWorkloadRow = {
+    workloadId: string;
+    label: string;
+    slots: i64;
+    unit: string;
+    dir: string;
+    measure: Measure;
+    sameMachine: bool;
+    cells: Vec<CompareCell>;
+};
+
+export type MultiCompareView = {
+    meta: CatalogMeta;
+    modelSlug: string;
+    modelName: string;
+    gpuSlug: string;
+    gpuLabel: string;
+    draft: string;
+    availableEngines: Vec<{ slug: string; name: string; }>;
+    selectedEngines: Vec<{ slug: string; name: string; version: string; }>;
+    rows: Vec<CompareWorkloadRow>;
+};
+
+/** Side-by-side 2-to-4 engine LLM comparison for `/compare?model=...&gpu=...&engines=a,b,c`. */
+export function buildMultiCompare(cat: Catalog, rawModel: string, rawGpu: string, rawEngines: string, rawDraft: string): MultiCompareView {
+    const def = widestPair(cat);
+    const modelSlug = rawModel !== "" ? rawModel : def.model;
+    const gpuKey = rawGpu !== "" ? rawGpu : def.gpu;
+    const draft = rawDraft.trim().toLowerCase();
+    const f: Filter = { ...entityFilter("", ""), model: modelSlug, gpu: gpuKey, draft };
+    const pool = comparable(cat, f).filter(v => v.run.status !== "flagged");
+
+    // Rank available engines on this (model, gpu) by coverage + ranked runs.
+    let engRanked = new Map<string, i64>();
+    let engTotal = new Map<string, i64>();
+    let engNames = new Map<string, string>();
+    let engVer = new Map<string, string>();
+    for (const v of pool) {
+        engNames.set(v.engine.slug, v.engine.name);
+        engTotal.set(v.engine.slug, (engTotal.get(v.engine.slug) ?? 0) + 1);
+        if (v.gap === "") { engRanked.set(v.engine.slug, (engRanked.get(v.engine.slug) ?? 0) + 1); }
+        const dv = displayEngineVersion(v.run.engineVersion);
+        if (dv !== "" && !engVer.has(v.engine.slug)) { engVer.set(v.engine.slug, dv); }
+    }
+    let availSlugs = [...engNames.keys()].toSorted((a, b) => {
+        const ar = engRanked.get(a) ?? 0; const br = engRanked.get(b) ?? 0;
+        if (ar !== br) { return ar > br; }
+        const at = engTotal.get(a) ?? 0; const bt = engTotal.get(b) ?? 0;
+        if (at !== bt) { return at > bt; }
+        return a < b;
+    });
+    const availableEngines = availSlugs.map(slug => ({ slug, name: engNames.get(slug) ?? slug }));
+
+    // Parse requested engines or pick top 3 available.
+    let chosen: Vec<string> = [];
+    if (rawEngines.trim() !== "") {
+        for (const part of rawEngines.split(",")) {
+            const s = part.trim().toLowerCase();
+            if (s !== "" && engNames.has(s) && !chosen.includes(s) && chosen.length < 4) { chosen.push(s); }
+        }
+    }
+    if (chosen.length === 0) {
+        chosen = availSlugs.slice(0, Math.minI64(4, availSlugs.length));
+    }
+    const selectedEngines = chosen.map(slug => ({
+        slug,
+        name: engNames.get(slug) ?? slug,
+        version: engVer.get(slug) ?? ""
+    }));
+
+    // Group runs by (workload, slots).
+    let groups = new Map<string, Vec<RunView>>();
+    for (const v of pool) {
+        if (!chosen.includes(v.engine.slug)) { continue; }
+        const gk = `${v.run.workload}|${v.run.slots}`;
+        let list = groups.get(gk) ?? [];
+        list.push(v);
+        groups.set(gk, list);
+    }
+
+    const wlOrder = workloads().map(w => w.id);
+    let keys = [...groups.keys()].toSorted((a, b) => {
+        const ap = a.split("|"); const bp = b.split("|");
+        const aw = wlOrder.indexOf(ap[0]); const bw = wlOrder.indexOf(bp[0]);
+        const ai = aw < 0 ? 999 : aw; const bi = bw < 0 ? 999 : bw;
+        if (ai !== bi) { return ai < bi; }
+        return a < b;
+    });
+
+    let rows: Vec<CompareWorkloadRow> = [];
+    for (const gk of keys) {
+        const list = groups.get(gk)!;
+        const first = list[0];
+        const measure = measureOf(first);
+        const computer = sharedComputer(list.map(v => v.run));
+        let byEng = new Map<string, RunView>();
+        for (const slug of chosen) {
+            const matching = list.filter(v => v.engine.slug === slug && valueOf(v, measure) > 0);
+            if (matching.length === 0) { continue; }
+            const sameComp = computer !== "" ? matching.filter(v => apart(v.run, computer) === "") : [];
+            const pickFrom = sameComp.length > 0 ? sameComp : matching;
+            const sorted = pickFrom.toSorted((p, q) => {
+                const pr = p.gap === ""; const qr = q.gap === "";
+                if (pr !== qr) { return pr; }
+                return better(valueOf(p, measure), valueOf(q, measure), measure);
+            });
+            byEng.set(slug, sorted[0]);
+        }
+        if (byEng.size() === 0) { continue; }
+        let bestVal: i64 = 0;
+        for (const v of byEng.values()) {
+            const val = valueOf(v, measure);
+            if (bestVal === 0 || better(val, bestVal, measure)) { bestVal = val; }
+        }
+        const cells = chosen.map((slug): CompareCell => {
+            const v = byEng.get(slug);
+            if (v === undefined) {
+                return {
+                    hasRun: false, runId: "", valueText: "—", subText: "", ratioText: "",
+                    isBest: false, ranked: false, quant: "", draft: "", exactPass: 0, day: "", sourceKind: "", attested: false
+                };
+            }
+            const r = v!.run;
+            const val = valueOf(v!, measure);
+            const isBest = bestVal > 0 && (val === bestVal || level(val, bestVal));
+            let ratioText = "";
+            if (bestVal > 0 && val > 0 && !isBest) {
+                const mult = measure === "first" ? f64(val) / f64(bestVal) : f64(bestVal) / f64(val);
+                ratioText = `${mult < 10.0 ? `${i64(Math.round(mult * 100.0)) / 100}.${i64(Math.round(mult * 100.0)) % 100 < 10 ? "0" : ""}${i64(Math.round(mult * 100.0)) % 100}` : `${i64(Math.round(mult))}`}× behind`;
+            } else if (isBest && byEng.size() > 1) {
+                ratioText = "Lead";
+            }
+            const valueText = measure === "first" ? `${val} ms` : `${fmtTpsShort(val)} tok/s`;
+            let subParts: Vec<string> = [];
+            if (measure === "all" && r.decodeSoloX10 > 0) { subParts.push(`${fmtTpsShort(r.decodeSoloX10)}/req`); }
+            if (r.ttftMs > 0 && measure !== "first") { subParts.push(`TTFT ${r.ttftMs}ms`); }
+            if (r.vramUsedMib > 0) { subParts.push(`${(r.vramUsedMib * 10 + 512) / 1024 / 10}.${((r.vramUsedMib * 10 + 512) / 1024) % 10} GiB`); }
+            return {
+                hasRun: true, runId: r.id, valueText, subText: subParts.join(" · "), ratioText,
+                isBest, ranked: v!.gap === "", quant: r.quant, draft: specDecodingLabel(r.draftMethod),
+                exactPass: r.exactPass, day: r.measuredDay, sourceKind: r.sourceKind, attested: r.attested
+            };
+        });
+        const unit = measure === "first" ? "TTFT (ms)" : measure === "read" ? "Prefill (tok/s)" : measure === "all" ? "Throughput (tok/s)" : "Decode (tok/s)";
+        const dir = measure === "first" ? "↓" : "↑";
+        const wlShort = workloadShort(first.run.workload);
+        const label = first.run.workload.startsWith("prefill-") || first.run.workload === "prefix-cache" ? wlShort : `${wlShort} · C=${first.run.slots}`;
+        rows.push({
+            workloadId: first.run.workload, label, slots: first.run.slots, unit, dir, measure,
+            sameMachine: computer !== "", cells
+        });
+    }
+
+    const mMeta = cat.models.get(modelSlug);
+    const gpuFacet = cat.meta.gpus.find(g => g.key === gpuKey);
+    return {
+        meta: cat.meta,
+        modelSlug,
+        modelName: mMeta !== undefined ? mMeta!.name : modelSlug,
+        gpuSlug: gpuKey,
+        gpuLabel: gpuFacet !== undefined ? gpuFacet!.label : gpuKey,
+        draft,
+        availableEngines,
+        selectedEngines,
+        rows
+    };
 }

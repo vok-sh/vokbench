@@ -69,7 +69,7 @@ export function revsHref(r: RunView): string {
 
 type FilterLink = {
     q?: string; model?: string; engine?: string; versus?: string; gpu?: string; multi?: i64; vram_min?: i64; vram_max?: i64; os?: string; backend?: string;
-    quant?: string; workload?: string; concurrency?: i64; source?: string; engine_kind?: string; verified?: i64; exact?: i64; versions?: string; scope?: string; track?: string; sort?: string; view?: string; all?: i64;
+    quant?: string; draft?: string; workload?: string; concurrency?: i64; source?: string; engine_kind?: string; verified?: i64; exact?: i64; versions?: string; scope?: string; track?: string; sort?: string; view?: string; all?: i64;
 };
 /** The address of X: what it asks for beyond what its page fixes. Never emits empty query keys. */
 export function filterHref(x: Asked): string {
@@ -77,7 +77,7 @@ export function filterHref(x: Asked): string {
     const q: FilterLink = {
         q: given(f.q), model: x.lock !== "model" ? given(f.model) : undefined, engine: x.lock !== "engine" ? given(f.engine) : undefined, versus: given(f.versus),
         gpu: x.lock !== "gpu" ? given(f.gpu) : undefined, multi: more(f.gpuCountMin, 1), vram_min: more(f.vramMinGb, 0), vram_max: more(f.vramMaxGb, 0),
-        os: given(f.os), backend: given(f.backend), quant: given(f.quant), workload: given(f.workload), concurrency: more(f.concurrency, 0), source: given(f.source), engine_kind: given(f.engineKind),
+        os: given(f.os), backend: given(f.backend), quant: given(f.quant), draft: given(f.draft ?? ""), workload: given(f.workload), concurrency: more(f.concurrency, 0), source: given(f.source), engine_kind: given(f.engineKind),
         verified: f.verifiedOnly ? 1 : undefined, exact: f.exactOnly ? 1 : undefined, versions: f.allVersions ? "all" : undefined,
         scope: given(f.scope), track: given(f.track), sort: given(f.sort), view: given(f.view),
         all: f.all ? 1 : undefined
@@ -109,7 +109,7 @@ export function memorySizes(): Vec<i64> { return [8, 12, 16, 24, 32, 48, 96, 128
 export function hasActiveFilters(x: Asked): bool {
     const f = x.f;
     return f.q !== "" || (f.model !== "" && x.lock !== "model") || (f.engine !== "" && x.lock !== "engine") || f.versus !== "" || (f.gpu !== "" && x.lock !== "gpu")
-        || f.gpuCountMin > 1 || f.vramMinGb > 0 || f.vramMaxGb > 0 || f.os !== "" || f.backend !== "" || f.quant !== "" || f.workload !== "" || f.concurrency > 0
+        || f.gpuCountMin > 1 || f.vramMinGb > 0 || f.vramMaxGb > 0 || f.os !== "" || f.backend !== "" || f.quant !== "" || (f.draft ?? "") !== "" || f.workload !== "" || f.concurrency > 0
         || f.source !== "" || f.verifiedOnly || f.exactOnly || f.allVersions || f.scope !== "" || f.track !== "" || f.engineKind !== "" || f.sort !== "" || f.all;
 }
 
@@ -125,10 +125,16 @@ function isHexCommit(s: string): bool {
     return true;
 }
 
-/** Concise release name for table rows; raw commit hashes stay in row details and the run page. */
+/** Concise release name for table rows; raw commit hashes and parenthesized hashes stay in row details and the run page. */
 export function displayEngineVersion(raw: string): string {
     let v = raw.trim();
-    if (v === "" || isHexCommit(v)) { return ""; }
+    const lo = v.toLowerCase();
+    if (v === "" || lo === "unknown" || isHexCommit(v)) { return ""; }
+    const paren = v.indexOf(" (");
+    if (paren > 0 && v.endsWith(")")) {
+        const inner = v.byteSlice(paren + 2, v.byteLength - 1).trim();
+        if (isHexCommit(inner)) { v = v.byteSlice(0, paren).trim(); }
+    }
     const plus = v.indexOf("+");
     if (plus > 0) { v = v.byteSlice(0, plus).trim(); }
     const at = v.indexOf("@");
@@ -138,7 +144,7 @@ export function displayEngineVersion(raw: string): string {
         const tail = v.byteSlice(sp + 1, v.byteLength).trim();
         if (isHexCommit(tail)) { v = v.byteSlice(0, sp).trim(); }
     }
-    return isHexCommit(v) ? "" : v;
+    return v.toLowerCase() === "unknown" || isHexCommit(v) ? "" : v;
 }
 
 export function provenanceBadgeClass(r: BenchRun): string {
@@ -166,16 +172,70 @@ export function provenanceBadgeLabel(r: BenchRun): string {
     return statusLabel(r.status);
 }
 
-/** Short badge explaining why a run is unranked, for dense table rows (full reason stays in tooltip). */
+/** Short badge explaining why a run is unranked, for dense table rows (full reason stays in drawer/run page). */
 export function gapBadgeLabel(v: RunView): string {
     if (v.gap === "") { return ""; }
     if (v.run.sourceKind === "curated") { return ""; }
-    if (v.gap.includes("another computer") || v.gap.includes("which computer") || v.gap.includes("No other engine")) {
-        return "Not comparable: other machine";
+    if (v.gap.includes("No other engine")) { return "Solo on machine"; }
+    if (v.gap.includes("another computer") || v.gap.includes("which computer")) {
+        return "Other machine";
     }
-    if (v.gap.includes("Restricted")) { return "Not comparable: restricted"; }
+    if (v.gap.includes("Restricted")) { return "Restricted"; }
     if (v.gap.includes("not measured with the signed tool")) { return "Unattested"; }
     return "Not ranked";
+}
+
+/** Plain-English explanation of a run's provenance badge for visible inline display (not hover-only). */
+export function provenanceExplanation(r: BenchRun): string {
+    if (r.sourceKind === "curated") {
+        return `Cited from ${r.sourceLabel !== "" ? r.sourceLabel : "an external public report"} (not locally attested; shown unranked for context).`;
+    }
+    if (!measuredByUs(r) && r.status === "verified") {
+        return "Independently repeated and verified by a third-party contributor outside the engine's makers.";
+    }
+    if (r.attested && measuredByUs(r)) {
+        return "Measured with the signed vok bench tool by the makers of Vok (live challenge + dynamic correctness gates + command recorded; labeled Lab, never Verified).";
+    }
+    if (r.attested) {
+        return "Submitted via the signed vok bench tool with GitHub identity, live challenge-response, and dynamic correctness verification.";
+    }
+    if (measuredByUs(r)) {
+        return "Pre-attestation internal lab measurement recorded by the makers of Vok; unranked until re-run with the signed tool.";
+    }
+    return "Community-submitted measurement; unranked until attested via vok bench.";
+}
+
+/** Exact client CLI command to reproduce and submit a matching benchmark run against a running OpenAI-compatible server. */
+export function clientReproCommand(v: RunView): string {
+    const r = v.run;
+    let port = "8000";
+    if (v.engine.slug === "llama.cpp" || v.engine.slug === "mlx") { port = "8080"; }
+    else if (v.engine.slug === "ollama") { port = "11434"; }
+    const cmd = r.command;
+    const pIdx = cmd.indexOf("--port ");
+    if (pIdx >= 0) {
+        const rest = cmd.byteSlice(pIdx + 7, cmd.byteLength).trim();
+        const tok = rest.split(" ")[0].trim();
+        if (tok.byteLength >= 2 && tok.byteLength <= 5) { port = tok; }
+    }
+    let parts: Vec<string> = [`vok bench run ai/endpoint -- --url http://127.0.0.1:${port}`];
+    if (r.slots > 1 || r.workload.startsWith("prefill-")) { parts.push("--suite full"); }
+    if (r.quant !== "" && r.quant.toLowerCase() !== "unknown") {
+        parts.push(r.quant.includes(" ") ? `--quant "${r.quant}"` : `--quant ${r.quant}`);
+    }
+    parts.push("--submit");
+    return parts.join(" ");
+}
+
+/** Extracts a structured "Range X to Y unit" variance string from run notes when present ("" if none). */
+export function extractVarianceNote(notes: string): string {
+    const at = notes.indexOf("Range ");
+    if (at < 0) { return ""; }
+    const tail = notes.byteSlice(at + 6, notes.byteLength);
+    const dot = tail.indexOf(". ");
+    const end = dot >= 0 ? dot : (tail.endsWith(".") ? tail.byteLength - 1 : Math.minI64(tail.byteLength, 48));
+    const slice = tail.byteSlice(0, end).trim();
+    return slice.includes(" to ") ? slice.replace(" to ", " – ") : "";
 }
 
 export function sourceTooltip(v: RunView): string {

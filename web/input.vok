@@ -133,7 +133,7 @@ function normalizeUserFilter(raw: string): string {
 type FilterWireQuery = {
     q: string; model: string; engine: string; versus: string; gpu: string;
     multi: i64; vram_min: i64; vram_max: i64;
-    os: string; backend: string; quant: string; workload: string; concurrency: i64;
+    os: string; backend: string; quant: string; draft: string; workload: string; concurrency: i64;
     source: string; user: string;
     verified: string; exact: string; versions: string;
     scope: string; track: string; engine_kind: string; sort: string; view: string; all: string;
@@ -143,7 +143,7 @@ type FilterWireQuery = {
 /** Whether Q has a filter of the LLM runs, of today or of an older page (`best`, `view`). */
 export function hasFilter(q: Http.Params): bool {
     const names = [
-        "q", "model", "engine", "versus", "gpu", "multi", "vram_min", "vram_max", "os", "backend", "quant", "workload", "concurrency", "source", "user",
+        "q", "model", "engine", "versus", "gpu", "multi", "vram_min", "vram_max", "os", "backend", "quant", "draft", "workload", "concurrency", "source", "user",
         "verified", "exact", "versions", "scope", "track", "best", "engine_kind", "sort", "view", "all"
     ];
     return names.some(name => hasQueryKey(q, name));
@@ -153,7 +153,7 @@ export function filterFromQuery(q: Http.Params, db: Data.Db): Filter {
     const raw = Pages.queried<FilterWireQuery>(q, {
         q: "", model: "", engine: "", versus: "", gpu: "",
         multi: 0, vram_min: 0, vram_max: 0,
-        os: "", backend: "", quant: "", workload: "", concurrency: 0,
+        os: "", backend: "", quant: "", draft: "", workload: "", concurrency: 0,
         source: "", user: "",
         verified: "", exact: "", versions: "",
         scope: "", track: "", engine_kind: "", sort: "", view: "", all: "",
@@ -189,6 +189,7 @@ export function filterFromQuery(q: Http.Params, db: Data.Db): Filter {
         os: raw.os.trim(),
         backend: raw.backend.trim(),
         quant: raw.quant.trim(),
+        draft: raw.draft.trim().toLowerCase(),
         workload: raw.workload.trim(),
         concurrency: raw.concurrency > 0 ? raw.concurrency : 0,
         source: raw.source.trim(),

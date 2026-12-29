@@ -24,7 +24,7 @@ const HOST = "vokbench.localhost";
 
 function verifyDesktop(b: mut Browser, shotDir: string, hasCompare: bool): void throws string {
     // 1. Verify every core route loads cleanly with zero horizontal overflow + VokBench brand logo loaded.
-    let paths = ["/", "/?view=pareto", "/?view=matrix", "/areas/database", "/llm", "/llm?model=qwen3.8-flash-next&gpu=nvidia-geforce-rtx-5090", "/llm?model=&gpu=", "/submit", "/methodology", "/models", "/engines", "/gpus", "/users", "/models/qwen4-35b-a3b", "/engines/vok", "/gpus/nvidia-geforce-rtx-5090", "/runs/cur-fs-q38fn-pro6000-c64"];
+    let paths = ["/", "/compare", "/?view=pareto", "/?view=matrix", "/areas/database", "/llm", "/llm?model=qwen3.8-flash-next&gpu=nvidia-geforce-rtx-5090", "/llm?model=&gpu=", "/submit", "/methodology", "/models", "/engines", "/gpus", "/users", "/models/qwen4-35b-a3b", "/engines/vok", "/gpus/nvidia-geforce-rtx-5090", "/runs/cur-fs-q38fn-pro6000-c64"];
     if (hasCompare) {
         paths.push("/compare/databases");
         paths.push("/databases/clickbench?mode=first");
@@ -107,6 +107,19 @@ function verifyDesktop(b: mut Browser, shotDir: string, hasCompare: bool): void 
                 try { sys.replaceFile(`${shotDir}/desk-lang-langarena-best.png`, b.screenshot()); } catch {}
             }
         }
+        if (shotDir !== "" && ["/", "/compare", "/submit", "/methodology", "/runs/cur-fs-q38fn-pro6000-c64"].includes(path)) {
+            Task.sleep(120);
+            const tag = path === "/" ? "home" : (path.startsWith("/runs/") ? "run" : path.withoutPrefix("/").replaceAll("/", "-"));
+            try { sys.replaceFile(`${shotDir}/desk-${tag}.png`, b.screenshot()); } catch {}
+        }
+        if (path === "/compare") {
+            b.require("document.body.innerText.includes('Side-by-side comparison')");
+        }
+        if (path === "/runs/cur-fs-q38fn-pro6000-c64") {
+            b.require("!!document.querySelector('a[href=\"/api/v1/runs/cur-fs-q38fn-pro6000-c64\"]')");
+            b.require("!!document.querySelector('a[href=\"/api/v1/runs/cur-fs-q38fn-pro6000-c64/document\"]')");
+            b.require("document.body.innerText.includes('vok bench run ai/endpoint')");
+        }
         if (shotDir !== "" && ["/databases/kv", "/databases/search", "/databases/pgbench", "/languages/tasks", "/web/http", "/web/frameworks"].includes(path)) {
             Task.sleep(120);
             const tag = path.withoutPrefix("/").replaceAll("/", "-");
@@ -167,9 +180,11 @@ function verifyDesktop(b: mut Browser, shotDir: string, hasCompare: bool): void 
     b.until("document.body.innerText.includes('Models measured in ≤24 GB VRAM')", 10000);
     b.goto(`http://${HOST}/?view=pareto&model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-5090`);
     b.until("document.querySelectorAll('.lb-pareto-svg .c-dot').length >= 2", 10000);
+    if (shotDir !== "") { Task.sleep(120); try { sys.replaceFile(`${shotDir}/desk-pareto.png`, b.screenshot()); } catch {} }
     b.goto(`http://${HOST}/?view=matrix&model=qwen4-35b-a3b`);
     b.until("document.querySelectorAll('.lb-matrix tbody tr').length >= 2", 10000);
     b.require("document.documentElement.scrollWidth <= window.innerWidth + 2");
+    if (shotDir !== "") { Task.sleep(120); try { sys.replaceFile(`${shotDir}/desk-matrix.png`, b.screenshot()); } catch {} }
     console.log("quick picks, pareto, and matrix ok");
 
     // No link of the header lies under the buttons beside it.
@@ -181,10 +196,15 @@ function verifyDesktop(b: mut Browser, shotDir: string, hasCompare: bool): void 
 function auditMobileViewport(b: mut Browser, label: string, shotDir: string, hasCompare: bool): Vec<string> throws string {
     let routes = [
         { path: "/", slug: "home" },
+        { path: "/compare", slug: "compare" },
+        { path: "/?view=matrix&model=qwen4-35b-a3b", slug: "matrix" },
+        { path: "/?view=pareto&model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-5090", slug: "pareto" },
         { path: "/llm", slug: "llm" },
         { path: "/submit", slug: "submit" },
         { path: "/methodology", slug: "methodology" },
         { path: "/models", slug: "models" },
+        { path: "/engines", slug: "engines" },
+        { path: "/gpus", slug: "gpus" },
         { path: "/models/qwen4-35b-a3b", slug: "model" },
         { path: "/engines/flashspec", slug: "engine" },
         { path: "/gpus/nvidia-geforce-rtx-5090", slug: "gpu" },
@@ -222,7 +242,7 @@ function auditMobileViewport(b: mut Browser, label: string, shotDir: string, has
             const bodySW = document.body.scrollWidth;
             const offenders = [];
             for (const el of document.querySelectorAll('*')) {
-                if (el.closest('.scrollx > *, .ui-code pre > *, .gb-links > *, .gb-subnav > *, .lb-picks > *')) continue;
+                if (el.closest('.scrollx > *, .ui-code pre > *, .gb-links > *, .gb-subnav > *, .lb-picks > *, .vb-domain-pills > *, .vb-meth-toc > *, .vb-view-bar > *')) continue;
                 const st = getComputedStyle(el);
                 if (st.display === 'none' || st.visibility === 'hidden') continue;
                 const r = el.getBoundingClientRect();
@@ -267,7 +287,35 @@ function auditMobileViewport(b: mut Browser, label: string, shotDir: string, has
                     moved: Math.round(after - before)
                 });
             }
-            return JSON.stringify({ vw, htmlOv, bodyOv, docSW, bodySW, hdrSticky, hdrH, hdrRows, offenders, smallInputs, scrollables });
+            const smallFonts = [];
+            for (const el of document.querySelectorAll('a, button, span, td, th, p, li, label, summary, dt, dd, strong, code, text')) {
+                const st = getComputedStyle(el);
+                if (st.display === 'none' || st.visibility === 'hidden') continue;
+                const r = el.getBoundingClientRect();
+                if (r.width === 0 || r.height === 0) continue;
+                const txt = (el.textContent || '').trim();
+                if (!txt) continue;
+                const fs = parseFloat(st.fontSize || '0');
+                if (fs > 0 && fs < 11.8) {
+                    smallFonts.push({ tag: el.tagName.toLowerCase(), cls: (el.className && typeof el.className === 'string' ? el.className : '').slice(0, 30), fs: Math.round(fs * 10) / 10 });
+                    if (smallFonts.length >= 6) break;
+                }
+            }
+            const smallTargets = [];
+            for (const el of document.querySelectorAll('a, button, summary, select, input:not([type=hidden]), textarea')) {
+                if (el.closest('p, li, .b-notes, .lb-disclosure, .lb-table-note, .lb-group-quant, svg')) continue;
+                const st = getComputedStyle(el);
+                if (st.display === 'none' || st.visibility === 'hidden') continue;
+                const r = el.getBoundingClientRect();
+                if (r.width === 0 || r.height === 0) continue;
+                if (r.height < 43.5) {
+                    smallTargets.push({ tag: el.tagName.toLowerCase(), cls: (el.className && typeof el.className === 'string' ? el.className : '').slice(0, 30), h: Math.round(r.height), w: Math.round(r.width) });
+                    if (smallTargets.length >= 8) break;
+                }
+            }
+            const firstRow = document.querySelector('.lb-table tbody tr.lb-row');
+            const firstRowY = firstRow ? Math.round(firstRow.getBoundingClientRect().top) : -1;
+            return JSON.stringify({ vw, htmlOv, bodyOv, docSW, bodySW, hdrSticky, hdrH, hdrRows, offenders, smallInputs, smallFonts, smallTargets, firstRowY, scrollables });
         })()`;
         const raw = b.eval(reportJs).valueOr(Json.string("{}")).text();
         console.log(`[${label}] ${rt.path} -> ${raw}`);
@@ -289,6 +337,18 @@ function auditMobileViewport(b: mut Browser, label: string, shotDir: string, has
         }
         if (j.field("smallInputs").list().length > 0) {
             issues.push(`${label} ${rt.path}: inputs with font-size < 16px (triggers iOS zoom): ${JsonMod.encode(j.field("smallInputs"))}`);
+        }
+        if (j.field("smallFonts").list().length > 0) {
+            issues.push(`${label} ${rt.path}: text below 12px floor: ${JsonMod.encode(j.field("smallFonts"))}`);
+        }
+        if (label === "mob390" && j.field("smallTargets").list().length > 0) {
+            issues.push(`${label} ${rt.path}: touch targets < 44px: ${JsonMod.encode(j.field("smallTargets"))}`);
+        }
+        if (label === "mob390" && (rt.path === "/" || rt.path === "/models/qwen4-35b-a3b")) {
+            const fy = j.field("firstRowY").integerOr(-1);
+            if (fy > 520) {
+                issues.push(`${label} ${rt.path}: first benchmark row pushed too far down (y=${fy}px > 520px)`);
+            }
         }
         if (j.field("hdrRows").integerOr(1) > 1) {
             issues.push(`${label} ${rt.path}: the menu button is below the logo`);

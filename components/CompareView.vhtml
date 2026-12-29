@@ -33,9 +33,27 @@ function summaryCols(p: AreaPage): Vec<BenchKit.Col> {
         { key: "version", label: p.versionHead, wide: p.area === "languages" }
     ];
     for (const [i, h] of p.summaryHeads.entries()) {
-        cols.push({ key: `s${i}`, label: h, num: true });
+        const dir = h.includes("Wins") || h.includes("req/s") || h.includes("tps") || h.includes("ops/s") ? "↑ higher"
+            : h.includes("Geomean") || h.includes("(s)") || h.includes("(ms)") || h.includes("RSS") ? "↓ lower" : "";
+        cols.push({ key: `s${i}`, label: h, unit: dir !== "" ? dir : undefined, num: true });
     }
     return cols;
+}
+function suiteTakeaway(p: AreaPage): string {
+    if (p.summaryRows.length < 2 || p.summaryHeads.length === 0) { return ""; }
+    const lead = p.summaryRows[0];
+    const next = p.summaryRows[1];
+    const leadVal = lead.cells.length > 0 ? lead.cells[0].text : "";
+    const nextVal = next.cells.length > 0 ? next.cells[0].text : "";
+    const lastIdx = lead.cells.length - 1;
+    const winsHead = p.summaryHeads.length > lastIdx ? p.summaryHeads[lastIdx] : "";
+    const winsPart = winsHead.startsWith("Wins") && lead.cells[lastIdx].text !== "" && lead.cells[lastIdx].text !== "not ranked"
+        ? ` (${lead.cells[lastIdx].text} wins)` : "";
+    if (leadVal === "" || nextVal === "" || nextVal === "not ranked") { return ""; }
+    return `${lead.name} leads ${p.summaryHeads[0]} at ${leadVal}${winsPart}; ${next.name} follows at ${nextVal}.`;
+}
+function setupParts(setup: string): Vec<string> {
+    return setup.split("·").map(s => s.trim()).filter(s => s !== "");
 }
 function summaryRows(p: AreaPage): Vec<BenchKit.Row> {
     return p.summaryRows.map((row, idx): BenchKit.Row => {
@@ -242,13 +260,35 @@ function lineTitle(row: ItemRow): string { return row.unit === "" ? row.title : 
 </template>
 
 <template fn="areaPage(p: AreaPage)" export>
+    <template const={takeaway = suiteTakeaway(p)}/>
     <div class="bench-hub">
-        <template if={p.tabs.length > 1}>{BenchKit.subnav(areaTabs(p), p.slug, "Suites")}</template>
-        {BenchKit.pageHead(p.title, p.setup, "")}
+        <header class="lb-head vb-suite-head">
+            <div class="lb-head-row">
+                <div>
+                    <h1>{p.title}</h1>
+                    <div class="vb-meta-strip">
+                        <span class="b-pill b-src-internal">Lab · Same machine</span>
+                        <span each={part of setupParts(p.setup)} class="vb-meta-chip">{part}</span>
+                    </div>
+                </div>
+                <div class="lb-head-actions">
+                    <a class="ui-button sm" href="/methodology#comparisons">Methodology</a>
+                    <a class="ui-button sm" href="/submit#systems">Submit / Run</a>
+                </div>
+            </div>
+            <p if={takeaway !== ""} class="vb-takeaway">{takeaway}</p>
+            <details if={p.command !== ""} class="vb-repro-top">
+                <summary class="ui-button sm">Reproduce command</summary>
+                <div class="vb-repro-panel">
+                    <p if={p.repeatNote !== ""} class="hint">{p.repeatNote}</p>
+                    <div class="lb-drawer-cmd"><code class="mono">{p.command}</code><button type="button" class="ui-button sm lb-copy-inline" data-copy-prev="">Copy</button></div>
+                </div>
+            </details>
+        </header>
 
         <div if={p.switches.length > 0 || p.expandAllHref !== ""} class="lb-matrix-head">
             <template if={p.switches.length > 0}>{BenchKit.switchBar(switchTabs(p), activeSwitchKey(p), p.switchLabel)}</template>
-            <a if={p.expandAllHref !== ""} class="small" href={p.expandAllHref} rel={p.expandAllHref.includes("?") ? "nofollow" : ""} data-keep-scroll="">{p.expandAllLabel}</a>
+            <a if={p.expandAllHref !== ""} class="ui-button sm" href={p.expandAllHref} rel={p.expandAllHref.includes("?") ? "nofollow" : ""} data-keep-scroll="">{p.expandAllLabel}</a>
         </div>
 
         <section class="c-part">
@@ -258,7 +298,17 @@ function lineTitle(row: ItemRow): string { return row.unit === "" ? row.title : 
         <section if={p.matrixRows.length > 0} class="c-part">
             <div class="lb-matrix-head">
                 <h2>{p.matrixTitle}</h2>
-                <span class="small muted">{`Tint vs best: 1.00× best · ≤1.25× · ≤2× · ≤4× · >4×${p.matrixRatioTip !== "" ? ` · ${p.matrixRatioTip}` : ""}`}</span>
+                <details class="vb-legend-fold">
+                    <summary class="ui-button sm">Color scale &amp; legend</summary>
+                    <div class="vb-legend-body">
+                        <span class="vb-swatch lb-tint-best">1.00× best</span>
+                        <span class="vb-swatch lb-tint-near">≤1.25×</span>
+                        <span class="vb-swatch lb-tint-mid">≤2×</span>
+                        <span class="vb-swatch lb-tint-slow">≤4×</span>
+                        <span class="vb-swatch lb-tint-worse">&gt;4×</span>
+                        <span if={p.matrixRatioTip !== ""} class="muted">{p.matrixRatioTip}</span>
+                    </div>
+                </details>
             </div>
             {BenchKit.dataTable(matrixCols(p), matrixRows(p), p.matrixTitle)}
         </section>
@@ -266,15 +316,25 @@ function lineTitle(row: ItemRow): string { return row.unit === "" ? row.title : 
         <section if={p.groups.length > 0} class="c-part">
             <div class="lb-matrix-head">
                 <h2>{p.matrixTitle}</h2>
-                <span class="small muted">Click a group to open its programs · Tint vs best: 1.00× best · ≤1.25× · ≤2× · ≤4× · &gt;4×</span>
+                <details class="vb-legend-fold">
+                    <summary class="ui-button sm">Color scale &amp; legend</summary>
+                    <div class="vb-legend-body">
+                        <span class="vb-swatch lb-tint-best">1.00× best</span>
+                        <span class="vb-swatch lb-tint-near">≤1.25×</span>
+                        <span class="vb-swatch lb-tint-mid">≤2×</span>
+                        <span class="vb-swatch lb-tint-slow">≤4×</span>
+                        <span class="vb-swatch lb-tint-worse">&gt;4×</span>
+                        <span class="muted">Tap any group row to open its individual programs</span>
+                    </div>
+                </details>
             </div>
             {BenchKit.dataTable(groupCols(p), groupRows(p), p.matrixTitle)}
         </section>
 
         <section class="c-part">
-            <h2>Notes</h2>
+            <h2>Methodology &amp; caveats</h2>
             <ul><li each={note of p.notes}>{note}</li></ul>
-            <p class="hint"><a href="/methodology">Methodology</a></p>
+            <p class="hint"><a href="/methodology">Full methodology &amp; ranking rules →</a></p>
             <details if={p.command !== ""} class="c-command">
                 <summary>Repeat command</summary>
                 <p if={p.repeatNote !== ""} class="hint">{p.repeatNote}</p>

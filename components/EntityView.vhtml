@@ -20,12 +20,24 @@ function eyebrowCount(kind: string, rows: Vec<EntityRow>): string {
     }
     return `${Text.grouped(rows.length)} ${rows.length === 1 ? kindLabel(kind, false) : kindLabel(kind, true)}`;
 }
+function entitySubmitLabel(kind: string): string {
+    if (kind === "model") { return "Benchmark this model"; }
+    if (kind === "engine") { return "Benchmark this engine"; }
+    if (kind === "gpu") { return "Submit run on this GPU"; }
+    return "Submit a run";
+}
+
+function metaSummaryLabel(kind: string, hasTradeoffs: bool): string {
+    if (hasTradeoffs) { return "Specs, coverage & trade-offs"; }
+    if (kind === "user") { return "Contributor profile & coverage"; }
+    return "Specs & coverage";
+}
 </script>
 
 <template fn="notFoundSection(eyebrow: string, heading: string, detail: string)" export>
     <section class="ui-card b-auth-card b-empty">
         <div class="in">
-            <p class="b-eyebrow">{eyebrow}</p>
+            <p class="small muted mono">{eyebrow}</p>
             <h1 class="b-auth-h1">{heading}</h1>
             <p class="hint">{detail}</p>
             <div class="b-submit-actions b-center-actions">
@@ -38,9 +50,10 @@ function eyebrowCount(kind: string, rows: Vec<EntityRow>): string {
 <template fn="entityBody(meta: CatalogMeta, e: EntityPage, f: Filter, answers: Shown)" export>
     <template const={s = e.stats}/>
     <template const={eng = e.engine}/>
+    <template const={hasMeta = e.facts.length > 0 || s.runs > 0 || eng !== undefined}/>
     <div class="bench-hub">
         <nav class="b-crumbs" aria-label="Breadcrumb">
-            <a href="/">LLM</a>{" / "}
+            <a href="/">AI &amp; LLM</a>{" / "}
             <a href={"/" + kindPath(e.kind)}>{kindLabel(e.kind, true)}</a>{" / "}
             <span>{e.title}</span>
         </nav>
@@ -51,42 +64,43 @@ function eyebrowCount(kind: string, rows: Vec<EntityRow>): string {
                     <div class="b-entity-id">
                         <img if={e.avatar !== ""} class="b-entity-avatar" src={e.avatar} alt={e.title} width="56" height="56"/>
                         <div>
-                            <p class="b-eyebrow">{kindLabel(e.kind, false)}</p>
                             <h1>{e.title}</h1>
                             <p if={s.runs > 0} class="b-lede">{plural(s.runs, "run") + " (latest versions) · " + coverage(e.kind, s) + (s.lastDay !== "" ? " · latest " + s.lastDay : "")}</p>
                             <p if={s.runs === 0} class="b-lede">No runs recorded yet.</p>
                         </div>
                     </div>
                     <div class="b-hero-actions">
-                        <a each={l of e.links} class="ui-button" href={l.href} target={l.href.startsWith("http") ? "_blank" : ""} rel={l.href.startsWith("http") ? "noopener" : ""}>{l.label + (l.href.startsWith("http") ? " ↗" : "")}</a>
+                        <a class="ui-button pri sm" href="/submit">{entitySubmitLabel(e.kind)}</a>
+                        <a each={l of e.links} class="ui-button sm" href={l.href} target={l.href.startsWith("http") ? "_blank" : ""} rel={l.href.startsWith("http") ? "noopener" : ""}>{l.label + (l.href.startsWith("http") ? " ↗" : "")}</a>
                     </div>
                 </div>
+            </div>
+        </section>
 
+        <details if={hasMeta} class="ui-card b-section vb-entity-meta" data-desktop-open="">
+            <summary class="vb-entity-meta-btn">{metaSummaryLabel(e.kind, eng !== undefined)}</summary>
+            <div class="in vb-entity-meta-body">
                 <dl if={e.facts.length > 0} class="b-facts">
                     <div each={fa of e.facts}><dt>{fa.label}</dt><dd>{fa.value}</dd></div>
                 </dl>
-            </div>
-        </section>
 
-        <section if={s.runs > 0} class="ui-card b-section">
-            <div class="in b-facets">
-                <div if={e.kind !== "model"}>{Conditions.facetGroup("model", s.models)}</div>
-                <div if={e.kind !== "engine"}>{Conditions.facetGroup("engine", s.engines)}</div>
-                <div if={e.kind !== "gpu"}>{Conditions.facetGroup("gpu", s.gpus)}</div>
-                <div if={e.kind !== "user" && s.users.length > 0}>{Conditions.facetGroup("user", s.users)}</div>
-            </div>
-        </section>
+                <div if={s.runs > 0} class="b-facets">
+                    <div if={e.kind !== "model"}>{Conditions.facetGroup("model", s.models)}</div>
+                    <div if={e.kind !== "engine"}>{Conditions.facetGroup("engine", s.engines)}</div>
+                    <div if={e.kind !== "gpu"}>{Conditions.facetGroup("gpu", s.gpus)}</div>
+                    <div if={e.kind !== "user" && s.users.length > 0}>{Conditions.facetGroup("user", s.users)}</div>
+                </div>
 
-        <section if={eng !== undefined} class="ui-card b-section">
-            <div class="in">
-                <h2>{e.title + " — strengths and trade-offs"}</h2>
-                <p class="hint">Editorial notes maintained by VokBench contributors (not a benchmark measurement).</p>
-                {Conditions.tradeoffs(lines(eng!.pros), lines(eng!.cons))}
-                <div if={eng!.installCmd !== ""} class="b-adv-cmd">
-                    <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{eng!.installCmd}</code></pre></div>
+                <div if={eng !== undefined} class="vb-entity-tradeoffs">
+                    <h2>{e.title + " — strengths and trade-offs"}</h2>
+                    <p class="hint">Editorial notes maintained by VokBench contributors (not a benchmark measurement).</p>
+                    {Conditions.tradeoffs(lines(eng!.pros), lines(eng!.cons))}
+                    <div if={eng!.installCmd !== ""} class="b-adv-cmd">
+                        <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{eng!.installCmd}</code></pre></div>
+                    </div>
                 </div>
             </div>
-        </section>
+        </details>
 
         {RunBoards.runs(meta, { f, base: entityHref(e.kind, e.key), lock: e.kind }, answers)}
     </div>
@@ -97,9 +111,12 @@ function eyebrowCount(kind: string, rows: Vec<EntityRow>): string {
         <section class="b-hero">
             <div class="b-hero-top">
                 <div>
-                    <p class="b-eyebrow">{eyebrowCount(kind, rows)}</p>
                     <h1>{kindLabel(kind, true)}</h1>
-                    <p class="b-lede">{indexLede(kind)}</p>
+                    <p class="b-lede">{indexLede(kind) + " · " + eyebrowCount(kind, rows)}</p>
+                </div>
+                <div class="b-hero-actions">
+                    <a class="ui-button pri sm" href="/submit">Submit run</a>
+                    <a class="ui-button sm" href="/compare">Compare engines</a>
                 </div>
             </div>
         </section>

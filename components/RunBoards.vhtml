@@ -1,8 +1,11 @@
 <!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script>
-// Unified LLM leaderboard views: one-row filter bar, quick picks, dense single-line table,
-// Throughput vs latency Pareto chart + table, GPU × engine pivot matrix, and head-to-head table.
+// Unified LLM leaderboard views:
+// - Responsive filter bar with canonical GPU/Quant grouping + first-class Speculative Decoding filter
+// - Metric-honest sub-tables (Single-Request Decode, Concurrent/Batched Throughput, Prompt Prefill)
+// - Zero-data-loss 2-tier mobile cards, tap-accessible Trust legend, transparent contender toggle
+// - Throughput vs latency Pareto chart + table, GPU × engine pivot matrix, and head-to-head view
 import * as Http from "vok/http";
 import * as Text from "vok/text";
 import {
@@ -10,15 +13,14 @@ import {
     conditionLabel, parseConditions
 } from "../web/schema.vok";
 import {
-    Filter, RunView, CatalogMeta, entityHref, fmtTpsShort, fmtTokPerWShort, fmtVramGb, fmtCtxShort,
-    gpuShortLabel, gpuSlug, userHandle
+    Filter, RunView, CatalogMeta, Facet, entityHref, fmtTpsShort, fmtTokPerWShort, fmtVramGb, fmtCtxShort,
+    gpuShortLabel, gpuSlug, userHandle, gpuFamily, quantTier, hasDraft
 } from "../web/catalog_query.vok";
-import {effortOf} from "../web/computers.vok";
 import {UnifiedRow, UnifiedTable, valueOf} from "../web/ranking.vok";
 import {
     Asked, osOptions, backendOptions, displaySourceText, displayEngineVersion, filterHref, sortHref,
     hasActiveFilters, hiddenChoices, memorySizes, plural, runHref,
-    provenanceBadgeClass, provenanceBadgeLabel, gapBadgeLabel, sourceTooltip
+    provenanceBadgeClass, provenanceBadgeLabel, gapBadgeLabel, sourceTooltip, extractVarianceNote
 } from "../web/format.vok";
 import {
     Choice, Match, MatrixView, ParetoChart, ParetoDot, Shown, Tick,
@@ -29,15 +31,16 @@ import * as BenchKit from "./BenchKit.vhtml";
 const MAX_TABLE_ROWS: i64 = 30;
 
 const TIP_RANK = "Rank: same-machine rank within model, GPU, workload, and concurrency. Engines within 2% share a rank.";
-const TIP_DECODE = "Decode (tok/s per request): output tokens of one request per second after its first token (excludes TTFT for C=1; mean per-request tok/s = Throughput / Concurrency over wall time for C>1).";
-const TIP_THROUGHPUT = "Throughput (tok/s, all requests): total output tokens of all concurrent requests per second (end-to-end wall time, including TTFT).";
-const TIP_TTFT = "TTFT (ms): time to first token in milliseconds, from request start to first output token.";
-const TIP_PREFILL = "Prefill (tok/s): prompt processing rate in tokens/s, excluding cached prefix tokens: (prompt_tokens - cached_tokens) / TTFT.";
+const TIP_DECODE = "Decode (tok/s per request) — higher is better. Output tokens per second for one request after first token (C=1) or mean per-request wall-time rate (C>1).";
+const TIP_THROUGHPUT = "Throughput (tok/s, all requests) — higher is better. Total output tokens of all concurrent requests per second over end-to-end wall time.";
+const TIP_TTFT = "TTFT (ms) — lower is better. Time to first token in milliseconds from request send to first streamed token.";
+const TIP_PREFILL = "Prefill (tok/s) — higher is better. Prompt processing rate in tokens/s excluding cached prefix tokens.";
+const TIP_CORRECT = "Correctness: dynamic arithmetic, JSON schema, and needle-in-a-haystack verification gate.";
 const TIP_QUANT = "Quantization: weight quantization format (e.g. NVFP4, MXFP4, FP8, Q4_K_M).";
 const TIP_SPEC = "Speculative decoding: drafting method (DFlash 2, MTP, n-gram, or none).";
-const TIP_VRAM = "VRAM (GiB): measured peak GPU VRAM used in GiB (vram_used_mib / 1024).";
-const TIP_EFF = "Efficiency (tok/s/W): tokens per second per watt.";
-const TIP_SOURCE = "Verified = independently repeated/verified; Reproducible = signed vok bench run with command and log; Lab = measured by makers of Vok; Cited = quoted from external source.";
+const TIP_VRAM = "VRAM (GiB) — lower is better. Measured peak GPU VRAM used in GiB.";
+const TIP_EFF = "Efficiency (tok/s/W) — higher is better. Tokens per second per watt.";
+const TIP_SOURCE = "Provenance: Verified = third-party repeated; Reproducible = signed vok bench run with command and log; Lab = measured by makers of Vok; Cited = external report.";
 
 function workloadCategories(): Vec<{ id: string; label: string; }> {
     return [
@@ -55,6 +58,50 @@ function workloadCategories(): Vec<{ id: string; label: string; }> {
 
 function isKnownCategory(id: string): bool {
     return workloadCategories().some(c => c.id === id);
+}
+
+function draftOptions(): Vec<{ value: string; label: string; }> {
+    return [
+        { value: "none", label: "No draft (Pure AR)" },
+        { value: "any", label: "With drafter (Speculative)" },
+        { value: "dflash 2", label: "DFlash 2" },
+        { value: "mtp", label: "MTP" },
+        { value: "n-gram", label: "n-gram" }
+    ];
+}
+
+function quantTierOptions(): Vec<{ value: string; label: string; }> {
+    return [
+        { value: "tier:fp4", label: "All FP4 / NVFP4 / MXFP4" },
+        { value: "tier:q4", label: "All INT4 / Q4 / GGUF" },
+        { value: "tier:fp8", label: "All FP8" },
+        { value: "tier:fp16", label: "All BF16 / FP16" },
+        { value: "tier:exl3", label: "All EXL3" },
+        { value: "tier:lowbit", label: "All 2–3 bit" }
+    ];
+}
+
+function gpuGroups(gpus: Vec<Facet>): Vec<{ family: string; items: Vec<Facet>; }> {
+    const order = ["NVIDIA Blackwell", "NVIDIA Hopper", "NVIDIA Ada", "NVIDIA Ampere", "Apple Silicon", "AMD", "Other Hardware"];
+    let buckets = new Map<string, Vec<Facet>>();
+    for (const g of gpus) {
+        const fam = gpuFamily(g.label);
+        let list = buckets.get(fam) ?? [];
+        list.push(g);
+        buckets.set(fam, list);
+    }
+    let out: Vec<{ family: string; items: Vec<Facet>; }> = [];
+    for (const fam of order) {
+        const items = buckets.get(fam);
+        if (items !== undefined && items!.length > 0) {
+            out.push({ family: fam, items: items! });
+        }
+    }
+    return out;
+}
+
+function cleanGpuOptionLabel(label: string): string {
+    return label.startsWith("NVIDIA ") ? label.slice(7) : label;
 }
 
 function sortArrow(active: string, col: string): string {
@@ -78,7 +125,11 @@ function workSummary(v: RunView): string {
     return r.wallMs > 0 ? `${count} in ${seconds(r.wallMs)} s` : `${count} (wall time not stored)`;
 }
 
+type FamilyKind = "solo" | "batched" | "prefill" | "flat";
+
 type TableCols = {
+    family: FamilyKind;
+    showSolo: bool;
     showAgg: bool;
     showTtft: bool;
     showPrefill: bool;
@@ -87,9 +138,9 @@ type TableCols = {
     span: i64;
 };
 
-type GroupBanner = { title: string; meta: string; quantNote: string; };
+type GroupBanner = { title: string; meta: string; mixedDraft: bool; mixedQuant: string; };
 
-function visibleCols(rows: Vec<UnifiedRow>, activeSort: string): TableCols {
+function colsForFamily(family: FamilyKind, rows: Vec<UnifiedRow>, activeSort: string): TableCols {
     const n = rows.length;
     let cAgg: i64 = 0; let cTtft: i64 = 0; let cPrefill: i64 = 0; let cVram: i64 = 0; let cEff: i64 = 0;
     for (const r of rows) {
@@ -101,19 +152,21 @@ function visibleCols(rows: Vec<UnifiedRow>, activeSort: string): TableCols {
         if (run.tokPerWX10 > 0) { cEff += 1; }
     }
     const atLeastHalf = (cnt: i64): bool => n > 0 && cnt * 2 >= n;
-    const showAgg = activeSort === "agg" || atLeastHalf(cAgg);
-    const showTtft = activeSort === "ttft" || atLeastHalf(cTtft);
-    const showPrefill = activeSort === "prefill" || atLeastHalf(cPrefill);
-    const showVram = activeSort === "vram" || atLeastHalf(cVram);
-    const showEff = activeSort === "tok_per_w" || atLeastHalf(cEff);
-    // Base columns: Rank, Engine, Workload, Decode, Quantization, Spec. decoding, Source, Date = 8
+    let showSolo = family === "solo" || family === "batched" || family === "flat";
+    let showAgg = family === "batched" || (family === "flat" && (activeSort === "agg" || atLeastHalf(cAgg)));
+    let showPrefill = family === "prefill" || (family === "flat" && (activeSort === "prefill" || atLeastHalf(cPrefill)));
+    let showTtft = family === "prefill" || activeSort === "ttft" || atLeastHalf(cTtft) || cTtft > 0;
+    let showVram = activeSort === "vram" || atLeastHalf(cVram);
+    let showEff = activeSort === "tok_per_w" || atLeastHalf(cEff);
+    // Base columns: Rank, Engine, Workload, Correctness, Quantization, Spec. decoding, Source, Date = 8
     let span: i64 = 8;
+    if (showSolo) { span += 1; }
     if (showAgg) { span += 1; }
     if (showTtft) { span += 1; }
     if (showPrefill) { span += 1; }
     if (showVram) { span += 1; }
     if (showEff) { span += 1; }
-    return { showAgg, showTtft, showPrefill, showVram, showEff, span };
+    return { family, showSolo, showAgg, showTtft, showPrefill, showVram, showEff, span };
 }
 
 function groupBannerAt(rows: Vec<UnifiedRow>, startIdx: i64, t: UnifiedTable): GroupBanner {
@@ -122,6 +175,8 @@ function groupBannerAt(rows: Vec<UnifiedRow>, startIdx: i64, t: UnifiedTable): G
     const fr = fv.run;
     let quants: Vec<string> = [];
     let qSet = new Set<string>();
+    let anyDraft = false;
+    let anyNoDraft = false;
     let count: i64 = 0;
     for (const i of range(startIdx, rows.length)) {
         if (i > startIdx && rows[i].groupStart) { break; }
@@ -129,18 +184,15 @@ function groupBannerAt(rows: Vec<UnifiedRow>, startIdx: i64, t: UnifiedTable): G
         if (r.workload !== fr.workload || r.slots !== fr.slots || r.modelSlug !== fr.modelSlug || r.hardwareSlug !== fr.hardwareSlug) { break; }
         count += 1;
         if (r.quant !== "" && !qSet.has(r.quant)) { qSet.add(r.quant); quants.push(r.quant); }
+        if (hasDraft(r.draftMethod)) { anyDraft = true; } else { anyNoDraft = true; }
     }
     let titleParts: Vec<string> = [workloadCell(fv)];
     if (t.hasMultiModel) { titleParts.push(fv.model.name); }
     if (t.hasMultiGpu) { titleParts.push(gpuShortLabel(fv.hw)); }
     const engTotal = first.groupSize > count ? first.groupSize : count;
-    const rankBy = first.measure === "read" ? " · ranked by Prefill (tok/s)"
-        : first.measure === "all" ? " · ranked by Throughput (tok/s)"
-        : first.measure === "first" ? " · ranked by TTFT (ms)"
-        : "";
-    const meta = `${rankBy} · ${plural(engTotal, "engine")} ranked on one machine`;
-    const quantNote = quants.length > 1 ? `· Mixed quantizations (${quants.join(", ")})` : "";
-    return { title: titleParts.join(" · "), meta, quantNote };
+    const meta = `${plural(engTotal, "engine")} ranked on one machine`;
+    const mixedQuant = quants.length > 1 ? `Mixed quant (${quants.length})` : "";
+    return { title: titleParts.join(" · "), meta, mixedDraft: anyDraft && anyNoDraft, mixedQuant };
 }
 
 function isGroupStart(rows: Vec<UnifiedRow>, idx: i64): bool {
@@ -155,6 +207,101 @@ function workloadCell(v: RunView): string {
     const sh = workloadShort(v.run.workload);
     if (v.run.workload.startsWith("prefill-") || v.run.workload === "prefix-cache") { return sh; }
     return `${sh} · C=${v.run.slots}`;
+}
+
+function heroMetricText(row: UnifiedRow, cols: TableCols): { value: string; unit: string; pct: i64; isBest: bool; } {
+    const r = row.view.run;
+    if (cols.family === "prefill" || (cols.family === "flat" && row.measure === "read")) {
+        return { value: fmtTpsShort(r.prefillX10), unit: "tok/s prefill", pct: r.prefillX10 > 0 ? row.width : 0, isBest: row.place === 1 };
+    }
+    if (cols.family === "batched" || (cols.family === "flat" && row.measure === "all" && r.slots > 1)) {
+        return { value: fmtTpsShort(r.decodeAggX10), unit: `tok/s (C=${r.slots})`, pct: r.decodeAggX10 > 0 ? row.width : 0, isBest: row.place === 1 };
+    }
+    if (row.measure === "first" && r.ttftMs > 0) {
+        return { value: `${Text.grouped(r.ttftMs)}`, unit: "ms TTFT", pct: 0, isBest: row.place === 1 };
+    }
+    return { value: fmtTpsShort(r.decodeSoloX10), unit: "tok/s", pct: r.decodeSoloX10 > 0 ? row.width : 0, isBest: row.place === 1 };
+}
+
+type PairHighlight = { label: string; value: string; unit: string; engine: string; sub: string; href: string; };
+
+function pairHighlights(t: UnifiedTable): Vec<PairHighlight> {
+    const all = [...t.ranked, ...t.unranked];
+    if (all.length === 0) { return []; }
+    let bestSolo: Option<UnifiedRow> = undefined;
+    let bestAgg: Option<UnifiedRow> = undefined;
+    let bestPre: Option<UnifiedRow> = undefined;
+    let bestTtft: Option<UnifiedRow> = undefined;
+    let bestEff: Option<UnifiedRow> = undefined;
+    const betterCand = (cand: UnifiedRow, cur: Option<UnifiedRow>, val: i64, curVal: i64, lower: bool): bool => {
+        if (val <= 0) { return false; }
+        if (cur === undefined) { return true; }
+        if (cand.ranked !== cur!.ranked) { return cand.ranked; }
+        return lower ? val < curVal : val > curVal;
+    };
+    for (const row of all) {
+        const r = row.view.run;
+        if (r.slots === 1 && betterCand(row, bestSolo, r.decodeSoloX10, bestSolo !== undefined ? bestSolo!.view.run.decodeSoloX10 : 0, false)) { bestSolo = row; }
+        if (r.slots > 1 && betterCand(row, bestAgg, r.decodeAggX10, bestAgg !== undefined ? bestAgg!.view.run.decodeAggX10 : 0, false)) { bestAgg = row; }
+        if (betterCand(row, bestPre, r.prefillX10, bestPre !== undefined ? bestPre!.view.run.prefillX10 : 0, false)) { bestPre = row; }
+        if (r.slots === 1 && betterCand(row, bestTtft, r.ttftMs, bestTtft !== undefined ? bestTtft!.view.run.ttftMs : 0, true)) { bestTtft = row; }
+        if (betterCand(row, bestEff, r.tokPerWX10, bestEff !== undefined ? bestEff!.view.run.tokPerWX10 : 0, false)) { bestEff = row; }
+    }
+    let out: Vec<PairHighlight> = [];
+    if (bestSolo !== undefined) {
+        const v = bestSolo!.view; const sp = specDecodingLabel(v.run.draftMethod);
+        out.push({ label: "Top single-request decode", value: fmtTpsShort(v.run.decodeSoloX10), unit: "tok/s", engine: v.engine.name, sub: `${workloadShort(v.run.workload)}${sp !== "none" ? ` · ${sp}` : " · Pure AR"}`, href: runHref(v.run) });
+    }
+    if (bestAgg !== undefined) {
+        const v = bestAgg!.view;
+        out.push({ label: "Peak batched throughput", value: fmtTpsShort(v.run.decodeAggX10), unit: "tok/s", engine: v.engine.name, sub: `C=${v.run.slots} (${fmtTpsShort(v.run.decodeSoloX10)}/req)`, href: runHref(v.run) });
+    }
+    if (bestPre !== undefined) {
+        const v = bestPre!.view;
+        out.push({ label: "Peak prompt prefill", value: fmtTpsShort(v.run.prefillX10), unit: "tok/s", engine: v.engine.name, sub: workloadShort(v.run.workload), href: runHref(v.run) });
+    }
+    if (bestTtft !== undefined) {
+        const v = bestTtft!.view;
+        out.push({ label: "Lowest TTFT (C=1)", value: Text.grouped(v.run.ttftMs), unit: "ms", engine: v.engine.name, sub: workloadShort(v.run.workload), href: runHref(v.run) });
+    }
+    if (bestEff !== undefined) {
+        const v = bestEff!.view;
+        out.push({ label: "Best power efficiency", value: fmtTokPerWShort(v.run.tokPerWX10), unit: "tok/s/W", engine: v.engine.name, sub: `C=${v.run.slots}${v.run.watts > 0 ? ` · ${v.run.watts}W` : ""}`, href: runHref(v.run) });
+    }
+    return out;
+}
+
+function hiddenContenderNames(t: UnifiedTable, shownIds: Set<string>): string {
+    let names: Vec<string> = [];
+    for (const row of t.unranked) {
+        if (shownIds.has(row.view.run.id)) { continue; }
+        const n = row.view.engine.name;
+        if (!names.includes(n)) { names.push(n); }
+        if (names.length >= 3) { break; }
+    }
+    return names.join(", ");
+}
+
+function activeFilterSummary(meta: CatalogMeta, x: Asked): string {
+    const f = x.f;
+    let parts: Vec<string> = [];
+    if (f.model !== "" && x.lock !== "model") {
+        const m = meta.models.find(e => e.slug === f.model);
+        parts.push(m !== undefined ? m!.name : f.model);
+    }
+    if (f.gpu !== "" && x.lock !== "gpu") {
+        const g = meta.gpus.find(e => e.key === f.gpu);
+        parts.push(g !== undefined ? cleanGpuOptionLabel(g!.label) : f.gpu);
+    }
+    if (f.workload !== "") { parts.push(workloadLabel(f.workload)); }
+    if (f.concurrency > 0) { parts.push(`C=${f.concurrency}`); }
+    const dr = (f.draft ?? "").trim();
+    if (dr === "none") { parts.push("Pure AR"); }
+    else if (dr === "any") { parts.push("With drafter"); }
+    else if (dr !== "") { parts.push(dr); }
+    if (f.quant !== "") { parts.push(f.quant.startsWith("tier:") ? f.quant.withoutPrefix("tier:").toUpperCase() : f.quant); }
+    if (f.vramMaxGb > 0) { parts.push(`≤${f.vramMaxGb} GB`); }
+    return parts.length > 0 ? parts.join(" · ") : "All models & GPUs";
 }
 
 function unitOf(m: Match): string {
@@ -196,21 +343,32 @@ function chartTicks(list: Vec<Tick>): Vec<BenchKit.ChartTick> {
     return list.map((t): BenchKit.ChartTick => ({ at: t.at, text: t.text }));
 }
 function paretoSeries(p: ParetoChart): Vec<BenchKit.ChartSeries> {
-    return p.lines.map((l): BenchKit.ChartSeries => ({
-        name: l.engine, setup: l.setup, slot: l.slot, dashed: !l.comparable,
-        dashedNote: "dashed: not comparable",
-        path: l.path, labelX: l.labelX, labelY: l.labelY,
-        points: l.dots.map((d): BenchKit.ChartPoint => ({
-            x: d.x, y: d.y, label: `C=${d.slots}`, title: paretoDotTitle(l.engine, d),
-            href: runHref(d.view.run), frontier: d.frontier
-        }))
-    }));
+    return p.lines.map((l): BenchKit.ChartSeries => {
+        let lastLabeledX: i64 = -9999;
+        let lastLabeledY: i64 = -9999;
+        let pts: Vec<BenchKit.ChartPoint> = [];
+        for (const [di, d] of l.dots.entries()) {
+            const isEdge = di === 0 || di === l.dots.length - 1 || d.frontier;
+            const farEnough = Math.absI64(d.x - lastLabeledX) >= 28 || Math.absI64(d.y - lastLabeledY) >= 20;
+            const showLbl = isEdge || farEnough;
+            if (showLbl) { lastLabeledX = d.x; lastLabeledY = d.y; }
+            pts.push({
+                x: d.x, y: d.y, label: showLbl ? `C=${d.slots}` : "", title: paretoDotTitle(l.engine, d),
+                href: runHref(d.view.run), frontier: d.frontier
+            });
+        }
+        return {
+            name: l.engine, setup: l.setup, slot: l.slot, dashed: !l.comparable,
+            dashedNote: "dashed: not comparable",
+            path: l.path, labelX: l.labelX, labelY: l.labelY, points: pts
+        };
+    });
 }
 function matrixMetricTabs(x: Asked): Vec<BenchKit.Tab> {
     return [
-        { key: "solo", label: "Decode (tok/s per request)", href: filterHref({ ...x, f: { ...x.f, view: "matrix", sort: "solo" } }) },
-        { key: "agg", label: "Throughput (tok/s, all requests)", href: filterHref({ ...x, f: { ...x.f, view: "matrix", sort: "agg" } }) },
-        { key: "prefill", label: "Prefill (tok/s)", href: filterHref({ ...x, f: { ...x.f, view: "matrix", sort: "prefill" } }) }
+        { key: "solo", label: "Decode (tok/s per request ↑)", href: filterHref({ ...x, f: { ...x.f, view: "matrix", sort: "solo" } }) },
+        { key: "agg", label: "Throughput (tok/s, all requests ↑)", href: filterHref({ ...x, f: { ...x.f, view: "matrix", sort: "agg" } }) },
+        { key: "prefill", label: "Prefill (tok/s ↑)", href: filterHref({ ...x, f: { ...x.f, view: "matrix", sort: "prefill" } }) }
     ];
 }
 function rowDetailMeta(v: RunView, cols: TableCols): string {
@@ -230,9 +388,47 @@ function rowDetailMeta(v: RunView, cols: TableCols): string {
     if (eff !== "") { parts.push(eff); }
     const ws = workSummary(v);
     if (ws !== "") { parts.push(ws); }
+    const vr = extractVarianceNote(r.notes);
+    if (vr !== "") { parts.push(`Range: ${vr}`); }
     return parts.join(" · ");
 }
+
+function quickPickHref(f: Filter, model: string, gpu: string): string {
+    if (f.view === "matrix") {
+        return `/?view=matrix&model=${Http.encode(model)}`;
+    }
+    if (f.view === "pareto") {
+        return `/?view=pareto&model=${Http.encode(model)}&gpu=${Http.encode(gpu)}`;
+    }
+    return `/?model=${Http.encode(model)}&gpu=${Http.encode(gpu)}`;
+}
+
+function familyTitle(family: FamilyKind): string {
+    if (family === "batched") { return "Concurrent & batched serving (C > 1)"; }
+    if (family === "prefill") { return "Prompt processing & prefix cache (Prefill)"; }
+    return "Single-request decode (C = 1)";
+}
+
+function rowMatchesFamily(row: UnifiedRow, family: FamilyKind): bool {
+    if (family === "solo") { return row.measure === "one"; }
+    if (family === "batched") { return row.measure === "all"; }
+    if (family === "prefill") { return row.measure === "read" || row.measure === "first"; }
+    return true;
+}
 </script>
+
+<template fn="trustLegend()">
+    <details class="vb-legend-fold">
+        <summary class="ui-button sm">Provenance legend</summary>
+        <div class="vb-legend-body">
+            <span><span class="b-pill b-verified">Verified</span> Third-party independently repeated</span>
+            <span><span class="b-pill b-attested">Reproducible</span> Signed <code>vok bench</code> run with command &amp; correctness gates</span>
+            <span><span class="b-pill b-src-internal">Lab</span> Measured by the makers of Vok (never labeled Verified)</span>
+            <span><span class="b-pill b-gap">Unattested</span> Recorded before signed CLI; unranked below divider</span>
+            <span><span class="b-pill b-src-curated">Cited</span> External public report with link; never ranked locally</span>
+        </div>
+    </details>
+</template>
 
 <template fn="denseRow(row: UnifiedRow, t: UnifiedTable, cols: TableCols, activeSort: string, isFirstRow: bool, showModelSub: bool, showGpuSub: bool)">
     <template const={v = row.view}/>
@@ -241,9 +437,10 @@ function rowDetailMeta(v: RunView, cols: TableCols): string {
     <template const={conds = parseConditions(r.conditions)}/>
     <template const={spec = specDecodingLabel(r.draftMethod)}/>
     <template const={verLabel = displayEngineVersion(r.engineVersion)}/>
-    <template const={showSoloBar = activeSort !== "" ? (activeSort === "solo" && r.decodeSoloX10 > 0) : (row.measure === "one" && r.decodeSoloX10 > 0)}/>
-    <template const={showAggBar = activeSort !== "" ? (activeSort === "agg" && r.slots > 1 && r.decodeAggX10 > 0) : (row.measure === "all" && r.decodeAggX10 > 0)}/>
-    <template const={showPreBar = activeSort !== "" ? (activeSort === "prefill" && r.prefillX10 > 0) : (row.measure === "read" && r.prefillX10 > 0)}/>
+    <template const={hero = heroMetricText(row, cols)}/>
+    <template const={showSoloBar = cols.family === "solo" ? (r.decodeSoloX10 > 0) : (activeSort === "solo" && r.decodeSoloX10 > 0)}/>
+    <template const={showAggBar = cols.family === "batched" ? (r.slots > 1 && r.decodeAggX10 > 0) : (activeSort === "agg" && r.slots > 1 && r.decodeAggX10 > 0)}/>
+    <template const={showPreBar = cols.family === "prefill" ? (r.prefillX10 > 0) : (activeSort === "prefill" && r.prefillX10 > 0)}/>
     <template const={isLead = activeSort === "" ? row.place === 1 : isFirstRow}/>
     <tr data-k={r.id} class={row.ranked ? "lb-row" : "lb-row lb-muted"}>
         <td class={row.place === 1 ? "lb-rank lb-best" : "lb-rank"} title={row.ranked ? `Rank #${row.place} of ${row.groupSize} on same machine` : v.gap}>{row.place > 0 ? string(row.place) : "—"}</td>
@@ -251,6 +448,10 @@ function rowDetailMeta(v: RunView, cols: TableCols): string {
             <div class="lb-eng-line">
                 <a class="lb-eng-name" href={entityHref("engine", v.engine.slug)}>{v.engine.name}</a>
                 <span if={verLabel !== ""} class="lb-ver mono" title={r.engineVersion}>{verLabel}</span>
+                <span class="lb-phone-hero mono">
+                    <strong class={hero.isBest ? "lb-best" : ""}>{hero.value}</strong>
+                    <span class="lb-phone-unit">{hero.unit}</span>
+                </span>
                 <details class="lb-exp">
                     <summary aria-label={"Details for " + v.engine.name + (r.engineVersion !== "" ? " " + r.engineVersion : "")} title="Command, version, and metrics">▸</summary>
                     <div class="lb-drawer">
@@ -260,7 +461,7 @@ function rowDetailMeta(v: RunView, cols: TableCols): string {
                         <p if={r.notes !== ""} class="lb-drawer-notes">{r.notes}</p>
                         <div if={r.command !== ""} class="lb-drawer-cmd"><code class="mono">{r.command}</code><button type="button" class="ui-button sm lb-copy-inline" data-copy-prev="">Copy</button></div>
                         <div class="lb-drawer-links">
-                            <a href={runHref(r)}>Run details →</a>
+                            <a href={runHref(r)}>Run proof &amp; JSON →</a>
                             <a if={r.sourceKind === "curated" && r.sourceUrl !== ""} href={r.sourceUrl} target="_blank" rel="noopener nofollow">{displaySourceText(r) + " ↗"}</a>
                             <a if={userHandle(r) !== ""} href={entityHref("user", userHandle(r))}>{"@" + userHandle(r)}</a>
                         </div>
@@ -268,35 +469,44 @@ function rowDetailMeta(v: RunView, cols: TableCols): string {
                 </details>
             </div>
             <div class="lb-phone-sub">
-                <span>{workloadCell(v)}</span>
-                <span if={r.quant !== ""}>{" · " + r.quant}</span>
-                <span if={spec !== "none"}>{" · " + spec}</span>
-                <span if={r.vramUsedMib > 0}>{" · " + fmtVramGb(r.vramUsedMib) + " GiB"}</span>
-                <span>{" · "}<a href={runHref(r)}>{r.measuredDay !== "" ? r.measuredDay : "run"}</a></span>
+                <span class={provenanceBadgeClass(r)}>{provenanceBadgeLabel(r)}</span>
+                <span if={r.attested && measuredByUs(r)} class="b-pill b-src-internal">Lab</span>
+                <span if={gapLbl !== ""} class="b-pill b-gap" title={v.gap.includes("another computer") ? "Not comparable: other machine — " + v.gap : v.gap}>{gapLbl}</span>
+                <span class="vb-mchip">{workloadCell(v)}</span>
+                <span if={cols.family === "batched" && r.decodeSoloX10 > 0} class="vb-mchip mono">{fmtTpsShort(r.decodeSoloX10) + "/req"}</span>
+                <span if={r.ttftMs > 0} class="vb-mchip mono">{"TTFT " + Text.grouped(r.ttftMs) + "ms"}</span>
+                <span if={r.quant !== ""} class="vb-mchip mono">{r.quant}</span>
+                <span class="vb-mchip">{spec !== "none" ? spec : "Pure AR"}</span>
+                <span if={r.vramUsedMib > 0} class="vb-mchip mono">{fmtVramGb(r.vramUsedMib) + " GiB"}</span>
+                <span if={r.tokPerWX10 > 0} class="vb-mchip mono">{fmtTokPerWShort(r.tokPerWX10) + " tok/s/W"}</span>
+                <span if={r.exactPass > 0} class="vb-mchip vb-pass">Pass</span>
+                <a class="vb-mchip vb-mdate mono" href={runHref(r)}>{r.measuredDay !== "" ? r.measuredDay : "Proof →"}</a>
             </div>
         </th>
         <td class="lb-wl c-wide">
             <span>{workloadCell(v)}</span>
-            <span if={!cols.showPrefill && row.measure === "read" && r.prefillX10 > 0} class="lb-wl-sub mono">{"Prefill: " + fmtTpsShort(r.prefillX10) + " tok/s"}</span>
-            <span if={!cols.showAgg && row.measure === "all" && r.slots > 1 && r.decodeAggX10 > 0} class="lb-wl-sub mono">{"Throughput: " + fmtTpsShort(r.decodeAggX10) + " tok/s"}</span>
             <span if={showModelSub || showGpuSub} class="lb-wl-sub">
                 <a if={showModelSub} href={entityHref("model", v.model.slug)}>{v.model.name}</a>
                 <span if={showModelSub && showGpuSub}>{" · "}</span>
                 <a if={showGpuSub} href={entityHref("gpu", gpuSlug(v.hw.gpuModel))}>{gpuShortLabel(v.hw)}</a>
             </span>
         </td>
-        <td class={"num mono lb-metric" + (isLead && showSoloBar ? " lb-best" : "")}>
-            <span class="lb-val">{fmtTpsShort(r.decodeSoloX10)}</span>
-            <span if={showSoloBar} class="lb-bar" aria-hidden="true"><i style={`--fill: ${row.width}%`}></i></span>
-        </td>
-        <td if={cols.showAgg} class={"num mono lb-metric" + (isLead && showAggBar ? " lb-best" : "")}>
+        <td if={cols.showAgg} class={"num mono lb-metric c-wide" + (isLead && showAggBar ? " lb-best" : "")}>
             <span class="lb-val">{r.slots > 1 ? fmtTpsShort(r.decodeAggX10) : "—"}</span>
             <span if={showAggBar && r.slots > 1} class="lb-bar" aria-hidden="true"><i style={`--fill: ${row.width}%`}></i></span>
         </td>
-        <td if={cols.showTtft} class="num mono c-wide">{r.ttftMs > 0 ? Text.grouped(r.ttftMs) : "—"}</td>
-        <td if={cols.showPrefill} class={"num mono c-wide" + (isLead && showPreBar ? " lb-best" : "")}>
+        <td if={cols.showSolo} class={"num mono lb-metric c-wide" + (isLead && showSoloBar ? " lb-best" : "")}>
+            <span class="lb-val">{fmtTpsShort(r.decodeSoloX10)}</span>
+            <span if={showSoloBar} class="lb-bar" aria-hidden="true"><i style={`--fill: ${row.width}%`}></i></span>
+        </td>
+        <td if={cols.showPrefill} class={"num mono lb-metric c-wide" + (isLead && showPreBar ? " lb-best" : "")}>
             <span class="lb-val">{fmtTpsShort(r.prefillX10)}</span>
             <span if={showPreBar} class="lb-bar" aria-hidden="true"><i style={`--fill: ${row.width}%`}></i></span>
+        </td>
+        <td if={cols.showTtft} class="num mono c-wide">{r.ttftMs > 0 ? Text.grouped(r.ttftMs) : "—"}</td>
+        <td class="c-wide lb-exact">
+            <span if={r.exactPass > 0} class="b-pill b-verified">Pass</span>
+            <span if={r.exactPass <= 0} class="muted">—</span>
         </td>
         <td class="mono lb-quant c-wide">{r.quant !== "" ? r.quant : "—"}</td>
         <td class="lb-spec c-wide">{spec}</td>
@@ -305,48 +515,44 @@ function rowDetailMeta(v: RunView, cols: TableCols): string {
         <td class="lb-src c-wide" title={sourceTooltip(v)}>
             <span class={provenanceBadgeClass(r)}>{provenanceBadgeLabel(r)}</span>
             <span if={r.attested && measuredByUs(r)} class="b-pill b-src-internal">Lab</span>
-            <span if={gapLbl !== ""} class="b-pill b-gap">{gapLbl}</span>
+            <span if={gapLbl !== ""} class="b-pill b-gap" title={v.gap.includes("another computer") ? "Not comparable: other machine — " + v.gap : v.gap}>{gapLbl}</span>
         </td>
-        <td class="mono lb-date c-wide"><a href={runHref(r)} title="Open full run page">{r.measuredDay !== "" ? r.measuredDay : "—"}</a></td>
+        <td class="mono lb-date c-wide"><a href={runHref(r)} title="Open full run proof &amp; JSON">{r.measuredDay !== "" ? r.measuredDay : "—"}</a></td>
     </tr>
 </template>
 
-<template fn="denseTable(t: UnifiedTable, x: Asked)" export>
+<template fn="familyTable(family: FamilyKind, rankedList: Vec<UnifiedRow>, unrankedList: Vec<UnifiedRow>, t: UnifiedTable, x: Asked)">
     <template const={f = x.f}/>
-    <template const={showAll = f.all || f.allVersions}/>
-    <template const={rankedList = t.ranked.slice(0, showAll ? t.ranked.length : MAX_TABLE_ROWS)}/>
-    <template const={remBudget = showAll ? t.unranked.length : Math.maxI64(0, MAX_TABLE_ROWS - rankedList.length)}/>
-    <template const={unrankedList = t.unranked.slice(0, remBudget)}/>
-    <template const={hiddenCount = (t.ranked.length - rankedList.length) + (t.unranked.length - unrankedList.length)}/>
-    <template const={cols = visibleCols([...rankedList, ...unrankedList], f.sort)}/>
+    <template const={cols = colsForFamily(family, [...rankedList, ...unrankedList], f.sort)}/>
     <template const={showModelSub = t.hasMultiModel || (f.model === "" && x.lock !== "model")}/>
     <template const={showGpuSub = t.hasMultiGpu || (f.gpu === "" && x.lock !== "gpu")}/>
     <div class="lb-table-wrap scrollx">
-        <table class="lb-table" aria-label="LLM inference benchmark runs">
+        <table class="lb-table" aria-label={family === "flat" ? "LLM inference benchmark runs" : familyTitle(family)}>
             <thead>
                 <tr>
                     <th scope="col" class="lb-rank" title={TIP_RANK}>Rank</th>
                     <th scope="col" class="lb-eng-col">Engine</th>
                     <th scope="col" class="c-wide">Workload</th>
-                    <th scope="col" class="num" aria-sort={ariaSort(f.sort, "solo")} title={TIP_DECODE}>
-                        <a class={f.sort === "solo" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "solo")} rel="nofollow" data-keep-scroll=""><span>{"Decode" + sortArrow(f.sort, "solo")}</span><span class="lb-th-unit">(tok/s per request)</span></a>
+                    <th if={cols.showAgg} scope="col" class="num c-wide" aria-sort={ariaSort(f.sort, "agg")} title={TIP_THROUGHPUT}>
+                        <a class={f.sort === "agg" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "agg")} rel="nofollow" data-keep-scroll=""><span>{"Throughput ↑" + sortArrow(f.sort, "agg")}</span><span class="lb-th-unit">(tok/s, all requests)</span></a>
                     </th>
-                    <th if={cols.showAgg} scope="col" class="num" aria-sort={ariaSort(f.sort, "agg")} title={TIP_THROUGHPUT}>
-                        <a class={f.sort === "agg" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "agg")} rel="nofollow" data-keep-scroll=""><span>{"Throughput" + sortArrow(f.sort, "agg")}</span><span class="lb-th-unit">(tok/s, all requests)</span></a>
-                    </th>
-                    <th if={cols.showTtft} scope="col" class="num c-wide" aria-sort={ariaSort(f.sort, "ttft")} title={TIP_TTFT}>
-                        <a class={f.sort === "ttft" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "ttft")} rel="nofollow" data-keep-scroll=""><span>{"TTFT" + sortArrow(f.sort, "ttft")}</span><span class="lb-th-unit">(ms)</span></a>
+                    <th if={cols.showSolo} scope="col" class="num c-wide" aria-sort={ariaSort(f.sort, "solo")} title={TIP_DECODE}>
+                        <a class={f.sort === "solo" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "solo")} rel="nofollow" data-keep-scroll=""><span>{"Decode ↑" + sortArrow(f.sort, "solo")}</span><span class="lb-th-unit">(tok/s per request)</span></a>
                     </th>
                     <th if={cols.showPrefill} scope="col" class="num c-wide" aria-sort={ariaSort(f.sort, "prefill")} title={TIP_PREFILL}>
-                        <a class={f.sort === "prefill" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "prefill")} rel="nofollow" data-keep-scroll=""><span>{"Prefill" + sortArrow(f.sort, "prefill")}</span><span class="lb-th-unit">(tok/s)</span></a>
+                        <a class={f.sort === "prefill" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "prefill")} rel="nofollow" data-keep-scroll=""><span>{"Prefill ↑" + sortArrow(f.sort, "prefill")}</span><span class="lb-th-unit">(tok/s)</span></a>
                     </th>
+                    <th if={cols.showTtft} scope="col" class="num c-wide" aria-sort={ariaSort(f.sort, "ttft")} title={TIP_TTFT}>
+                        <a class={f.sort === "ttft" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "ttft")} rel="nofollow" data-keep-scroll=""><span>{"TTFT ↓" + sortArrow(f.sort, "ttft")}</span><span class="lb-th-unit">(ms)</span></a>
+                    </th>
+                    <th scope="col" class="c-wide" title={TIP_CORRECT}>Correctness</th>
                     <th scope="col" class="c-wide" title={TIP_QUANT}>Quantization</th>
                     <th scope="col" class="c-wide" title={TIP_SPEC}>Spec. decoding</th>
                     <th if={cols.showVram} scope="col" class="num c-wide" aria-sort={ariaSort(f.sort, "vram")} title={TIP_VRAM}>
-                        <a class={f.sort === "vram" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "vram")} rel="nofollow" data-keep-scroll=""><span>{"VRAM" + sortArrow(f.sort, "vram")}</span><span class="lb-th-unit">(GiB)</span></a>
+                        <a class={f.sort === "vram" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "vram")} rel="nofollow" data-keep-scroll=""><span>{"VRAM ↓" + sortArrow(f.sort, "vram")}</span><span class="lb-th-unit">(GiB)</span></a>
                     </th>
                     <th if={cols.showEff} scope="col" class="num c-wide" aria-sort={ariaSort(f.sort, "tok_per_w")} title={TIP_EFF}>
-                        <a class={f.sort === "tok_per_w" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "tok_per_w")} rel="nofollow" data-keep-scroll=""><span>{"Efficiency" + sortArrow(f.sort, "tok_per_w")}</span><span class="lb-th-unit">(tok/s/W)</span></a>
+                        <a class={f.sort === "tok_per_w" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "tok_per_w")} rel="nofollow" data-keep-scroll=""><span>{"Efficiency ↑" + sortArrow(f.sort, "tok_per_w")}</span><span class="lb-th-unit">(tok/s/W)</span></a>
                     </th>
                     <th scope="col" class="c-wide" title={TIP_SOURCE}>Source</th>
                     <th scope="col" class="c-wide" aria-sort={ariaSort(f.sort, "newest")}>
@@ -359,54 +565,125 @@ function rowDetailMeta(v: RunView, cols: TableCols): string {
                     <tr if={f.sort === "" && isGroupStart(rankedList, ri)} class="lb-group-head">
                         <template const={gb = groupBannerAt(rankedList, ri, t)}/>
                         <td colspan={string(cols.span)}>
-                            <span>{gb.title}</span>
-                            <span class="lb-group-meta">{gb.meta}</span>
-                            <span if={gb.quantNote !== ""} class="lb-group-quant">{gb.quantNote}</span>
+                            <div class="lb-group-line">
+                                <span>{gb.title}</span>
+                                <span class="lb-group-meta">{gb.meta}</span>
+                                <span if={gb.mixedDraft} class="lb-group-quant">
+                                    {"Mixed drafter + pure AR · "}
+                                    <a href={filterHref({ ...x, f: { ...f, draft: "none" } })} rel="nofollow" data-keep-scroll="">Pure AR only</a>
+                                    {" / "}
+                                    <a href={filterHref({ ...x, f: { ...f, draft: "any" } })} rel="nofollow" data-keep-scroll="">Drafter only</a>
+                                </span>
+                                <span if={gb.mixedQuant !== ""} class="lb-group-meta">{"· " + gb.mixedQuant}</span>
+                            </div>
                         </td>
                     </tr>
                     {denseRow(row, t, cols, f.sort, ri === 0, showModelSub, showGpuSub)}
                 </template>
                 <tr if={unrankedList.length > 0} class="lb-divider">
                     <td colspan={string(cols.span)}>
-                        {rankedList.length > 0 ? "Unranked runs (other machine, missing metadata, or cited)" : "Unranked runs — no two engines ranked on one machine for this selection"}
+                        {rankedList.length > 0 ? "Unranked runs (other machine, pre-attestation lab, or cited)" : "Unranked runs — no two attested engines ranked on one machine for this selection"}
                     </td>
                 </tr>
                 <template each={row, ui of unrankedList}>{denseRow(row, t, cols, f.sort, rankedList.length === 0 && ui === 0, showModelSub, showGpuSub)}</template>
             </tbody>
         </table>
     </div>
+</template>
+
+<template fn="denseTable(t: UnifiedTable, x: Asked)" export>
+    <template const={f = x.f}/>
+    <template const={showAll = f.all || f.allVersions}/>
+    <template const={rankedList = t.ranked.slice(0, showAll ? t.ranked.length : MAX_TABLE_ROWS)}/>
+    <template const={remBudget = showAll ? t.unranked.length : Math.maxI64(0, MAX_TABLE_ROWS - rankedList.length)}/>
+    <template const={unrankedList = t.unranked.slice(0, remBudget)}/>
+    <template const={hiddenCount = (t.ranked.length - rankedList.length) + (t.unranked.length - unrankedList.length)}/>
+    <template const={shownIds = new Set<string>([...rankedList, ...unrankedList].map(r => r.view.run.id))}/>
+    <template const={extraNames = hiddenContenderNames(t, shownIds)}/>
+    <template const={highlights = (f.model !== "" && f.gpu !== "" && f.sort === "") ? pairHighlights(t) : []}/>
+
+    <div if={highlights.length >= 2} class="vb-pair-strip" aria-label="Headline metrics for this model and GPU">
+        <a each={hl of highlights} class="vb-pair-kpi" href={hl.href}>
+            <span class="vb-pair-lbl">{hl.label}</span>
+            <strong class="mono">{hl.value + " " + hl.unit}</strong>
+            <span class="vb-pair-sub">{hl.engine + " · " + hl.sub}</span>
+        </a>
+    </div>
+
+    <div class="vb-view-bar">
+        <div class="lb-metric-tabs" role="group" aria-label="Run visibility">
+            <a class={!showAll ? "lb-mtab active" : "lb-mtab"} href={filterHref({ ...x, f: { ...f, all: false } })} rel="nofollow" data-keep-scroll="">
+                {t.totalRanked > 0 ? `Ranked same-machine (${Text.grouped(t.totalRanked)})` : `Top runs (${Text.grouped(rankedList.length + unrankedList.length)})`}
+            </a>
+            <a if={t.totalUnranked > 0 || hiddenCount > 0} class={showAll ? "lb-mtab active" : "lb-mtab"} href={filterHref({ ...x, f: { ...f, all: true } })} rel="nofollow" data-keep-scroll="">
+                {"All contenders (" + Text.grouped(t.totalRanked + t.totalUnranked) + (extraNames !== "" && !showAll ? " · incl. " + extraNames : "") + ")"}
+            </a>
+        </div>
+        {trustLegend()}
+    </div>
+
+    <template if={f.sort !== ""}>
+        {familyTable("flat", rankedList, unrankedList, t, x)}
+    </template>
+
+    <template if={f.sort === ""}>
+        <template const={soloR = rankedList.filter(r => rowMatchesFamily(r, "solo"))}/>
+        <template const={soloU = unrankedList.filter(r => rowMatchesFamily(r, "solo"))}/>
+        <template const={batchR = rankedList.filter(r => rowMatchesFamily(r, "batched"))}/>
+        <template const={batchU = unrankedList.filter(r => rowMatchesFamily(r, "batched"))}/>
+        <template const={preR = rankedList.filter(r => rowMatchesFamily(r, "prefill"))}/>
+        <template const={preU = unrankedList.filter(r => rowMatchesFamily(r, "prefill"))}/>
+        <template const={multiFamilies = ((soloR.length + soloU.length > 0 ? 1 : 0) + (batchR.length + batchU.length > 0 ? 1 : 0) + (preR.length + preU.length > 0 ? 1 : 0)) > 1}/>
+
+        <section if={soloR.length + soloU.length > 0} class="vb-fam-section">
+            <h2 if={multiFamilies} class="vb-fam-head">Single-request decode (C = 1)</h2>
+            {familyTable("solo", soloR, soloU, t, x)}
+        </section>
+
+        <section if={batchR.length + batchU.length > 0} class="vb-fam-section">
+            <h2 if={multiFamilies} class="vb-fam-head">Concurrent &amp; batched serving (C &gt; 1)</h2>
+            {familyTable("batched", batchR, batchU, t, x)}
+        </section>
+
+        <section if={preR.length + preU.length > 0} class="vb-fam-section">
+            <h2 if={multiFamilies} class="vb-fam-head">Prompt processing &amp; prefix cache (Prefill)</h2>
+            {familyTable("prefill", preR, preU, t, x)}
+        </section>
+    </template>
+
     <p if={!t.hasMultiConcurrency && f.model !== "" && f.gpu !== "" && f.concurrency === 0} class="lb-table-note">
         No multi-request (C &gt; 1) runs recorded for this selection yet.
         <a if={!f.allVersions} href={filterHref({ ...x, f: { ...f, allVersions: true } })} rel="nofollow" data-keep-scroll=""> Include older versions →</a>
     </p>
     <p if={hiddenCount > 0} class="lb-more-foot">
-        <a class="ui-button sm" href={filterHref({ ...x, f: { ...f, all: true } })} rel="nofollow" data-keep-scroll="">{"Show " + Text.grouped(hiddenCount) + " more runs"}</a>
+        <a class="ui-button sm" href={filterHref({ ...x, f: { ...f, all: true } })} rel="nofollow" data-keep-scroll="">{"Show " + Text.grouped(hiddenCount) + " more runs" + (extraNames !== "" ? " (" + extraNames + ")" : "")}</a>
     </p>
 </template>
 
 <template fn="paretoView(p: ParetoChart)">
+    <p class="vb-dir-cue">↗ Top-right is better: faster per-request decode (X) and higher aggregate throughput across concurrent requests (Y).</p>
     {BenchKit.lineChart(
         P_WIDTH, P_HEIGHT, P_LEFT, P_RIGHT, P_TOP, P_BOTTOM,
-        { label: "Decode (tok/s per request)", ticks: chartTicks(p.xTicks) },
-        { label: "Throughput (tok/s, all requests)", ticks: chartTicks(p.yTicks) },
+        { label: "Decode (tok/s per request ↑)", ticks: chartTicks(p.xTicks) },
+        { label: "Throughput (tok/s, all requests ↑)", ticks: chartTicks(p.yTicks) },
         paretoSeries(p), p.frontierPath,
-        "Throughput vs latency Pareto chart: X is Decode tok/s per request, Y is Throughput tok/s all requests"
+        "Throughput vs latency Pareto chart: X is Decode tok/s per request (higher is better), Y is Throughput tok/s all requests (higher is better)"
     )}
     <p class="lb-table-note">Solid lines: ranked runs on one machine (Pareto frontier covers ranked runs only). Dashed lines: other machines or unranked runs. At C=1, throughput equals single-request decode.</p>
     <div class="lb-table-wrap scrollx b-top-gap">
-        <table class="lb-table" aria-label="Throughput vs latency values">
+        <table class="lb-table lb-sticky-first" aria-label="Throughput vs latency values">
             <thead>
                 <tr>
                     <th scope="col">Engine</th>
                     <th scope="col">Workload</th>
                     <th scope="col" class="num">Concurrency</th>
-                    <th scope="col" class="num" title={TIP_DECODE}><span>Decode</span><span class="lb-th-unit">(tok/s per request)</span></th>
-                    <th scope="col" class="num" title={TIP_THROUGHPUT}><span>Throughput</span><span class="lb-th-unit">(tok/s, all requests)</span></th>
-                    <th scope="col" class="num c-wide" title={TIP_TTFT}><span>TTFT</span><span class="lb-th-unit">(ms)</span></th>
+                    <th scope="col" class="num" title={TIP_DECODE}><span>Decode ↑</span><span class="lb-th-unit">(tok/s per request)</span></th>
+                    <th scope="col" class="num" title={TIP_THROUGHPUT}><span>Throughput ↑</span><span class="lb-th-unit">(tok/s, all requests)</span></th>
+                    <th scope="col" class="num c-wide" title={TIP_TTFT}><span>TTFT ↓</span><span class="lb-th-unit">(ms)</span></th>
                     <th scope="col" class="c-wide">Quantization</th>
                     <th scope="col" class="c-wide">Spec. decoding</th>
-                    <th scope="col" class="num c-wide"><span>VRAM</span><span class="lb-th-unit">(GiB)</span></th>
-                    <th scope="col" class="num c-wide"><span>Efficiency</span><span class="lb-th-unit">(tok/s/W)</span></th>
+                    <th scope="col" class="num c-wide"><span>VRAM ↓</span><span class="lb-th-unit">(GiB)</span></th>
+                    <th scope="col" class="num c-wide"><span>Efficiency ↑</span><span class="lb-th-unit">(tok/s/W)</span></th>
                     <th scope="col" class="c-wide">Source</th>
                     <th scope="col" class="c-wide">Date</th>
                 </tr>
@@ -442,10 +719,13 @@ function rowDetailMeta(v: RunView, cols: TableCols): string {
 <template fn="matrixSection(m: MatrixView, x: Asked)">
     <div class="lb-matrix-head">
         <h2>{m.modelName + " — " + m.metricHeading}</h2>
-        {BenchKit.switchBar(matrixMetricTabs(x), m.metric, "Matrix metric")}
+        <div class="lb-head-actions">
+            {BenchKit.switchBar(matrixMetricTabs(x), m.metric, "Matrix metric")}
+            <a class="ui-button sm" href="/submit">Fill a gap →</a>
+        </div>
     </div>
     <div class="lb-table-wrap scrollx">
-        <table class="lb-table lb-matrix" aria-label={m.modelName + " GPU by engine matrix (" + m.metricHeading + ")"}>
+        <table class="lb-table lb-matrix lb-sticky-first" aria-label={m.modelName + " GPU by engine matrix (" + m.metricHeading + ")"}>
             <thead>
                 <tr>
                     <th scope="col">GPU</th>
@@ -473,7 +753,7 @@ function rowDetailMeta(v: RunView, cols: TableCols): string {
             </tbody>
         </table>
     </div>
-    <p class="lb-table-note">Muted cells are unranked (other machine, missing metadata, or cited); only ranked same-machine cells are highlighted as best.</p>
+    <p class="lb-table-note">Scroll horizontally to inspect all engines (GPU column stays pinned). Muted cells are unranked; only same-machine ranked cells are highlighted as best.</p>
 </template>
 
 <template fn="beside(list: Vec<Match>, short: bool)">
@@ -482,8 +762,8 @@ function rowDetailMeta(v: RunView, cols: TableCols): string {
         <thead><tr><th scope="col">Workload</th><th scope="col" class="num">{list[0].a.engine.name}</th><th scope="col" class="num">{list[0].b.engine.name}</th><th scope="col">Winner</th></tr></thead>
         <tbody><tr each={m of list} class="lb-row">
             <th scope="row">{m.work}<span class="lb-ver">{[short ? "" : m.model, short ? "" : m.machine, unitOf(m)].filter(w => w !== "").join(" · ")}</span></th>
-            <td class={m.first === m.a.engine.name ? "num mono lb-best" : "num mono"}><a href={runHref(m.a.run)}>{valued(m, m.a)}</a><span class="lb-ver">{[m.a.run.engineVersion, m.a.run.quant].filter(w => w !== "").join(" · ")}</span></td>
-            <td class={m.first === m.b.engine.name ? "num mono lb-best" : "num mono"}><a href={runHref(m.b.run)}>{valued(m, m.b)}</a><span class="lb-ver">{[m.b.run.engineVersion, m.b.run.quant].filter(w => w !== "").join(" · ")}</span></td>
+            <td class={m.first === m.a.engine.name ? "num mono lb-best" : "num mono"}><a href={runHref(m.a.run)}>{valued(m, m.a)}</a><span class="lb-ver">{[displayEngineVersion(m.a.run.engineVersion), m.a.run.quant].filter(w => w !== "").join(" · ")}</span></td>
+            <td class={m.first === m.b.engine.name ? "num mono lb-best" : "num mono"}><a href={runHref(m.b.run)}>{valued(m, m.b)}</a><span class="lb-ver">{[displayEngineVersion(m.b.run.engineVersion), m.b.run.quant].filter(w => w !== "").join(" · ")}</span></td>
             <td>{outcome(m)}</td>
         </tr></tbody>
     </table></div>
@@ -495,8 +775,8 @@ function rowDetailMeta(v: RunView, cols: TableCols): string {
             <th scope="col">{by === "gpu" ? "GPU" : "Model"}</th>
             <th scope="col" class="num">VRAM (GB)</th>
             <th scope="col" class="num">Min VRAM used (GiB)</th>
-            <th scope="col" class="num" title={TIP_DECODE}>Decode (tok/s per request)</th>
-            <th scope="col" class="num" title={TIP_THROUGHPUT}>Throughput (tok/s, all requests)</th>
+            <th scope="col" class="num" title={TIP_DECODE}>Decode (tok/s per request ↑)</th>
+            <th scope="col" class="num" title={TIP_THROUGHPUT}>Throughput (tok/s, all requests ↑)</th>
         </tr></thead>
         <tbody><tr each={c of list} class="lb-row">
             <th scope="row"><a class="lb-eng-name" href={c.href} rel={c.href.includes("?") ? "nofollow" : ""} data-keep-scroll="">{c.name}</a></th>
@@ -513,73 +793,96 @@ function rowDetailMeta(v: RunView, cols: TableCols): string {
     <template const={others = hiddenChoices(f)}/>
     <template const={short = f.model !== "" && f.gpu !== ""}/>
     <template const={moreCount = moreFiltersCount(f, x.lock)}/>
+    <template const={gGroups = gpuGroups(meta.gpus)}/>
+    <template const={curDraft = (f.draft ?? "").trim().toLowerCase()}/>
     <form method="get" action={x.base} class="lb-filters" data-keep-scroll="" aria-label="Filter benchmark runs">
         <input if={f.view !== ""} type="hidden" name="view" value={f.view}/>
         <input if={f.sort !== ""} type="hidden" name="sort" value={f.sort}/>
-        <div class="lb-filter-row">
-            <label if={x.lock !== "model"} class="lb-f lb-f-model">
-                <span>Model</span>
-                <select name="model" data-send="" aria-label="Model">
-                    <option value={x.lock === "" && f.gpu === "" ? "all" : ""} selected={f.model === ""}>All models</option>
-                    <option each={m of meta.models} value={m.slug} selected={m.slug === f.model}>{m.name}</option>
-                </select>
-            </label>
-            <label if={x.lock !== "gpu" && f.view !== "matrix"} class="lb-f lb-f-gpu">
-                <span>GPU</span>
-                <select name="gpu" data-send="" aria-label="GPU">
-                    <option value={x.lock === "" && f.model === "" ? "all" : ""} selected={f.gpu === ""}>All GPUs</option>
-                    <option each={g of meta.gpus} value={g.key} selected={g.key === f.gpu}>{g.label.startsWith("NVIDIA ") ? g.label.slice(7) : g.label}</option>
-                </select>
-            </label>
-            <label if={f.view !== "pareto"} class="lb-f lb-f-wl">
-                <span>Workload</span>
-                <select name="workload" data-send="" aria-label="Workload">
-                    <option value="" selected={f.workload === ""}>All</option>
-                    <option each={c of workloadCategories()} value={c.id} selected={c.id === f.workload}>{c.label}</option>
-                    <option if={f.workload !== "" && !isKnownCategory(f.workload)} value={f.workload} selected={true}>{workloadLabel(f.workload)}</option>
-                </select>
-            </label>
-            <label if={f.view !== "pareto"} class="lb-f lb-f-conc">
-                <span>Concurrency</span>
-                <select name="concurrency" data-send="" aria-label="Concurrency">
-                    <option value="" selected={f.concurrency === 0}>All</option>
-                    <option each={c of meta.concurrencies} value={string(c)} selected={c === f.concurrency}>{"C=" + string(c)}</option>
-                </select>
-            </label>
-            <label class="lb-f lb-f-quant">
-                <span>Quantization</span>
-                <select name="quant" data-send="" aria-label="Quantization">
-                    <option value="" selected={f.quant === ""}>All</option>
-                    <option each={q of meta.quants} value={q} selected={q === f.quant}>{q}</option>
-                </select>
-            </label>
-            <div class="lb-f-actions">
-                <details class="lb-more-wrap">
-                    <summary class="ui-button sm lb-more-btn">{moreCount > 0 ? `More filters (${moreCount})` : "More filters"}</summary>
-                    <div class="lb-more-panel">
-                        <label if={x.lock !== "engine"} class="lb-f"><span>Engine</span><select name="engine" data-send=""><option value="" selected={f.engine === ""}>All engines</option><option each={e of meta.engines} value={e.slug} selected={e.slug === f.engine}>{e.name}</option></select></label>
-                        <label class="lb-f"><span>Compare with</span><select name="versus" data-send=""><option value="" selected={f.versus === ""}>None</option><option each={e of meta.engines} value={e.slug} selected={e.slug === f.versus}>{e.name}</option></select></label>
-                        <label if={x.lock !== "gpu"} class="lb-f"><span>VRAM budget</span><select name="vram_max" data-send=""><option value="" selected={f.vramMaxGb === 0}>Any VRAM</option><option each={gb of memorySizes()} value={string(gb)} selected={gb === f.vramMaxGb}>{"≤ " + string(gb) + " GB"}</option></select></label>
-                        <label class="lb-f"><span>OS</span><select name="os" data-send=""><option value="" selected={f.os === ""}>All OS</option><option each={o of osOptions()} value={o} selected={o === f.os}>{o}</option></select></label>
-                        <label class="lb-f"><span>Backend</span><select name="backend" data-send=""><option value="" selected={f.backend === ""}>All backends</option><option each={k of backendOptions()} value={k} selected={k === f.backend}>{k}</option></select></label>
-                        <label class="lb-f lb-f-search"><span>Search</span><div class="lb-search-row"><input type="search" name="q" value={f.q} placeholder="Model, engine, GPU, quant…"/><button type="submit" class="ui-button sm">Search</button></div></label>
-                        <label class="b-check lb-more-check"><input type="checkbox" name="versions" value="all" checked={f.allVersions} data-send=""/><span>Include older versions</span></label>
-                        <a if={hasActiveFilters(x)} class="ui-button sm" href={x.base} data-keep-scroll="">Reset</a>
-                    </div>
-                </details>
-                <a if={moreCount > 0} class="ui-button sm" href={x.base} data-keep-scroll="">Reset</a>
-                <button type="button" class="ui-button sm lb-copy-url" data-copy-url="" aria-label="Copy link to current view" title="Copy link">
-                    <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M7.775 3.275a.75.75 0 001.06 1.06l1.25-1.25a2 2 0 112.83 2.83l-2.5 2.5a2 2 0 01-2.83 0 .75.75 0 00-1.06 1.06 3.5 3.5 0 004.95 0l2.5-2.5a3.5 3.5 0 00-4.95-4.95l-1.25 1.25zm-4.69 9.64a2 2 0 010-2.83l2.5-2.5a2 2 0 012.83 0 .75.75 0 001.06-1.06 3.5 3.5 0 00-4.95 0l-2.5 2.5a3.5 3.5 0 004.95 4.95l1.25-1.25a.75.75 0 00-1.06-1.06l-1.25 1.25a2 2 0 01-2.83 0z"/></svg>
-                </button>
-                <noscript><button class="ui-button pri sm" type="submit">Apply</button></noscript>
+        <details class="lb-filter-fold" data-desktop-open="">
+            <summary class="lb-filter-summary">
+                <span class="lb-filter-sum-text">{activeFilterSummary(meta, x)}</span>
+                <span class="ui-button sm lb-filter-sum-btn">{"Filters" + (moreCount > 0 ? ` (${moreCount})` : "")}</span>
+            </summary>
+            <div class="lb-filter-row">
+                <label if={x.lock !== "model"} class="lb-f lb-f-model">
+                    <span>Model</span>
+                    <select name="model" data-send="" aria-label="Model">
+                        <option value={x.lock === "" && f.gpu === "" ? "all" : ""} selected={f.model === ""}>All models</option>
+                        <option each={m of meta.models} value={m.slug} selected={m.slug === f.model}>{m.name}</option>
+                    </select>
+                </label>
+                <label if={x.lock !== "gpu" && f.view !== "matrix"} class="lb-f lb-f-gpu">
+                    <span>GPU</span>
+                    <select name="gpu" data-send="" aria-label="GPU">
+                        <option value={x.lock === "" && f.model === "" ? "all" : ""} selected={f.gpu === ""}>All GPUs</option>
+                        <optgroup each={grp of gGroups} label={grp.family}>
+                            <option each={g of grp.items} value={g.key} selected={g.key === f.gpu}>{cleanGpuOptionLabel(g.label)}</option>
+                        </optgroup>
+                    </select>
+                </label>
+                <label if={f.view !== "pareto"} class="lb-f lb-f-wl">
+                    <span>Workload</span>
+                    <select name="workload" data-send="" aria-label="Workload">
+                        <option value="" selected={f.workload === ""}>All</option>
+                        <option each={c of workloadCategories()} value={c.id} selected={c.id === f.workload}>{c.label}</option>
+                        <option if={f.workload !== "" && !isKnownCategory(f.workload)} value={f.workload} selected={true}>{workloadLabel(f.workload)}</option>
+                    </select>
+                </label>
+                <label if={f.view !== "pareto"} class="lb-f lb-f-conc">
+                    <span>Concurrency</span>
+                    <select name="concurrency" data-send="" aria-label="Concurrency">
+                        <option value="" selected={f.concurrency === 0}>All</option>
+                        <option each={c of meta.concurrencies} value={string(c)} selected={c === f.concurrency}>{"C=" + string(c)}</option>
+                    </select>
+                </label>
+                <label class="lb-f lb-f-draft">
+                    <span>Spec. decoding</span>
+                    <select name="draft" data-send="" aria-label="Speculative decoding">
+                        <option value="" selected={curDraft === ""}>All (AR + Draft)</option>
+                        <option each={opt of draftOptions()} value={opt.value} selected={curDraft === opt.value}>{opt.label}</option>
+                    </select>
+                </label>
+                <label class="lb-f lb-f-quant">
+                    <span>Quantization</span>
+                    <select name="quant" data-send="" aria-label="Quantization">
+                        <option value="" selected={f.quant === ""}>All</option>
+                        <optgroup label="Quantization family">
+                            <option each={qt of quantTierOptions()} value={qt.value} selected={f.quant.toLowerCase() === qt.value}>{qt.label}</option>
+                        </optgroup>
+                        <optgroup label="Exact format">
+                            <option each={q of meta.quants} value={q} selected={q === f.quant}>{q}</option>
+                        </optgroup>
+                    </select>
+                </label>
+                <div class="lb-f-actions">
+                    <details class="lb-more-wrap">
+                        <summary class="ui-button sm lb-more-btn">{moreCount > 0 ? `More (${moreCount})` : "More"}</summary>
+                        <div class="lb-more-panel">
+                            <label if={x.lock !== "engine"} class="lb-f"><span>Engine</span><select name="engine" data-send=""><option value="" selected={f.engine === ""}>All engines</option><option each={e of meta.engines} value={e.slug} selected={e.slug === f.engine}>{e.name}</option></select></label>
+                            <label class="lb-f"><span>Compare with</span><select name="versus" data-send=""><option value="" selected={f.versus === ""}>None</option><option each={e of meta.engines} value={e.slug} selected={e.slug === f.versus}>{e.name}</option></select></label>
+                            <label if={x.lock !== "gpu"} class="lb-f"><span>VRAM budget</span><select name="vram_max" data-send=""><option value="" selected={f.vramMaxGb === 0}>Any VRAM</option><option each={gb of memorySizes()} value={string(gb)} selected={gb === f.vramMaxGb}>{"≤ " + string(gb) + " GB"}</option></select></label>
+                            <label class="lb-f"><span>OS</span><select name="os" data-send=""><option value="" selected={f.os === ""}>All OS</option><option each={o of osOptions()} value={o} selected={o === f.os}>{o}</option></select></label>
+                            <label class="lb-f"><span>Backend</span><select name="backend" data-send=""><option value="" selected={f.backend === ""}>All backends</option><option each={k of backendOptions()} value={k} selected={k === f.backend}>{k}</option></select></label>
+                            <label class="lb-f lb-f-search"><span>Search</span><div class="lb-search-row"><input type="search" name="q" value={f.q} placeholder="Model, engine, GPU, quant…"/><button type="submit" class="ui-button sm">Search</button></div></label>
+                            <label class="b-check lb-more-check"><input type="checkbox" name="versions" value="all" checked={f.allVersions} data-send=""/><span>Include older versions</span></label>
+                            <a if={hasActiveFilters(x)} class="ui-button sm" href={x.base} data-keep-scroll="">Reset</a>
+                        </div>
+                    </details>
+                    <a if={moreCount > 0} class="ui-button sm" href={x.base} data-keep-scroll="">Reset</a>
+                    <button type="button" class="ui-button sm lb-copy-url" data-copy-url="" aria-label="Copy link to current view" title="Copy link">
+                        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M7.775 3.275a.75.75 0 001.06 1.06l1.25-1.25a2 2 0 112.83 2.83l-2.5 2.5a2 2 0 01-2.83 0 .75.75 0 00-1.06 1.06 3.5 3.5 0 004.95 0l2.5-2.5a3.5 3.5 0 00-4.95-4.95l-1.25 1.25zm-4.69 9.64a2 2 0 010-2.83l2.5-2.5a2 2 0 012.83 0 .75.75 0 001.06-1.06 3.5 3.5 0 00-4.95 0l-2.5 2.5a3.5 3.5 0 004.95 4.95l1.25-1.25a.75.75 0 00-1.06-1.06l-1.25 1.25a2 2 0 01-2.83 0z"/></svg>
+                    </button>
+                    <noscript><button class="ui-button pri sm" type="submit">Apply</button></noscript>
+                </div>
             </div>
-        </div>
+        </details>
         <input each={h of others} type="hidden" name={h.name} value={h.value}/>
     </form>
 
     <div if={x.lock === ""} class="lb-picks" aria-label="Quick picks">
-        <a each={qp of s.quickPicks} class={(f.model === qp.model && f.gpu === qp.gpu && f.view === "") ? "lb-pick active" : "lb-pick"} href={`/?model=${Http.encode(qp.model)}&gpu=${Http.encode(qp.gpu)}`} rel="nofollow" data-keep-scroll="">{qp.modelName + " · " + qp.gpuLabel}</a>
+        <a each={qp of s.quickPicks} class={(f.model === qp.model && (f.view === "matrix" || f.gpu === qp.gpu)) ? "lb-pick active" : "lb-pick"} href={quickPickHref(f, qp.model, qp.gpu)} rel="nofollow" data-keep-scroll="">{qp.modelName + (f.view === "matrix" ? "" : " · " + qp.gpuLabel)}</a>
         <span class="lb-pick-sep" aria-hidden="true">|</span>
+        <a class={curDraft === "none" ? "lb-pick active" : "lb-pick"} href={filterHref({ ...x, f: { ...f, draft: curDraft === "none" ? "" : "none" } })} rel="nofollow" data-keep-scroll="">Pure AR</a>
         <a class={f.vramMaxGb === 8 ? "lb-pick active" : "lb-pick"} href="/?vram_max=8" rel="nofollow" data-keep-scroll="">Fits 8 GB</a>
         <a class={f.vramMaxGb === 16 ? "lb-pick active" : "lb-pick"} href="/?vram_max=16" rel="nofollow" data-keep-scroll="">16 GB</a>
         <a class={f.vramMaxGb === 24 ? "lb-pick active" : "lb-pick"} href="/?vram_max=24" rel="nofollow" data-keep-scroll="">24 GB</a>
@@ -611,7 +914,7 @@ function rowDetailMeta(v: RunView, cols: TableCols): string {
                 <h2>No runs match this filter</h2>
                 <p class="hint">Loosen a filter or submit a benchmark run from your own server.</p>
                 <p>
-                    <a if={x.lock === "" && (f.model !== "" || f.gpu !== "")} class="ui-button" href={filterHref({ f: { ...f, model: "", gpu: "", all: true }, base: x.base, lock: x.lock })} rel="nofollow" data-keep-scroll="">All models and GPUs</a>
+                    <a if={x.lock === "" && (f.model !== "" || f.gpu !== "")} class="ui-button" href={filterHref({ f: { ...f, model: "", gpu: "", draft: "", all: true }, base: x.base, lock: x.lock })} rel="nofollow" data-keep-scroll="">All models and GPUs</a>
                     <a class="ui-button" href={x.base} data-keep-scroll="">Reset</a>
                     <a class="ui-button pri" href="/submit">Submit a run</a>
                 </p>

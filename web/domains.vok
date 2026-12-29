@@ -1,0 +1,163 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Central domain-agnostic registry for VokBench's multi-domain benchmark institution.
+// Powers the unified two-tier navigation, home multi-domain hub strip, and /compare directory
+// so new fields (Storage, Agents, Media, SDK, etc.) plug in cleanly in one place.
+import * as Text from "vok/text";
+import * as Table from "@vok/app/table";
+import * as Catalog from "./catalog_query.vok";
+import * as Comparisons from "./comparisons.vok";
+
+export type DomainSummary = {
+    key: string;
+    title: string;
+    shortTitle: string;
+    href: string;
+    suitesCount: string;
+    scope: string;
+    headline: string;
+    latestDay: string;
+    subLinks: Vec<Comparisons.NavLink>;
+};
+
+function latestCatalogDay(cat: Catalog.Catalog): string {
+    let best = "";
+    for (const r of cat.runs) {
+        if (r.status !== "removed" && r.measuredDay > best) { best = r.measuredDay; }
+    }
+    return best;
+}
+
+/** Builds domain-specific sub-navigation links for Row 2 of the unified institutional header. */
+export function subLinksForArea(
+    activeNav: string, reqPath: string, llmSubLinks: Vec<Comparisons.NavLink>, held: Comparisons.Held
+): Vec<Comparisons.NavLink> {
+    if (activeNav === "llm") { return llmSubLinks; }
+    if (activeNav === "databases") {
+        const db = Comparisons.databaseView(held, "clickbench", "");
+        if (db !== undefined) {
+            return db!.tabs.map((t): Comparisons.NavLink => ({ key: t.slug, href: t.href, title: t.title }));
+        }
+        return [];
+    }
+    if (activeNav === "languages") {
+        const lang = Comparisons.languageView(held, "langarena", "", "");
+        if (lang !== undefined) {
+            return lang!.tabs.map((t): Comparisons.NavLink => ({ key: t.slug, href: t.href, title: t.title }));
+        }
+        return [];
+    }
+    if (activeNav === "web") {
+        const w = Comparisons.webView(held, "");
+        if (w !== undefined) {
+            return w!.tabs.map((t): Comparisons.NavLink => ({ key: t.slug, href: t.href, title: t.title }));
+        }
+        return [];
+    }
+    void(reqPath);
+    return [];
+}
+
+/** Neutral, live-computed domain cards for the multi-domain overview strip on `/` and `/compare`.
+ * Always surfaces the actual measured leader for each domain — whether Vok or a peer system. */
+export function domainSummaries(context: Table.Context, cat: Catalog.Catalog): Vec<DomainSummary> {
+    let out: Vec<DomainSummary> = [];
+    const meta = cat.meta;
+    const llmDay = latestCatalogDay(cat);
+    out.push({
+        key: "llm",
+        title: "AI & LLM Inference",
+        shortTitle: "AI & LLM",
+        href: "/",
+        suitesCount: `${Text.grouped(meta.totalRuns)} runs`,
+        scope: `${Text.grouped(meta.models.length)} models · ${Text.grouped(meta.gpus.length)} GPUs · ${Text.grouped(meta.engines.length)} engines`,
+        headline: `${Text.grouped(meta.attestedRuns + meta.verifiedRuns)} attested/verified · solo, batched & prefill`,
+        latestDay: llmDay,
+        subLinks: [
+            { key: "leaderboard", href: "/", title: "Leaderboard" },
+            { key: "pareto", href: "/?view=pareto", title: "Throughput vs latency" },
+            { key: "matrix", href: "/?view=matrix", title: "GPU × engine" }
+        ]
+    });
+
+    let held: Comparisons.Held = new Map();
+    try { held = Comparisons.loadHeld(context); } catch { return out; }
+
+    const db = Comparisons.databaseView(held, "clickbench", "");
+    if (db !== undefined) {
+        const leader = db!.summaryRows.length > 0 ? db!.summaryRows[0] : undefined;
+        const leaderTxt = leader !== undefined && leader!.cells.length > 0
+            ? `ClickBench lead: ${leader!.name} (${leader!.cells[0].text})`
+            : "Analytical & transactional suites";
+        const pg = Comparisons.databaseView(held, "pgbench", "");
+        const pgLeader = pg !== undefined && pg!.summaryRows.length > 0 ? pg!.summaryRows[0].name : "";
+        const headline = pgLeader !== "" ? `${leaderTxt} · OLTP lead: ${pgLeader}` : leaderTxt;
+        out.push({
+            key: "databases",
+            title: "Databases",
+            shortTitle: "Databases",
+            href: "/databases/clickbench",
+            suitesCount: `${db!.tabs.length} suites`,
+            scope: "ClickBench, TPC-H, SSB, OLAP, Records, KV, Search, OLTP",
+            headline,
+            latestDay: extractDay(db!.setup),
+            subLinks: db!.tabs.map((t): Comparisons.NavLink => ({ key: t.slug, href: t.href, title: t.title }))
+        });
+    }
+
+    const lang = Comparisons.languageView(held, "langarena", "", "");
+    if (lang !== undefined) {
+        const leader = lang!.summaryRows.length > 0 ? lang!.summaryRows[0] : undefined;
+        const tasks = Comparisons.languageView(held, "tasks", "", "");
+        const taskLeader = tasks !== undefined && tasks!.summaryRows.length > 0 ? tasks!.summaryRows[0].name : "";
+        const laTxt = leader !== undefined && leader!.cells.length > 0
+            ? `LangArena lead: ${leader!.name} (${leader!.cells[0].text}s)`
+            : "50-program language suite";
+        const headline = taskLeader !== "" ? `${laTxt} · Tasks lead: ${taskLeader}` : laTxt;
+        out.push({
+            key: "languages",
+            title: "Languages & Runtimes",
+            shortTitle: "Languages",
+            href: "/languages/langarena",
+            suitesCount: `${lang!.tabs.length} suites`,
+            scope: "LangArena (50 programs) · Tasks (100k concurrent)",
+            headline,
+            latestDay: extractDay(lang!.setup),
+            subLinks: lang!.tabs.map((t): Comparisons.NavLink => ({ key: t.slug, href: t.href, title: t.title }))
+        });
+    }
+
+    const webHttp = Comparisons.webView(held, "http");
+    const webFw = Comparisons.webView(held, "frameworks");
+    const webAny = webHttp ?? webFw;
+    if (webAny !== undefined) {
+        const httpLead = webHttp !== undefined && webHttp!.summaryRows.length > 0 ? webHttp!.summaryRows[0].name : "";
+        const fwLead = webFw !== undefined && webFw!.summaryRows.length > 0 ? webFw!.summaryRows[0].name : "";
+        const parts: Vec<string> = [
+            httpLead !== "" ? `HTTP lead: ${httpLead}` : "",
+            fwLead !== "" ? `Frameworks lead: ${fwLead}` : ""
+        ].filter(s => s !== "");
+        out.push({
+            key: "web",
+            title: "Web Servers & Frameworks",
+            shortTitle: "Web",
+            href: webAny!.tabs.length > 0 ? webAny!.tabs[0].href : "/web/http",
+            suitesCount: `${webAny!.tabs.length} suites`,
+            scope: "HTTP server (nginx, Caddy) · TechEmpower JS frameworks",
+            headline: parts.length > 0 ? parts.join(" · ") : "HTTP & web framework suites",
+            latestDay: extractDay(webAny!.setup),
+            subLinks: webAny!.tabs.map((t): Comparisons.NavLink => ({ key: t.slug, href: t.href, title: t.title }))
+        });
+    }
+
+    return out;
+}
+
+function extractDay(setup: string): string {
+    for (const part of setup.split("·")) {
+        const t = part.trim();
+        if (t.byteLength === 10 && t.byteAt(4) === 45 && t.byteAt(7) === 45) { return t; }
+    }
+    return "";
+}
