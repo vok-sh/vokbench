@@ -20,7 +20,7 @@ import {UnifiedRow, UnifiedTable, valueOf} from "../web/ranking.vok";
 import {
     Asked, osOptions, backendOptions, displaySourceText, displayEngineVersion, filterHref, sortHref,
     hasActiveFilters, hiddenChoices, memorySizes, plural, runHref,
-    provenanceBadgeClass, provenanceBadgeLabel, gapBadgeLabel, sourceTooltip, extractVarianceNote
+    provenanceBadgeClass, provenanceBadgeLabel, isVersionUnknown, sourceTooltip, extractVarianceNote
 } from "../web/format.vok";
 import {
     Choice, Match, MatrixView, ParetoChart, ParetoDot, Shown, Tick,
@@ -28,9 +28,7 @@ import {
 } from "../web/answers.vok";
 import * as BenchKit from "./BenchKit.vhtml";
 
-const MAX_TABLE_ROWS: i64 = 30;
-
-const TIP_RANK = "Rank: same-machine rank within model, GPU, workload, and concurrency. Engines within 2% share a rank.";
+const TIP_RANK = "Rank within model, GPU model & count, workload, and concurrency. Ties: ≤2% on one computer, ≤5% across computers.";
 const TIP_DECODE = "Decode (tok/s per request) — higher is better. Output tokens per second for one request after first token (C=1) or mean per-request wall-time rate (C>1).";
 const TIP_THROUGHPUT = "Throughput (tok/s, all requests) — higher is better. Total output tokens of all concurrent requests per second over end-to-end wall time.";
 const TIP_TTFT = "TTFT (ms) — lower is better. Time to first token in milliseconds from request send to first streamed token.";
@@ -40,7 +38,7 @@ const TIP_QUANT = "Quantization: weight quantization format (e.g. NVFP4, MXFP4, 
 const TIP_SPEC = "Speculative decoding: drafting method (DFlash 2, MTP, n-gram, or none).";
 const TIP_VRAM = "VRAM (GiB) — lower is better. Measured peak GPU VRAM used in GiB.";
 const TIP_EFF = "Efficiency (tok/s/W) — higher is better. Tokens per second per watt.";
-const TIP_SOURCE = "Provenance: Verified = third-party repeated; Reproducible = signed vok bench run with command and log; Lab = measured by makers of Vok; Cited = external report.";
+const TIP_SOURCE = "Source: Measured by us (makers of Vok), Submitted (community run), or Reported by its maker (published with link).";
 
 function workloadCategories(): Vec<{ id: string; label: string; }> {
     return [
@@ -102,6 +100,10 @@ function gpuGroups(gpus: Vec<Facet>): Vec<{ family: string; items: Vec<Facet>; }
 
 function cleanGpuOptionLabel(label: string): string {
     return label.startsWith("NVIDIA ") ? label.slice(7) : label;
+}
+
+function compactGpuCell(label: string): string {
+    return label.replace("NVIDIA GeForce ", "").replace("NVIDIA ", "").replace(" Blackwell Server Edition", "");
 }
 
 function sortArrow(active: string, col: string): string {
@@ -172,25 +174,23 @@ function colsForFamily(family: FamilyKind, rows: Vec<UnifiedRow>, activeSort: st
 function groupBannerAt(rows: Vec<UnifiedRow>, startIdx: i64, t: UnifiedTable): GroupBanner {
     const first = rows[startIdx];
     const fv = first.view;
-    const fr = fv.run;
     let quants: Vec<string> = [];
     let qSet = new Set<string>();
     let anyDraft = false;
     let anyNoDraft = false;
     let count: i64 = 0;
     for (const i of range(startIdx, rows.length)) {
-        if (i > startIdx && rows[i].groupStart) { break; }
+        if (i > startIdx && rows[i].groupKey !== first.groupKey) { break; }
         const r = rows[i].view.run;
-        if (r.workload !== fr.workload || r.slots !== fr.slots || r.modelSlug !== fr.modelSlug || r.hardwareSlug !== fr.hardwareSlug) { break; }
         count += 1;
         if (r.quant !== "" && !qSet.has(r.quant)) { qSet.add(r.quant); quants.push(r.quant); }
         if (hasDraft(r.draftMethod)) { anyDraft = true; } else { anyNoDraft = true; }
     }
     let titleParts: Vec<string> = [workloadCell(fv)];
     if (t.hasMultiModel) { titleParts.push(fv.model.name); }
-    if (t.hasMultiGpu) { titleParts.push(gpuShortLabel(fv.hw)); }
+    if (t.hasMultiGpu) { titleParts.push(compactGpuCell(gpuShortLabel(fv.hw))); }
     const engTotal = first.groupSize > count ? first.groupSize : count;
-    const meta = `${plural(engTotal, "engine")} ranked on one machine`;
+    const meta = `${plural(engTotal, "engine")} · ≤2% / ≤5% tie`;
     const mixedQuant = quants.length > 1 ? `Mixed quant (${quants.length})` : "";
     return { title: titleParts.join(" · "), meta, mixedDraft: anyDraft && anyNoDraft, mixedQuant };
 }
@@ -198,9 +198,7 @@ function groupBannerAt(rows: Vec<UnifiedRow>, startIdx: i64, t: UnifiedTable): G
 function isGroupStart(rows: Vec<UnifiedRow>, idx: i64): bool {
     if (idx === 0) { return true; }
     if (rows[idx].groupStart) { return true; }
-    const a = rows[idx - 1].view.run;
-    const b = rows[idx].view.run;
-    return a.workload !== b.workload || a.slots !== b.slots || a.modelSlug !== b.modelSlug || a.hardwareSlug !== b.hardwareSlug;
+    return rows[idx - 1].groupKey !== rows[idx].groupKey;
 }
 
 function workloadCell(v: RunView): string {
@@ -226,26 +224,25 @@ function heroMetricText(row: UnifiedRow, cols: TableCols): { value: string; unit
 type PairHighlight = { label: string; value: string; unit: string; engine: string; sub: string; href: string; };
 
 function pairHighlights(t: UnifiedTable): Vec<PairHighlight> {
-    const all = [...t.ranked, ...t.unranked];
+    const all = t.rows;
     if (all.length === 0) { return []; }
     let bestSolo: Option<UnifiedRow> = undefined;
     let bestAgg: Option<UnifiedRow> = undefined;
     let bestPre: Option<UnifiedRow> = undefined;
     let bestTtft: Option<UnifiedRow> = undefined;
     let bestEff: Option<UnifiedRow> = undefined;
-    const betterCand = (cand: UnifiedRow, cur: Option<UnifiedRow>, val: i64, curVal: i64, lower: bool): bool => {
+    const betterCand = (cur: Option<UnifiedRow>, val: i64, curVal: i64, lower: bool): bool => {
         if (val <= 0) { return false; }
         if (cur === undefined) { return true; }
-        if (cand.ranked !== cur!.ranked) { return cand.ranked; }
         return lower ? val < curVal : val > curVal;
     };
     for (const row of all) {
         const r = row.view.run;
-        if (r.slots === 1 && betterCand(row, bestSolo, r.decodeSoloX10, bestSolo !== undefined ? bestSolo!.view.run.decodeSoloX10 : 0, false)) { bestSolo = row; }
-        if (r.slots > 1 && betterCand(row, bestAgg, r.decodeAggX10, bestAgg !== undefined ? bestAgg!.view.run.decodeAggX10 : 0, false)) { bestAgg = row; }
-        if (betterCand(row, bestPre, r.prefillX10, bestPre !== undefined ? bestPre!.view.run.prefillX10 : 0, false)) { bestPre = row; }
-        if (r.slots === 1 && betterCand(row, bestTtft, r.ttftMs, bestTtft !== undefined ? bestTtft!.view.run.ttftMs : 0, true)) { bestTtft = row; }
-        if (betterCand(row, bestEff, r.tokPerWX10, bestEff !== undefined ? bestEff!.view.run.tokPerWX10 : 0, false)) { bestEff = row; }
+        if (r.slots === 1 && betterCand(bestSolo, r.decodeSoloX10, bestSolo !== undefined ? bestSolo!.view.run.decodeSoloX10 : 0, false)) { bestSolo = row; }
+        if (r.slots > 1 && betterCand(bestAgg, r.decodeAggX10, bestAgg !== undefined ? bestAgg!.view.run.decodeAggX10 : 0, false)) { bestAgg = row; }
+        if (betterCand(bestPre, r.prefillX10, bestPre !== undefined ? bestPre!.view.run.prefillX10 : 0, false)) { bestPre = row; }
+        if (r.slots === 1 && betterCand(bestTtft, r.ttftMs, bestTtft !== undefined ? bestTtft!.view.run.ttftMs : 0, true)) { bestTtft = row; }
+        if (betterCand(bestEff, r.tokPerWX10, bestEff !== undefined ? bestEff!.view.run.tokPerWX10 : 0, false)) { bestEff = row; }
     }
     let out: Vec<PairHighlight> = [];
     if (bestSolo !== undefined) {
@@ -271,15 +268,34 @@ function pairHighlights(t: UnifiedTable): Vec<PairHighlight> {
     return out;
 }
 
-function hiddenContenderNames(t: UnifiedTable, shownIds: Set<string>): string {
-    let names: Vec<string> = [];
-    for (const row of t.unranked) {
-        if (shownIds.has(row.view.run.id)) { continue; }
-        const n = row.view.engine.name;
-        if (!names.includes(n)) { names.push(n); }
-        if (names.length >= 3) { break; }
+function otherRunSummary(v: RunView, measure: string): string {
+    const r = v.run;
+    const speed = measure === "all" ? `${fmtTpsShort(r.decodeAggX10)} tok/s`
+        : measure === "read" ? `${fmtTpsShort(r.prefillX10)} tok/s`
+        : measure === "first" ? `${Text.grouped(r.ttftMs)} ms`
+        : `${fmtTpsShort(r.decodeSoloX10)} tok/s`;
+    const ver = displayEngineVersion(r.engineVersion);
+    const sp = specDecodingLabel(r.draftMethod);
+    return [
+        ver !== "" ? ver : "version unknown",
+        speed,
+        r.quant !== "" ? r.quant : "",
+        sp !== "none" ? sp : "Pure AR",
+        provenanceBadgeLabel(r),
+        r.measuredDay
+    ].filter(p => p !== "").join(" · ");
+}
+
+function rowCountSummary(t: UnifiedTable, matchingRuns: i64, allVersions: bool): string {
+    void(matchingRuns);
+    if (allVersions) {
+        return `${Text.grouped(t.totalRows)} runs (all versions)`;
     }
-    return names.join(", ");
+    const total = t.totalRows + t.otherRunsCount;
+    if (t.otherRunsCount > 0) {
+        return `${Text.grouped(t.totalRows)} rows (1 per engine) · ${Text.grouped(t.otherRunsCount)} of ${Text.grouped(total)} runs inside rows`;
+    }
+    return `${Text.grouped(t.totalRows)} rows (1 per engine)`;
 }
 
 function activeFilterSummary(meta: CatalogMeta, x: Asked): string {
@@ -301,7 +317,10 @@ function activeFilterSummary(meta: CatalogMeta, x: Asked): string {
     else if (dr !== "") { parts.push(dr); }
     if (f.quant !== "") { parts.push(f.quant.startsWith("tier:") ? f.quant.withoutPrefix("tier:").toUpperCase() : f.quant); }
     if (f.vramMaxGb > 0) { parts.push(`≤${f.vramMaxGb} GB`); }
-    return parts.length > 0 ? parts.join(" · ") : "All models & GPUs";
+    if (parts.length > 0) { return parts.join(" · "); }
+    if (x.lock === "model") { return "All GPUs"; }
+    if (x.lock === "gpu") { return "All models"; }
+    return "All models & GPUs";
 }
 
 function unitOf(m: Match): string {
@@ -421,13 +440,12 @@ function rowMatchesFamily(row: UnifiedRow, family: FamilyKind): bool {
 
 <template fn="trustLegend()">
     <details class="vb-legend-fold">
-        <summary class="ui-button sm">Provenance legend</summary>
+        <summary class="ui-button sm">Source &amp; tie rules</summary>
         <div class="vb-legend-body">
-            <span><span class="b-pill b-verified">Verified</span> Third-party independently repeated</span>
-            <span><span class="b-pill b-attested">Reproducible</span> Signed <code>vok bench</code> run with command &amp; correctness gates</span>
-            <span><span class="b-pill b-src-internal">Lab</span> Measured by the makers of Vok (never labeled Verified)</span>
-            <span><span class="b-pill b-gap">Unattested</span> Recorded before signed CLI; unranked below divider</span>
-            <span><span class="b-pill b-src-curated">Cited</span> External public report with link; never ranked locally</span>
+            <span><span class="b-pill b-src-internal">Measured by us</span> Run by the makers of Vok</span>
+            <span><span class="b-pill b-attested">Submitted</span> Submitted by a community contributor via <code>vok bench</code></span>
+            <span><span class="b-pill b-src-curated">Reported by its maker</span> Quoted from its maker or published source with link</span>
+            <span>Every engine with a public number gets a place (1 row per engine = best run of newest version; ties ≤2% on one computer, ≤5% across computers).</span>
         </div>
     </details>
 </template>
@@ -435,7 +453,7 @@ function rowMatchesFamily(row: UnifiedRow, family: FamilyKind): bool {
 <template fn="denseRow(row: UnifiedRow, t: UnifiedTable, cols: TableCols, activeSort: string, isFirstRow: bool, showModelSub: bool, showGpuSub: bool)">
     <template const={v = row.view}/>
     <template const={r = v.run}/>
-    <template const={gapLbl = gapBadgeLabel(v)}/>
+    <template const={unkVer = isVersionUnknown(r)}/>
     <template const={conds = parseConditions(r.conditions)}/>
     <template const={spec = specDecodingLabel(r.draftMethod)}/>
     <template const={verLabel = displayEngineVersion(r.engineVersion)}/>
@@ -444,44 +462,48 @@ function rowMatchesFamily(row: UnifiedRow, family: FamilyKind): bool {
     <template const={showAggBar = cols.family === "batched" ? (r.slots > 1 && r.decodeAggX10 > 0) : (activeSort === "agg" && r.slots > 1 && r.decodeAggX10 > 0)}/>
     <template const={showPreBar = cols.family === "prefill" ? (r.prefillX10 > 0) : (activeSort === "prefill" && r.prefillX10 > 0)}/>
     <template const={isLead = activeSort === "" ? row.place === 1 : isFirstRow}/>
-    <tr data-k={r.id} class={row.ranked ? "lb-row" : "lb-row lb-muted"}>
-        <td class={row.place === 1 ? "lb-rank lb-best" : "lb-rank"} title={row.ranked ? `Rank #${row.place} of ${row.groupSize} on same machine` : v.gap}>{row.place > 0 ? string(row.place) : "—"}</td>
+    <tr data-k={r.id} class="lb-row">
+        <td class={row.place === 1 ? "lb-rank lb-best" : "lb-rank"} title={row.tied ? `Tied #${row.place} of ${row.groupSize} (≤2% same computer, ≤5% across computers)` : `Rank #${row.place} of ${row.groupSize}`}><span>{string(row.place)}</span><span if={row.tied} class="lb-tie">{" tie"}</span></td>
         <th scope="row" class="lb-eng-cell">
             <div class="lb-eng-line">
-                <a class="lb-eng-name" href={entityHref("engine", v.engine.slug)}>{v.engine.name}</a>
-                <span if={verLabel !== ""} class="lb-ver mono" title={r.engineVersion}>{verLabel}</span>
+                <a class="lb-eng-name" href={entityHref("engine", v.engine.slug)}>{v.engine.name}</a>{" "}
+                <span if={verLabel !== ""} class="lb-ver mono" title={r.engineVersion}>{verLabel}</span>{" "}
+                <span if={unkVer} class="lb-ver" title="Engine version not recorded">ver. unknown</span>{" "}
                 <span class="lb-phone-hero mono">
-                    <strong class={hero.isBest ? "lb-best" : ""}>{hero.value}</strong>
+                    <strong class={hero.isBest ? "lb-best" : ""}>{hero.value}</strong>{" "}
                     <span class="lb-phone-unit">{hero.unit}</span>
-                </span>
+                </span>{" "}
                 <details class="lb-exp">
-                    <summary aria-label={"Details for " + v.engine.name + (verLabel !== "" ? " " + verLabel : "")} title="Command, version, and metrics">▸</summary>
+                    <summary aria-label={"Details for " + v.engine.name + (verLabel !== "" ? " " + verLabel : "")} title={row.otherRuns.length > 0 ? `Command, metrics, and ${plural(row.otherRuns.length, "other run")}` : "Command, version, and metrics"}>{row.otherRuns.length > 0 ? `▸ +${row.otherRuns.length}` : "▸"}</summary>
                     <div class="lb-drawer">
-                        <div if={v.gap !== ""} class="lb-drawer-gap">{v.gap}</div>
                         <div if={rowDetailMeta(v, cols) !== ""} class="lb-drawer-meta">{rowDetailMeta(v, cols)}</div>
-                        <div if={conds.length > 0} class="lb-drawer-conds"><span each={cid of conds} class="b-cond-chip">{conditionLabel(cid)}</span></div>
+                        <div if={conds.length > 0} class="lb-drawer-conds"><template each={cid of conds}><span class="b-cond-chip">{conditionLabel(cid)}</span>{" "}</template></div>
                         <p if={r.notes !== ""} class="lb-drawer-notes">{r.notes}</p>
                         <div if={r.command !== ""} class="lb-drawer-cmd"><code class="mono">{r.command}</code><button type="button" class="ui-button sm lb-copy-inline" data-copy-prev="">Copy</button></div>
                         <div class="lb-drawer-links">
-                            <a href={runHref(r)}>Run proof &amp; JSON →</a>
-                            <a if={r.sourceKind === "curated" && r.sourceUrl !== ""} href={r.sourceUrl} target="_blank" rel="noopener nofollow">{displaySourceText(r) + " ↗"}</a>
+                            <a href={runHref(r)}>Run proof &amp; JSON →</a>{" "}
+                            <a if={r.sourceKind === "curated" && r.sourceUrl !== ""} href={r.sourceUrl} target="_blank" rel="noopener nofollow">{displaySourceText(r) + " ↗"}</a>{" "}
                             <a if={userHandle(r) !== ""} href={entityHref("user", userHandle(r))}>{"@" + userHandle(r)}</a>
+                        </div>
+                        <div if={row.otherRuns.length > 0} class="lb-drawer-others">
+                            <div class="lb-drawer-others-head">{"Older & other runs (" + string(row.otherRuns.length) + ")"}</div>
+                            <ul class="lb-drawer-others-list">
+                                <li each={ov of row.otherRuns}><a href={runHref(ov.run)}>{otherRunSummary(ov, row.measure)}</a></li>
+                            </ul>
                         </div>
                     </div>
                 </details>
             </div>
             <div class="lb-phone-sub">
-                <span class={provenanceBadgeClass(r)}>{provenanceBadgeLabel(r)}</span>
-                <span if={r.attested && measuredByUs(r)} class="b-pill b-src-internal">Lab</span>
-                <span if={gapLbl !== ""} class="b-pill b-gap" title={v.gap.includes("another computer") ? "Not comparable: other machine — " + v.gap : v.gap}>{gapLbl}</span>
-                <span class="vb-mchip">{workloadCell(v)}</span>
-                <span if={cols.family === "batched" && r.decodeSoloX10 > 0} class="vb-mchip mono">{fmtTpsShort(r.decodeSoloX10) + "/req"}</span>
-                <span if={r.ttftMs > 0} class="vb-mchip mono">{"TTFT " + Text.grouped(r.ttftMs) + "ms"}</span>
-                <span if={r.quant !== ""} class="vb-mchip mono">{r.quant}</span>
-                <span class="vb-mchip">{spec !== "none" ? spec : "Pure AR"}</span>
-                <span if={r.vramUsedMib > 0} class="vb-mchip mono">{fmtVramGb(r.vramUsedMib) + " GiB"}</span>
-                <span if={r.tokPerWX10 > 0} class="vb-mchip mono">{fmtTokPerWShort(r.tokPerWX10) + " tok/s/W"}</span>
-                <span if={r.exactPass > 0} class="vb-mchip vb-pass">Pass</span>
+                <span class={provenanceBadgeClass(r)}>{provenanceBadgeLabel(r)}</span>{" "}
+                <span class="vb-mchip">{workloadCell(v)}</span>{" "}
+                <span if={cols.family === "batched" && r.decodeSoloX10 > 0} class="vb-mchip mono">{fmtTpsShort(r.decodeSoloX10) + "/req"}</span>{" "}
+                <span if={r.ttftMs > 0} class="vb-mchip mono">{"TTFT " + Text.grouped(r.ttftMs) + "ms"}</span>{" "}
+                <span if={r.quant !== ""} class="vb-mchip mono">{r.quant}</span>{" "}
+                <span class="vb-mchip">{spec !== "none" ? spec : "Pure AR"}</span>{" "}
+                <span if={r.vramUsedMib > 0} class="vb-mchip mono">{fmtVramGb(r.vramUsedMib) + " GiB"}</span>{" "}
+                <span if={r.tokPerWX10 > 0} class="vb-mchip mono">{fmtTokPerWShort(r.tokPerWX10) + " tok/s/W"}</span>{" "}
+                <span if={r.exactPass > 0} class="vb-mchip vb-pass">Pass</span>{" "}
                 <a class="vb-mchip vb-mdate mono" href={runHref(r)}>{r.measuredDay !== "" ? r.measuredDay : "Proof →"}</a>
             </div>
         </th>
@@ -490,7 +512,7 @@ function rowMatchesFamily(row: UnifiedRow, family: FamilyKind): bool {
             <span if={showModelSub || showGpuSub} class="lb-wl-sub">
                 <a if={showModelSub} href={entityHref("model", v.model.slug)}>{v.model.name}</a>
                 <span if={showModelSub && showGpuSub}>{" · "}</span>
-                <a if={showGpuSub} href={entityHref("gpu", gpuSlug(v.hw.gpuModel))}>{gpuShortLabel(v.hw)}</a>
+                <a if={showGpuSub} href={entityHref("gpu", gpuSlug(v.hw.gpuModel))} title={gpuShortLabel(v.hw)}>{compactGpuCell(gpuShortLabel(v.hw))}</a>
             </span>
         </td>
         <td if={cols.showAgg} class={"num mono lb-metric c-wide" + (isLead && showAggBar ? " lb-best" : "")}>
@@ -516,16 +538,14 @@ function rowMatchesFamily(row: UnifiedRow, family: FamilyKind): bool {
         <td if={cols.showEff} class="num mono c-wide" title={r.watts > 0 ? `${r.watts} W` : ""}>{fmtTokPerWShort(r.tokPerWX10)}</td>
         <td class="lb-src c-wide" title={sourceTooltip(v)}>
             <span class={provenanceBadgeClass(r)}>{provenanceBadgeLabel(r)}</span>
-            <span if={r.attested && measuredByUs(r)} class="b-pill b-src-internal">Lab</span>
-            <span if={gapLbl !== ""} class="b-pill b-gap" title={v.gap.includes("another computer") ? "Not comparable: other machine — " + v.gap : v.gap}>{gapLbl}</span>
         </td>
         <td class="mono lb-date c-wide"><a href={runHref(r)} title="Open full run proof &amp; JSON">{r.measuredDay !== "" ? r.measuredDay : "—"}</a></td>
     </tr>
 </template>
 
-<template fn="familyTable(family: FamilyKind, rankedList: Vec<UnifiedRow>, unrankedList: Vec<UnifiedRow>, t: UnifiedTable, x: Asked)">
+<template fn="familyTable(family: FamilyKind, rowList: Vec<UnifiedRow>, t: UnifiedTable, x: Asked)">
     <template const={f = x.f}/>
-    <template const={cols = colsForFamily(family, [...rankedList, ...unrankedList], f.sort)}/>
+    <template const={cols = colsForFamily(family, rowList, f.sort)}/>
     <template const={showModelSub = t.hasMultiModel || (f.model === "" && x.lock !== "model")}/>
     <template const={showGpuSub = t.hasMultiGpu || (f.gpu === "" && x.lock !== "gpu")}/>
     <div class="lb-table-wrap scrollx">
@@ -547,9 +567,9 @@ function rowMatchesFamily(row: UnifiedRow, family: FamilyKind): bool {
                     <th if={cols.showTtft} scope="col" class="num c-wide" aria-sort={ariaSort(f.sort, "ttft")} title={TIP_TTFT}>
                         <a class={f.sort === "ttft" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "ttft")} rel="nofollow" data-keep-scroll=""><span>{"TTFT ↓" + sortArrow(f.sort, "ttft")}</span><span class="lb-th-unit">(ms)</span></a>
                     </th>
-                    <th scope="col" class="c-wide" title={TIP_CORRECT}>Correctness</th>
-                    <th scope="col" class="c-wide" title={TIP_QUANT}>Quantization</th>
-                    <th scope="col" class="c-wide" title={TIP_SPEC}>Spec. decoding</th>
+                    <th scope="col" class="c-wide" title={TIP_CORRECT}>Check</th>
+                    <th scope="col" class="c-wide" title={TIP_QUANT}>Quant</th>
+                    <th scope="col" class="c-wide" title={TIP_SPEC}>Draft</th>
                     <th if={cols.showVram} scope="col" class="num c-wide" aria-sort={ariaSort(f.sort, "vram")} title={TIP_VRAM}>
                         <a class={f.sort === "vram" ? "lb-th-sort active" : "lb-th-sort"} href={sortHref(x, "vram")} rel="nofollow" data-keep-scroll=""><span>{"VRAM ↓" + sortArrow(f.sort, "vram")}</span><span class="lb-th-unit">(GiB)</span></a>
                     </th>
@@ -563,9 +583,9 @@ function rowMatchesFamily(row: UnifiedRow, family: FamilyKind): bool {
                 </tr>
             </thead>
             <tbody>
-                <template each={row, ri of rankedList}>
-                    <tr if={f.sort === "" && isGroupStart(rankedList, ri)} class="lb-group-head">
-                        <template const={gb = groupBannerAt(rankedList, ri, t)}/>
+                <template each={row, ri of rowList}>
+                    <tr if={f.sort === "" && isGroupStart(rowList, ri)} class="lb-group-head">
+                        <template const={gb = groupBannerAt(rowList, ri, t)}/>
                         <td colspan={string(cols.span)}>
                             <div class="lb-group-line">
                                 <span>{gb.title}</span>
@@ -582,26 +602,14 @@ function rowMatchesFamily(row: UnifiedRow, family: FamilyKind): bool {
                     </tr>
                     {denseRow(row, t, cols, f.sort, ri === 0, showModelSub, showGpuSub)}
                 </template>
-                <tr if={unrankedList.length > 0} class="lb-divider">
-                    <td colspan={string(cols.span)}>
-                        {rankedList.length > 0 ? "Unranked runs (other machine, pre-attestation lab, or cited)" : "Unranked runs — no two attested engines ranked on one machine for this selection"}
-                    </td>
-                </tr>
-                <template each={row, ui of unrankedList}>{denseRow(row, t, cols, f.sort, rankedList.length === 0 && ui === 0, showModelSub, showGpuSub)}</template>
             </tbody>
         </table>
     </div>
 </template>
 
-<template fn="denseTable(t: UnifiedTable, x: Asked)" export>
+<template fn="denseTable(t: UnifiedTable, matchingRuns: i64, x: Asked)" export>
     <template const={f = x.f}/>
-    <template const={showAll = f.all || f.allVersions}/>
-    <template const={rankedList = t.ranked.slice(0, showAll ? t.ranked.length : MAX_TABLE_ROWS)}/>
-    <template const={remBudget = showAll ? t.unranked.length : Math.maxI64(0, MAX_TABLE_ROWS - rankedList.length)}/>
-    <template const={unrankedList = t.unranked.slice(0, remBudget)}/>
-    <template const={hiddenCount = (t.ranked.length - rankedList.length) + (t.unranked.length - unrankedList.length)}/>
-    <template const={shownIds = new Set<string>([...rankedList, ...unrankedList].map(r => r.view.run.id))}/>
-    <template const={extraNames = hiddenContenderNames(t, shownIds)}/>
+    <template const={rowList = t.rows}/>
     <template const={highlights = (f.model !== "" && f.gpu !== "" && f.sort === "") ? pairHighlights(t) : []}/>
 
     <div if={highlights.length >= 2} class="vb-pair-strip" aria-label="Headline metrics for this model and GPU">
@@ -613,52 +621,39 @@ function rowMatchesFamily(row: UnifiedRow, family: FamilyKind): bool {
     </div>
 
     <div class="vb-view-bar">
-        <div class="lb-metric-tabs" role="group" aria-label="Run visibility">
-            <a class={!showAll ? "lb-mtab active" : "lb-mtab"} href={filterHref({ ...x, f: { ...f, all: false } })} rel="nofollow" data-keep-scroll="">
-                {t.totalRanked > 0 ? `Ranked same-machine (${Text.grouped(t.totalRanked)})` : `Top runs (${Text.grouped(rankedList.length + unrankedList.length)})`}
-            </a>
-            <a if={t.totalUnranked > 0 || hiddenCount > 0} class={showAll ? "lb-mtab active" : "lb-mtab"} href={filterHref({ ...x, f: { ...f, all: true } })} rel="nofollow" data-keep-scroll="">
-                {"All contenders (" + Text.grouped(t.totalRanked + t.totalUnranked) + (extraNames !== "" && !showAll ? " · incl. " + extraNames : "") + ")"}
-            </a>
-        </div>
+        <span class="small muted">{rowCountSummary(t, matchingRuns, f.allVersions)}</span>
         {trustLegend()}
     </div>
 
     <template if={f.sort !== ""}>
-        {familyTable("flat", rankedList, unrankedList, t, x)}
+        {familyTable("flat", rowList, t, x)}
     </template>
 
     <template if={f.sort === ""}>
-        <template const={soloR = rankedList.filter(r => rowMatchesFamily(r, "solo"))}/>
-        <template const={soloU = unrankedList.filter(r => rowMatchesFamily(r, "solo"))}/>
-        <template const={batchR = rankedList.filter(r => rowMatchesFamily(r, "batched"))}/>
-        <template const={batchU = unrankedList.filter(r => rowMatchesFamily(r, "batched"))}/>
-        <template const={preR = rankedList.filter(r => rowMatchesFamily(r, "prefill"))}/>
-        <template const={preU = unrankedList.filter(r => rowMatchesFamily(r, "prefill"))}/>
-        <template const={multiFamilies = ((soloR.length + soloU.length > 0 ? 1 : 0) + (batchR.length + batchU.length > 0 ? 1 : 0) + (preR.length + preU.length > 0 ? 1 : 0)) > 1}/>
+        <template const={soloRows = rowList.filter(r => rowMatchesFamily(r, "solo"))}/>
+        <template const={batchRows = rowList.filter(r => rowMatchesFamily(r, "batched"))}/>
+        <template const={preRows = rowList.filter(r => rowMatchesFamily(r, "prefill"))}/>
+        <template const={multiFamilies = ((soloRows.length > 0 ? 1 : 0) + (batchRows.length > 0 ? 1 : 0) + (preRows.length > 0 ? 1 : 0)) > 1}/>
 
-        <section if={soloR.length + soloU.length > 0} class="vb-fam-section">
+        <section if={soloRows.length > 0} class="vb-fam-section">
             <h2 if={multiFamilies} class="vb-fam-head">Single-request decode (C = 1)</h2>
-            {familyTable("solo", soloR, soloU, t, x)}
+            {familyTable("solo", soloRows, t, x)}
         </section>
 
-        <section if={batchR.length + batchU.length > 0} class="vb-fam-section">
+        <section if={batchRows.length > 0} class="vb-fam-section">
             <h2 if={multiFamilies} class="vb-fam-head">Concurrent &amp; batched serving (C &gt; 1)</h2>
-            {familyTable("batched", batchR, batchU, t, x)}
+            {familyTable("batched", batchRows, t, x)}
         </section>
 
-        <section if={preR.length + preU.length > 0} class="vb-fam-section">
+        <section if={preRows.length > 0} class="vb-fam-section">
             <h2 if={multiFamilies} class="vb-fam-head">Prompt processing &amp; prefix cache (Prefill)</h2>
-            {familyTable("prefill", preR, preU, t, x)}
+            {familyTable("prefill", preRows, t, x)}
         </section>
     </template>
 
     <p if={!t.hasMultiConcurrency && f.model !== "" && f.gpu !== "" && f.concurrency === 0} class="lb-table-note">
         No multi-request (C &gt; 1) runs recorded for this selection yet.
         <a if={!f.allVersions} href={filterHref({ ...x, f: { ...f, allVersions: true } })} rel="nofollow" data-keep-scroll=""> Include older versions →</a>
-    </p>
-    <p if={hiddenCount > 0} class="lb-more-foot">
-        <a class="ui-button sm" href={filterHref({ ...x, f: { ...f, all: true } })} rel="nofollow" data-keep-scroll="">{"Show " + Text.grouped(hiddenCount) + " more runs" + (extraNames !== "" ? " (" + extraNames + ")" : "")}</a>
     </p>
 </template>
 
@@ -671,7 +666,7 @@ function rowMatchesFamily(row: UnifiedRow, family: FamilyKind): bool {
         paretoSeries(p), p.frontierPath,
         "Throughput vs latency Pareto chart: X is Decode tok/s per request (higher is better), Y is Throughput tok/s all requests (higher is better)"
     )}
-    <p class="lb-table-note">Solid lines: ranked runs on one machine (Pareto frontier covers ranked runs only). Dashed lines: other machines or unranked runs. At C=1, throughput equals single-request decode.</p>
+    <p class="lb-table-note">Upper-right Pareto frontier covers all public runs shown. At C=1, throughput equals single-request decode.</p>
     <div class="lb-table-wrap scrollx b-top-gap">
         <table class="lb-table lb-sticky-first" aria-label="Throughput vs latency values">
             <thead>
@@ -708,8 +703,6 @@ function rowMatchesFamily(row: UnifiedRow, family: FamilyKind): bool {
                     <td class="num mono c-wide">{fmtTokPerWShort(d.view.run.tokPerWX10)}</td>
                     <td class="c-wide" title={sourceTooltip(d.view)}>
                         <span class={provenanceBadgeClass(d.view.run)}>{provenanceBadgeLabel(d.view.run)}</span>
-                        <span if={d.view.run.attested && measuredByUs(d.view.run)} class="b-pill b-src-internal">Lab</span>
-                        <span if={!d.comparable} class="b-pill b-gap">Not comparable</span>
                     </td>
                     <td class="mono c-wide"><a href={runHref(d.view.run)}>{d.view.run.measuredDay !== "" ? d.view.run.measuredDay : "—"}</a></td>
                 </tr>
@@ -743,11 +736,10 @@ function rowMatchesFamily(row: UnifiedRow, family: FamilyKind): bool {
                         <a class="lb-eng-name" href={entityHref("gpu", mr.gpuSlug)}>{mr.hwLabel}</a>
                         <span class="lb-mx-sub">{mr.vramLabel + " · " + mr.hw.os + " · " + mr.hw.backend}</span>
                     </th>
-                    <td each={cell of mr.cells} class={"num lb-mx-cell" + (cell.isBest ? " lb-mx-best" : "") + (cell.hasRun && !cell.ranked ? " lb-muted" : "")}>
-                        <a if={cell.hasRun} class="lb-mx-link" href={"/runs/" + cell.runId} title={cell.gap !== "" ? cell.gap : "Ranked same-machine run"}>
+                    <td each={cell of mr.cells} class={"num lb-mx-cell" + (cell.isBest ? " lb-mx-best" : "")}>
+                        <a if={cell.hasRun} class="lb-mx-link" href={"/runs/" + cell.runId}>
                             <strong class="mono">{fmtTpsShort(cell.valueX10)}</strong>
                             <span class="lb-mx-meta">{cell.workload + " · " + (cell.quant !== "" ? cell.quant : "unknown quant") + " · C=" + string(cell.slots)}</span>
-                            <span if={!cell.ranked} class="lb-mx-unranked">unranked</span>
                         </a>
                         <span if={!cell.hasRun} class="muted">—</span>
                     </td>
@@ -755,7 +747,7 @@ function rowMatchesFamily(row: UnifiedRow, family: FamilyKind): bool {
             </tbody>
         </table>
     </div>
-    <p class="lb-table-note">Scroll horizontally to inspect all engines (GPU column stays pinned). Muted cells are unranked; only same-machine ranked cells are highlighted as best.</p>
+    <p class="lb-table-note">Scroll horizontally to inspect all engines (GPU column stays pinned). Highlighted cells mark the fastest engine on each GPU (≤2% same-computer / ≤5% cross-computer tie).</p>
 </template>
 
 <template fn="beside(list: Vec<Match>, short: bool)">
@@ -795,7 +787,7 @@ function rowMatchesFamily(row: UnifiedRow, family: FamilyKind): bool {
     <template const={others = hiddenChoices(f)}/>
     <template const={short = f.model !== "" && f.gpu !== ""}/>
     <template const={moreCount = moreFiltersCount(f, x.lock)}/>
-    <template const={gGroups = gpuGroups(meta.gpus)}/>
+    <template const={gGroups = gpuGroups(s.gpuOptions)}/>
     <template const={curDraft = (f.draft ?? "").trim().toLowerCase()}/>
     <form method="get" action={x.base} class="lb-filters" data-keep-scroll="" aria-label="Filter benchmark runs">
         <input if={f.view !== ""} type="hidden" name="view" value={f.view}/>
@@ -809,14 +801,14 @@ function rowMatchesFamily(row: UnifiedRow, family: FamilyKind): bool {
                 <label if={x.lock !== "model"} class="lb-f lb-f-model">
                     <span>Model</span>
                     <select name="model" data-send="" aria-label="Model">
-                        <option value={x.lock === "" && f.gpu === "" ? "all" : ""} selected={f.model === ""}>All models</option>
-                        <option each={m of meta.models} value={m.slug} selected={m.slug === f.model}>{m.name}</option>
+                        <option value="" selected={f.model === ""}>All models</option>
+                        <option each={m of s.modelOptions} value={m.slug} selected={m.slug === f.model}>{m.name}</option>
                     </select>
                 </label>
                 <label if={x.lock !== "gpu" && f.view !== "matrix"} class="lb-f lb-f-gpu">
                     <span>GPU</span>
                     <select name="gpu" data-send="" aria-label="GPU">
-                        <option value={x.lock === "" && f.model === "" ? "all" : ""} selected={f.gpu === ""}>All GPUs</option>
+                        <option value="" selected={f.gpu === ""}>All GPUs</option>
                         <optgroup each={grp of gGroups} label={grp.family}>
                             <option each={g of grp.items} value={g.key} selected={g.key === f.gpu}>{cleanGpuOptionLabel(g.label)}</option>
                         </optgroup>
@@ -870,7 +862,7 @@ function rowMatchesFamily(row: UnifiedRow, family: FamilyKind): bool {
                             <a if={hasActiveFilters(x)} class="ui-button sm" href={x.base} data-keep-scroll="">Reset</a>
                         </div>
                     </details>
-                    <a if={moreCount > 0} class="ui-button sm" href={x.base} data-keep-scroll="">Reset</a>
+                    <a if={hasActiveFilters(x)} class="ui-button sm" href={x.base} data-keep-scroll="">Reset</a>
                     <button type="button" class="ui-button sm lb-copy-url" data-copy-url="" aria-label="Copy link to current view" title="Copy link">
                         <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M7.775 3.275a.75.75 0 001.06 1.06l1.25-1.25a2 2 0 112.83 2.83l-2.5 2.5a2 2 0 01-2.83 0 .75.75 0 00-1.06 1.06 3.5 3.5 0 004.95 0l2.5-2.5a3.5 3.5 0 00-4.95-4.95l-1.25 1.25zm-4.69 9.64a2 2 0 010-2.83l2.5-2.5a2 2 0 012.83 0 .75.75 0 001.06-1.06 3.5 3.5 0 00-4.95 0l-2.5 2.5a3.5 3.5 0 004.95 4.95l1.25-1.25a.75.75 0 00-1.06-1.06l-1.25 1.25a2 2 0 01-2.83 0z"/></svg>
                     </button>
@@ -937,8 +929,8 @@ function rowMatchesFamily(row: UnifiedRow, family: FamilyKind): bool {
                 </template>
             </section>
 
-            <template if={s.rows > 0 && (s.table.totalRanked + s.table.totalUnranked) > 0}>
-                {denseTable(s.table, x)}
+            <template if={s.rows > 0 && s.table.totalRows > 0}>
+                {denseTable(s.table, s.rows, x)}
             </template>
         </template>
     </div>

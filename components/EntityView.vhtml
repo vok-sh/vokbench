@@ -65,7 +65,7 @@ function metaSummaryLabel(kind: string, hasTradeoffs: bool): string {
                         <img if={e.avatar !== ""} class="b-entity-avatar" src={e.avatar} alt={e.title} width="56" height="56"/>
                         <div>
                             <h1>{e.title}</h1>
-                            <p if={s.runs > 0} class="b-lede">{plural(s.runs, "run") + " (latest versions) · " + coverage(e.kind, s) + (s.lastDay !== "" ? " · latest " + s.lastDay : "")}</p>
+                            <p if={s.runs > 0} class="b-lede">{plural(s.runs, "current run") + " · " + coverage(e.kind, s) + (s.lastDay !== "" ? " · " + s.lastDay : "")}</p>
                             <p if={s.runs === 0} class="b-lede">No runs recorded yet.</p>
                         </div>
                     </div>

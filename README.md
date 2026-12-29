@@ -12,7 +12,7 @@ The site is one program, written in Vok.
 ## What is on it
 
 - **Databases, Languages, and Web** (`/databases/...`, `/languages/...`, `/web/...`, with `/compare/*` redirecting): each is one run of `vok bench` on one machine, at least three times for each product, with the day, the machine, the versions and the command. Unmeasured systems are omitted and failed runs are labeled explicitly; a comparison without a complete run is not on the site.
-- **LLM Leaderboard** (`/`): choose a model and a GPU. Runs are ranked only against runs of the same model, GPU, workload, and concurrency, and only when the signed tool measured it with version, quantization, and command recorded. The same page shows throughput vs latency across concurrency levels and a GPU × engine matrix. Unranked runs appear muted below a divider with their reason. Each view discloses how many runs come from the makers of Vok.
+- **LLM Leaderboard** (`/`): opens unfiltered across all models and GPUs. One ranking groups runs of the same model, GPU model & count, workload, and concurrency (including near values such as 30–32). Every engine with a public number gets a place (1 row per engine = best run of its newest version; older and other runs open under it; ties within 2% on one computer or 5% across computers). Only flagged runs, failed correctness checks, and mismatched work kinds stay out. Each view discloses how many runs come from the makers of Vok.
 - **Pages** for each model, engine, GPU, and contributor, and one for each run.
 - **Submit** (`/submit`): sign in with GitHub and use `vok bench`. Nobody types a number. The site sends live challenges and checks that tokens, timings, and rates agree.
 
@@ -48,7 +48,7 @@ All `/api/*` endpoints include `Access-Control-Allow-Origin: *`:
 
 | Method & Route | Description |
 | --- | --- |
-| `GET /api/v1/runs` | The runs (`model`, `engine`, `gpu`, `user`, `os`, `backend`, `quant`, `workload`, `scope`, `versions`, `sort`); `not_ranked` says why a run is not ranked; `model`, `engine`, `gpu`, and `user` take the keys of the entity page URLs |
+| `GET /api/v1/runs` | The runs (`model`, `engine`, `gpu`, `user`, `os`, `backend`, `quant`, `workload`, `scope`, `versions`, `sort`); `not_ranked` is empty for normal public runs and non-empty only when excluded (flagged, failed correctness, or wrong kind of work); `model`, `engine`, `gpu`, and `user` take the keys of the entity page URLs |
 | `GET /api/v1/runs/ID/document` | One run in the format of `vok bench` (`vok.bench.v1`) |
 | `POST /api/v1/challenge` | Issue a single-use HMAC live attestation challenge (nonce + dynamic correctness gates) |
 | `POST /api/v1/runs` | Submit a run of `vok bench` as its document (requires `Authorization: Bearer t....` + live challenge proof) |

@@ -200,7 +200,7 @@ const records = filterRecords(Submissions.sent(runsTbl.context, true)!, tab);
 
     <section each={record of records} data-k={"rec-" + record.id} class="ui-card b-section">
         <div class="in">
-            <div class="b-badges"><span class={statusBadgeClass(record.status)}>{statusLabel(record.status)}</span><span class="b-chip">Record</span><span if={record.flagCount > 0} class="b-pill b-flagged">{string(record.flagCount) + " flag(s)"}</span></div>
+            <div class="b-badges"><span class={statusBadgeClass(record.status)}>{statusLabel(record.status)}</span>{" "}<span class="b-chip">Record</span>{" "}<span if={record.flagCount > 0} class="b-pill b-flagged">{string(record.flagCount) + " flag(s)"}</span></div>
             <h3 class="b-mod-title">{record.suite + " by @" + record.submitter}</h3>
             <p class="muted small mono">{isoDay(record.created) + " · " + string(record.document.byteLength) + " bytes · " + record.id}</p>
             <p if={record.moderationNote !== ""} class="small muted"><strong>Note:</strong> {record.moderationNote}</p>
@@ -222,11 +222,11 @@ const records = filterRecords(Submissions.sent(runsTbl.context, true)!, tab);
             <div class="b-detail-top b-mod-top">
                 <div>
                     <div class="b-badges">
-                        <span if={item.view.run.visibility === VIS_PRIVATE} class="b-pill b-flagged">Private</span>
-                        <span class={statusBadgeClass(item.view.run.status)}>{statusLabel(item.view.run.status)}</span>
-                        <span if={item.view.run.attested} class="b-pill b-attested">Attested</span>
-                        <span class={sourceBadgeClass(item.view.run.sourceKind)}>{displaySourceText(item.view.run)}</span>
-                        <span class="b-chip">{workloadLabel(item.view.run.workload)}</span>
+                        <span if={item.view.run.visibility === VIS_PRIVATE} class="b-pill b-flagged">Private</span>{" "}
+                        <span class={statusBadgeClass(item.view.run.status)}>{statusLabel(item.view.run.status)}</span>{" "}
+                        <span if={item.view.run.attested} class="b-pill b-attested">Attested</span>{" "}
+                        <span class={sourceBadgeClass(item.view.run.sourceKind)}>{displaySourceText(item.view.run)}</span>{" "}
+                        <span class="b-chip">{workloadLabel(item.view.run.workload)}</span>{" "}
                         <span if={item.view.run.flagCount > 0} class="b-pill b-flagged">{string(item.view.run.flagCount) + " flag(s)"}</span>
                     </div>
                     <h3 class="b-mod-title"><a href={"/runs/" + item.view.run.id}>{item.view.model.name + " · " + item.view.engine.name + " on " + Catalog.gpuShortLabel(item.view.hw)}</a></h3>

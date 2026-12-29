@@ -139,7 +139,7 @@ const shownNotice = notice !== "" ? notice : initialNotice;
                 <div class="in">
                     <h3>3. Run &amp; submit LLM servers</h3>
                     <p class="hint">Auto-detects engine, version, model, quantization, GPU, VRAM, and power draw. Default suite takes ~2–5 min (C=1 + short prefill); add <code>--suite full</code> (~15–30 min) on any server for concurrency scaling up to C=32 and long-context prefill.</p>
-                    <p class="hint"><strong>Ranking requirement:</strong> runs are published immediately, and qualify for ranking once at least <strong>two engines</strong> are measured on the same physical machine with version, quantization, and launch command recorded. Pass override flags after <code>--</code> if auto-detection misses them: <code>vok bench run ai/endpoint -- --url http://127.0.0.1:8000 --engine-version 0.8.2 --quant FP8 --command &quot;vllm serve ...&quot; --submit</code>.</p>
+                    <p class="hint"><strong>Immediate ranking:</strong> every public submission gets a place in the leaderboard for its model, GPU, workload, and concurrency right away — no second engine required. Pass override flags after <code>--</code> if auto-detection misses version, quantization, or launch command: <code>vok bench run ai/endpoint -- --url http://127.0.0.1:8000 --engine-version 0.8.2 --quant FP8 --command &quot;vllm serve ...&quot; --submit</code>.</p>
                     <div class="b-engine-grid">
                         <div class="b-engine-box">
                             <h4><a class="b-cell-link" href="/engines/vok">Vok</a></h4>

@@ -49,33 +49,28 @@ const hasWeb = compared.some(c => c.key === "web");
                 </tbody>
             </table>
         </div>
-        <p class="hint">In-process and cited external benchmarks may report decode speed excluding TTFT or peak batch throughput. Such runs are never ranked against HTTP <code>suite-v1</code> runs and are marked with their measurement method on the run page.</p>
+        <p class="hint">In-process and maker-reported external benchmarks may report decode speed excluding TTFT or peak batch throughput. Every public run stands in the ranking alongside its source, quantization, drafting, and measurement method so readers see all facts together.</p>
     </section>
 
     <section class="c-part" id="ranking">
-        <h2>Ranking rules &amp; provenance</h2>
-        <p>Compare engines only within the same model, GPU, workload, and concurrency. Engines within <strong>2%</strong> share a rank. Every unranked run stays visible in the same table below a divider so faster unranked or cited runs are never hidden.</p>
-        <h3>When a run is ranked</h3>
+        <h2>Ranking rules &amp; sources</h2>
+        <p>One ranking groups runs with the <strong>same model</strong>, <strong>same GPU model and count</strong>, <strong>same workload</strong>, and <strong>same (or near, e.g. 30–32) concurrency</strong>. Every engine with a public number gets a place in one sorted list — whether measured by us, submitted by the community, or reported by its maker with a link.</p>
+        <h3>How places work</h3>
         <ul>
-            <li>Measured by the signed <code>vok bench</code> tool (attested challenge-response, live wall-clock check, dynamic correctness gates, and token/timing coherence).</li>
-            <li>Records its engine version, quantization, and launch command so others can reproduce it.</li>
-            <li>At least two engines ran on the <strong>same physical machine</strong>. Two cards of the same GPU model differ in power limit, cooling, and host CPU, so runs from other machines are marked <code>Not comparable: other machine</code> and stand unranked below.</li>
-            <li>No parity-restricting condition (no disabled prefix cache, no ≤16K short-context cap on long-context models, no superseded weights, no private prompt suite).</li>
-            <li>Not flagged by moderation or automated 3× outlier quarantine.</li>
+            <li><strong>One row per engine</strong>: each engine appears once with its best run of its newest version; older versions and other runs open directly under its row.</li>
+            <li><strong>Tie threshold</strong>: values within <strong>2%</strong> on the same computer share a place; values within <strong>5%</strong> across different computers share a place.</li>
+            <li><strong>Plain facts on the row</strong>: host computer, driver, quantization, speculative decoding, engine version, and who measured do not split or hide engines — they are shown directly on the row and in its expandable details.</li>
+            <li><strong>What stays out</strong>: only flagged runs, failed correctness answers, and numbers from a different kind of work (such as a warm prompt cache hit counted as prefill speed, or batched throughput reported as single-request decode).</li>
+            <li><strong>No forced default filter</strong>: <code>/</code> opens with no model and no GPU pre-selected; chosen filters live only in the URL and Reset clears everything.</li>
         </ul>
-        <h3>Default selection rule</h3>
-        <p>When opened without filters, <code>/</code> displays the single-GPU <strong>(model, GPU)</strong> pair with the most engines ranked on one computer; the newest run breaks ties. Quick picks list the five most measured pairs plus VRAM budget and platform filters.</p>
-        <h3>Provenance badges</h3>
+        <h3>Source labels</h3>
         <ul>
-            <li><strong>Verified</strong>: independently repeated or verified by someone other than the engine&apos;s makers.</li>
-            <li><strong>Reproducible</strong>: submitted through the signed <code>vok bench</code> tool with GitHub identity, dynamic correctness checks, engine version, quantization, launch command, and run log recorded.</li>
-            <li><strong>Signed</strong>: submitted through the signed <code>vok bench</code> tool, but missing version, quantization, or launch command (unranked until complete).</li>
-            <li><strong>Lab</strong>: measured by the makers of Vok (appears alongside <strong>Reproducible</strong> or <strong>Signed</strong> for attested lab runs, or alongside <strong>Unattested</strong> for earlier runs — never labeled <strong>Verified</strong>).</li>
-            <li><strong>Unattested</strong>: recorded prior to signed <code>vok bench</code> submission; kept visible below the divider until re-measured.</li>
-            <li><strong>Cited</strong>: quoted from an external public source with a link; never ranked against local measurements.</li>
+            <li><strong>Measured by us</strong>: measured by the makers of Vok.</li>
+            <li><strong>Submitted</strong>: submitted by a community contributor via <code>vok bench</code>.</li>
+            <li><strong>Reported by its maker</strong>: quoted from an external public report or engine maker&apos;s page with a link.</li>
         </ul>
-        <p>Runs recorded before wall-time persistence display <code>Not stored</code> for wall time: the server verified token/time/speed coherence on ingest, but did not persist <code>wall_ms</code>. Most LLM runs are single-shot measurements; treat small margins cautiously and inspect launch commands.</p>
-        <h3>Anti-tamper checks</h3>
+        <p>Runs recorded before wall-time persistence display <code>Not stored</code> for wall time. Most LLM runs are single-shot measurements; treat small margins cautiously and inspect launch commands.</p>
+        <h3>Anti-tamper checks on CLI submissions</h3>
         <ul>
             <li>GitHub sign-in required for every CLI submission.</li>
             <li>Single-use HMAC-signed server challenge with randomized arithmetic, JSON schema, and needle-in-a-haystack correctness gates.</li>
@@ -87,7 +82,7 @@ const hasWeb = compared.some(c => c.key === "web");
     <section class="c-part" id="known">
         <h2>Known limitations of existing runs</h2>
         <ul>
-            <li><strong>Different physical machines.</strong> The 2026-12-21 <code>muse-glimmer-1.5-30b</code> RTX 5090 runs span three rented hosts. Basalt 0.10.0 and Vok 0.4.11 ran on the same host (up to 415 W); Vok 0.4.13 and 0.4.14 ran on two other hosts (up to 562 W and 508 W) with unrecorded power limits. Therefore Vok 0.4.11 is ranked against Basalt, while 0.4.13 and 0.4.14 appear below as <code>Not comparable: other machine</code>.</li>
+            <li><strong>Different physical machines.</strong> Some runs on the same GPU model come from different hosts with different CPUs, power limits, or cooling (for example, the 2026-12-21 <code>muse-glimmer-1.5-30b</code> RTX 5090 runs span hosts drawing 415 W to 562 W). Cross-computer comparisons therefore use a 5% tie band, and each run shows its host metadata and source.</li>
             <li><strong>Shared-host timing.</strong> The 2026-12-23 RTX 5090 runs come from one 400 W-capped rented host shared with other tenants. Vok ran back-to-back with Basalt and with Strata at C=1, while Basalt and Strata ran at least three hours apart.</li>
             <li><strong>Reasoning effort settings.</strong> In the 2026-12-21 <code>muse-glimmer-1.5-30b</code> runs, Vok 0.4.11 and 0.4.14 used low reasoning effort while Basalt used its default setting.</li>
             <li><strong>Legacy host metadata.</strong> Earlier runs stored only GPU profile metadata without host CPU or RAM; new runs record per-run CPU, RAM, and topology.</li>
@@ -109,8 +104,8 @@ const hasWeb = compared.some(c => c.key === "web");
         <h2>Condition disclosures</h2>
         <div class="scrollx">
             <table class="b-table b-table-plain c-table">
-                <thead><tr><th scope="col">Condition</th><th scope="col">Meaning</th><th scope="col">Rankable</th></tr></thead>
-                <tbody><tr each={c of conditionSpecs()}><th scope="row">{c.label}</th><td>{c.summary}</td><td>{c.restrictsParity ? "No" : "Yes"}</td></tr></tbody>
+                <thead><tr><th scope="col">Condition</th><th scope="col">Meaning</th></tr></thead>
+                <tbody><tr each={c of conditionSpecs()}><th scope="row">{c.label}</th><td>{c.summary}</td></tr></tbody>
             </table>
         </div>
     </section>
@@ -134,7 +129,7 @@ const hasWeb = compared.some(c => c.key === "web");
             <table class="b-table b-table-plain c-table">
                 <thead><tr><th scope="col">Endpoint</th><th scope="col">Description</th></tr></thead>
                 <tbody>
-                    <tr><th scope="row"><a href="/api/v1/runs" data-hard=""><code>GET /api/v1/runs</code></a></th><td>Filtered benchmark runs as JSON. Filters: <code>model</code>, <code>engine</code>, <code>gpu</code>, <code>workload</code>, <code>concurrency</code>, <code>quant</code>, <code>draft</code>, <code>os</code>, <code>backend</code>, <code>user</code>, <code>versions=all</code>, <code>sort</code>. Fields include <code>decode_solo_tps</code> (tok/s per request), <code>decode_agg_tps</code> (tok/s all requests), <code>prefill_tps</code> (tok/s), <code>ttft_ms</code> (ms), <code>vram_used_mib</code>, <code>watts</code>, <code>tok_per_w</code>, and <code>not_ranked</code>.</td></tr>
+                    <tr><th scope="row"><a href="/api/v1/runs" data-hard=""><code>GET /api/v1/runs</code></a></th><td>Filtered benchmark runs as JSON. Filters: <code>model</code>, <code>engine</code>, <code>gpu</code>, <code>workload</code>, <code>concurrency</code>, <code>quant</code>, <code>draft</code>, <code>os</code>, <code>backend</code>, <code>user</code>, <code>versions=all</code>, <code>sort</code>. Fields include <code>decode_solo_tps</code> (tok/s per request), <code>decode_agg_tps</code> (tok/s all requests), <code>prefill_tps</code> (tok/s), <code>ttft_ms</code> (ms), <code>vram_used_mib</code>, <code>watts</code>, <code>tok_per_w</code>, and <code>not_ranked</code> (empty for all normal public runs; non-empty only when flagged, failed correctness, or wrong kind of work).</td></tr>
                     <tr><th scope="row"><code>GET /api/v1/runs/ID</code></th><td>Full single-run JSON telemetry record including configuration, hardware metadata, command, notes, and correctness fields.</td></tr>
                     <tr><th scope="row"><code>GET /api/v1/runs/ID/document</code></th><td>Single run encoded in the signed <code>vok.bench.v1</code> document format.</td></tr>
                     <tr><th scope="row"><a href="/api/v1/meta" data-hard=""><code>GET /api/v1/meta</code></a></th><td>Catalog counts, models, engines, workloads, and condition definitions.</td></tr>

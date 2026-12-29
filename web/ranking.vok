@@ -1,158 +1,234 @@
 // SPDX-FileCopyrightText: 2026 Giz Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// The tables of the LLM runs. A table is one model on one kind of GPU doing one kind of work for one number of users: only there does a higher
-// number mean a faster engine. A run is ranked only when `rankGap` (schema.vok) finds nothing missing and one computer (computers.vok) made it
-// and a run of another engine: a view says so in its `gap`. The best other run of each engine stands
-// below the ranked ones, with the reason: a reader who asks what is fastest must see it. Every run that no table shows is in `rest`.
+// Single ranking engine shared by `/`, `/compare`, `/runs/:id`, and GPU × engine matrix.
+// One ranking = same model, same GPU model & count, same workload, and same (or near, e.g. 30–32) concurrency.
+// Every engine with a public, non-excluded run gets a place (1 row per engine = best run of its newest version;
+// older and other runs open under it). Ties: ≤2% on one computer, ≤5% on different computers.
 import * as Task from "vok/task";
 import {Cache} from "@vok/app";
 import {SNAPSHOT_TTL_MS, lazyCache, openCache} from "./api_util.vok";
-import {computerOf, tableOf} from "./computers.vok";
-import {EVEN, measuredByUs, workloads, workloadLabel} from "./schema.vok";
+import {concurrencyBucket, groupWorkload, rankingGroupOf, sameComputer} from "./computers.vok";
+import {EVEN, EVEN_DIFF, measuredByUs, workloads, workloadLabel} from "./schema.vok";
 import {
-    Catalog, Filter, RunView, entityFilter, filterRuns, filterRunsUnsorted, gpuShortLabel, gpuSlug, hydrate
+    Catalog, Filter, RunView, entityFilter, filterRuns, filterRunsUnsorted, gpuShortLabel, gpuSlug
 } from "./catalog_query.vok";
 
 /** What a ranking orders by: the speed of all its users together, of one user alone, of reading the prompt, or the first word. */
 export type Measure = "all" | "one" | "read" | "first";
-/** One run in its ranking. `place` 0: it has none. `width` is its share of the largest value, in percent. */
-export type Entry = { view: RunView; place: i64; width: i64; };
+
+/** One ranked engine row in a group. `otherRuns` holds older versions and other setups of the same engine in this group. */
+export type Entry = {
+    view: RunView;
+    otherRuns: Vec<RunView>;
+    place: i64;
+    tied: bool;
+    width: i64;
+};
+
 export type Board = {
-    key: string; work: string; users: i64; model: string; machine: string; measure: Measure; entries: Vec<Entry>;
-    /** The best run of each engine that is not ranked. */
-    others: Vec<Entry>;
-    /** How many ranked runs the whole table has, and how many of them the makers of Vok sent; a page can show fewer. */
-    whole: i64; ours: i64;
-    /** The value of the first ranked run, or 0. */
+    key: string;
+    work: string;
+    workloadId: string;
+    users: i64;
+    model: string;
+    machine: string;
+    measure: Measure;
+    entries: Vec<Entry>;
+    /** How many engines stand in this group, and how many of their headline runs the makers of Vok measured. */
+    whole: i64;
+    ours: i64;
+    /** The value of the first run, or 0. */
     lead: i64;
 };
-export type Boards = { boards: Vec<Board>; rest: Vec<Board>; };
+
+export type Boards = { boards: Vec<Board>; };
 
 export function measureOf(v: RunView): Measure {
     if (v.run.workload.startsWith("prefill-")) { return "read"; }
     if (v.run.workload === "prefix-cache") { return "first"; }
     return v.run.slots > 1 ? "all" : "one";
 }
+
 /** The value of V that MEASURE orders by, 0 when the run does not have it. */
 export function valueOf(v: RunView, measure: Measure): i64 {
     if (measure === "all") { return v.run.decodeAggX10; }
     if (measure === "read") { return v.run.prefillX10; }
     return measure === "first" ? v.run.ttftMs : v.run.decodeSoloX10;
 }
+
 export function better(a: i64, b: i64, measure: Measure): bool {
     if (a <= 0 || b <= 0) { return a > b; }
     return measure === "first" ? a < b : a > b;
 }
-export function level(a: i64, b: i64): bool {
-    const low = f64(Math.minI64(a, b)); const high = f64(Math.maxI64(a, b));
-    return low > 0.0 && high / low <= 1.0 + EVEN;
+
+/** Values within 2% on one computer (or 5% on different computers) share a place. */
+export function level(a: i64, b: i64, onSameComputer: bool = true): bool {
+    const low = f64(Math.minI64(a, b));
+    const high = f64(Math.maxI64(a, b));
+    const tol = onSameComputer ? EVEN : EVEN_DIFF;
+    return low > 0.0 && high / low <= 1.0 + tol;
 }
 
-/** The runs of CAT that F lets through, and the older versions that have a place where the newest one of the engine has none. */
-export function comparableFrom(cat: Catalog, f: Filter, latest: Vec<RunView>): Vec<RunView> {
-    if (f.allVersions) { return latest; }
-    const line = (v: RunView): string => `${v.engine.slug}|${tableOf(v.run)}`;
-    let have = new Set<string>();
-    for (const v of latest) {
-        if (v.gap === "") { have.add(line(v)); }
+export function levelViews(a: RunView, b: RunView, measure: Measure): bool {
+    return level(valueOf(a, measure), valueOf(b, measure), sameComputer(a.run, b.run));
+}
+
+function compareViews(a: RunView, b: RunView, measure: Measure): bool {
+    const va = valueOf(a, measure);
+    const vb = valueOf(b, measure);
+    if (va !== vb) { return better(va, vb, measure); }
+    if (a.run.attested !== b.run.attested) { return a.run.attested; }
+    if (a.run.exactPass !== b.run.exactPass) { return a.run.exactPass > b.run.exactPass; }
+    if (a.run.measuredDay !== b.run.measuredDay) { return a.run.measuredDay > b.run.measuredDay; }
+    return a.run.id < b.run.id;
+}
+
+function isSuperseded(v: RunView): bool {
+    return v.run.conditions.includes("superseded-weights");
+}
+
+/** Picks an engine's headline run in one group: its best run of its newest version; remaining runs open under it. */
+function pickEngineBest(engRuns: Vec<RunView>, measure: Measure): { best: RunView; others: Vec<RunView>; } {
+    if (engRuns.length === 1) { return { best: engRuns[0], others: [] }; }
+    const active = engRuns.filter(v => !isSuperseded(v));
+    const pool = active.length > 0 ? active : engRuns;
+
+    let newestDay = "";
+    for (const v of pool) {
+        if (v.run.measuredDay > newestDay) { newestDay = v.run.measuredDay; }
     }
-    const allRuns = filterRunsUnsorted(cat, { ...f, allVersions: true });
-    let extra: Vec<RunView> = [];
-    for (const v of allRuns) {
-        if (v.gap === "" && !have.has(line(v))) { extra.push(v); }
+    let newestVers = new Set<string>();
+    for (const v of pool) {
+        if (v.run.measuredDay === newestDay) {
+            const ver = v.run.engineVersion.trim().toLowerCase();
+            if (ver !== "" && ver !== "unknown") { newestVers.add(ver); }
+        }
     }
-    if (extra.length === 0) { return latest; }
-    return [...latest, ...extra];
+
+    let newestCands: Vec<RunView> = [];
+    for (const v of pool) {
+        const ver = v.run.engineVersion.trim().toLowerCase();
+        if (v.run.measuredDay === newestDay || (ver !== "" && newestVers.has(ver))) {
+            newestCands.push(v);
+        }
+    }
+    if (newestCands.length === 0) { newestCands = pool; }
+    newestCands.sort((a, b) => compareViews(a, b, measure));
+    const best = newestCands[0];
+
+    let others: Vec<RunView> = [];
+    for (const v of engRuns) {
+        if (v.run.id !== best.run.id) { others.push(v); }
+    }
+    others.sort((a, b) => compareViews(a, b, measure));
+    return { best, others };
 }
 
-export function comparable(cat: Catalog, f: Filter): Vec<RunView> {
-    return comparableFrom(cat, f, filterRuns(cat, f));
-}
-
-function boardWorkload(b: Board): string {
-    return b.entries.length > 0 ? b.entries[0].view.run.workload : b.others.length > 0 ? b.others[0].view.run.workload : "";
-}
-
-function boardModelSlug(b: Board): string {
-    return b.entries.length > 0 ? b.entries[0].view.model.slug : b.others.length > 0 ? b.others[0].view.model.slug : "";
-}
-
-function boardGpuSlug(b: Board): string {
-    if (b.entries.length > 0) { return gpuSlug(b.entries[0].view.hw.gpuModel); }
-    if (b.others.length > 0) { return gpuSlug(b.others[0].view.hw.gpuModel); }
-    return "";
-}
-
-/** ROWS as one table for each model, machine, kind of work and number of users. RANKED: the ranked runs get their places and the other engines stand below. */
-function boardsOf(rows: Vec<RunView>, ranked: bool): Vec<Board> {
+/** Builds unified boards for all eligible runs. Each group = (model, GPU model & count, workload, concurrency bucket).
+ * When ALL_VERSIONS is false, each engine appears once with its best run of its newest version and its remaining runs in `otherRuns`. */
+function boardsOf(rows: Vec<RunView>, allVersions: bool): Vec<Board> {
     let groups = new Map<string, Vec<i64>>();
+    let groupOrder: Vec<string> = [];
     for (let i = 0; i < rows.length; i += 1) {
-        const key = tableOf(rows[i].run);
+        const v = rows[i];
+        if (v.gap !== "") { continue; }
+        const m = measureOf(v);
+        if (valueOf(v, m) <= 0) { continue; }
+        const key = rankingGroupOf(v.run, gpuSlug(v.hw.gpuModel), v.hw.gpuCount);
+        if (!groups.has(key)) { groupOrder.push(key); }
         let some = groups.get(key) ?? [];
         some.push(i);
         groups.set(key, some);
     }
+
     let out: Vec<Board> = [];
     let engCounts: Vec<i64> = [];
     let wlIndices: Vec<i64> = [];
     const order = workloads().map(each => each.id);
-    for (const [key, groupIdx] of groups.entries()) {
+
+    for (const key of groupOrder) {
+        const groupIdx = groups.get(key)!;
         const first = rows[groupIdx[0]];
         const measure = measureOf(first);
-        let sortedIdx = [...groupIdx];
-        sortedIdx.sort((ai: i64, bi: i64): bool => better(valueOf(rows[ai], measure), valueOf(rows[bi], measure), measure));
+        const canonWl = groupWorkload(first.run.workload, first.run.slots);
+        const bucketUsers = concurrencyBucket(first.run.slots);
+
+        let chosen: Vec<{ view: RunView; others: Vec<RunView>; }> = [];
+        if (allVersions) {
+            let list = groupIdx.map(idx => rows[idx]);
+            list.sort((a, b) => compareViews(a, b, measure));
+            for (const v of list) { chosen.push({ view: v, others: [] }); }
+        } else {
+            let byEng = new Map<string, Vec<RunView>>();
+            let engOrder: Vec<string> = [];
+            for (const idx of groupIdx) {
+                const v = rows[idx];
+                if (!byEng.has(v.engine.slug)) { engOrder.push(v.engine.slug); }
+                let list = byEng.get(v.engine.slug) ?? [];
+                list.push(v);
+                byEng.set(v.engine.slug, list);
+            }
+            for (const slug of engOrder) {
+                const picked = pickEngineBest(byEng.get(slug)!, measure);
+                chosen.push({ view: picked.best, others: picked.others });
+            }
+            chosen.sort((a, b) => compareViews(a.view, b.view, measure));
+        }
+
+        if (chosen.length === 0) { continue; }
         let most: i64 = 1;
-        for (const idx of sortedIdx) {
-            const val = valueOf(rows[idx], measure);
+        for (const item of chosen) {
+            const val = valueOf(item.view, measure);
             if (val > most) { most = val; }
         }
-        let someIdx: Vec<i64> = [];
-        if (ranked) {
-            for (const idx of sortedIdx) { if (rows[idx].gap === "") { someIdx.push(idx); } }
-        } else {
-            someIdx = sortedIdx;
-        }
+
+        let places: Vec<i64> = [];
         let head: i64 = 0;
+        for (let i = 0; i < chosen.length; i += 1) {
+            if (i > 0 && !levelViews(chosen[head].view, chosen[i].view, measure)) { head = i; }
+            places.push(head + 1);
+        }
+
         let entries: Vec<Entry> = [];
         let ours: i64 = 0;
         let engSet = new Set<string>();
-        for (let i = 0; i < someIdx.length; i += 1) {
-            const v = rows[someIdx[i]];
-            const value = valueOf(v, measure);
-            if (i > 0 && !level(valueOf(rows[someIdx[head]], measure), value)) { head = i; }
-            entries.push({ view: v, place: ranked && value > 0 ? head + 1 : 0, width: value * 100 / most });
-            if (measuredByUs(v.run)) { ours += 1; }
-            engSet.add(v.engine.slug);
+        for (let i = 0; i < chosen.length; i += 1) {
+            const item = chosen[i];
+            const val = valueOf(item.view, measure);
+            const tied = (i > 0 && places[i] === places[i - 1]) || (i + 1 < chosen.length && places[i] === places[i + 1]);
+            entries.push({
+                view: item.view,
+                otherRuns: item.others,
+                place: places[i],
+                tied,
+                width: measure === "first" ? 0 : val * 100 / most
+            });
+            if (measuredByUs(item.view.run)) { ours += 1; }
+            engSet.add(item.view.engine.slug);
         }
-        let seen = new Set<string>();
-        let others: Vec<Entry> = [];
-        if (ranked) {
-            for (const idx of sortedIdx) {
-                const v = rows[idx];
-                // A ranked run of the same engine that is as fast says it already.
-                if (seen.has(v.engine.slug)) { continue; }
-                if (v.gap === "") { seen.add(v.engine.slug); continue; }
-                const val = valueOf(v, measure);
-                if (v.run.status === "flagged" || val <= 0) { continue; }
-                seen.add(v.engine.slug);
-                engSet.add(v.engine.slug);
-                others.push({ view: v, place: 0, width: val * 100 / most });
-            }
-        }
-        const wl = entries.length > 0 ? entries[0].view.run.workload : others.length > 0 ? others[0].view.run.workload : first.run.workload;
-        const wi = order.indexOf(wl);
+
+        const wi = order.indexOf(canonWl);
         engCounts.push(engSet.size());
         wlIndices.push(wi < 0 ? order.length : wi);
         out.push({
-            key, work: workloadLabel(first.run.workload), users: first.run.slots, model: first.model.name, machine: gpuShortLabel(first.hw),
-            measure, entries, others, whole: someIdx.length, ours, lead: ranked && someIdx.length > 0 ? valueOf(rows[someIdx[0]], measure) : 0
+            key,
+            work: workloadLabel(canonWl),
+            workloadId: canonWl,
+            users: bucketUsers,
+            model: first.model.name,
+            machine: gpuShortLabel(first.hw),
+            measure,
+            entries,
+            whole: entries.length,
+            ours,
+            lead: valueOf(entries[0].view, measure)
         });
     }
+
     let bOrder: Vec<i64> = [];
     for (let i = 0; i < out.length; i += 1) { bOrder.push(i); }
     bOrder.sort((ai, bi) => {
-        // The tables with the most engines answer the most.
         if (engCounts[ai] !== engCounts[bi]) { return engCounts[ai] > engCounts[bi]; }
         if (wlIndices[ai] !== wlIndices[bi]) { return wlIndices[ai] < wlIndices[bi]; }
         return out[ai].key < out[bi].key;
@@ -162,147 +238,55 @@ function boardsOf(rows: Vec<RunView>, ranked: bool): Vec<Board> {
     return sortedOut;
 }
 
-type IndexedBoards = {
-    all: Vec<Board>;
-    byModel: Map<string, Vec<i64>>;
-    byGpu: Map<string, Vec<i64>>;
-    modelOf: Vec<string>;
-    gpuOf: Vec<string>;
-};
-
-const BOARDS_CACHE = lazyCache<IndexedBoards>(16777216);
-const WIDEST_CACHE = lazyCache<Pair>(1048576);
-const TOP_PAIRS_CACHE = lazyCache<Vec<QuickPick>>(1048576);
-
-function buildIndexedBoards(cat: Catalog, allVersions: bool): IndexedBoards {
-    const allRuns = comparable(cat, { ...entityFilter("", ""), allVersions });
-    let nonFlagged: Vec<RunView> = [];
-    for (const v of allRuns) {
-        if (v.run.status !== "flagged") { nonFlagged.push(v); }
+/** Computes ranked boards for F. When ALL_POOL is supplied (all versions matching F), each engine's headline row
+ * is its best run of its newest version and older/other runs attach to `otherRuns` so they open right under it. */
+export function boards(cat: Catalog, f: Filter, rows: Vec<RunView>, allPoolOpt: Option<Vec<RunView>> = undefined): Boards {
+    const pool = f.allVersions ? rows : (allPoolOpt ?? filterRunsUnsorted(cat, { ...f, allVersions: true }));
+    const built = boardsOf(pool, f.allVersions);
+    if (f.sort === "" || (f.sort !== "ttft" && f.sort !== "tok_per_w" && f.sort !== "newest")) {
+        return { boards: built };
     }
-    const all = boardsOf(nonFlagged, true);
-    let byModel = new Map<string, Vec<i64>>();
-    let byGpu = new Map<string, Vec<i64>>();
-    let modelOf: Vec<string> = [];
-    let gpuOf: Vec<string> = [];
-    for (let i = 0; i < all.length; i += 1) {
-        const ms = boardModelSlug(all[i]);
-        const gs = boardGpuSlug(all[i]);
-        modelOf.push(ms);
-        gpuOf.push(gs);
-        let ml = byModel.get(ms) ?? []; ml.push(i); byModel.set(ms, ml);
-        let gl = byGpu.get(gs) ?? []; gl.push(i); byGpu.set(gs, gl);
-    }
-    return { all, byModel, byGpu, modelOf, gpuOf };
+    return {
+        boards: built.map((b): Board => ({ ...b, entries: ordered(b.entries, f.sort) }))
+    };
 }
 
-function getRankedBoards(cat: Catalog, allVersions: bool): IndexedBoards {
-    if (!cat.isPublicSnapshot) {
-        return buildIndexedBoards(cat, allVersions);
-    }
-    const store = openCache(BOARDS_CACHE);
-    const key = `${cat.snapshotId}|${allVersions ? "all" : "latest"}`;
-    const hit = store.get(key, cat.snapshotId, Task.now());
-    if (hit !== undefined) { return hit!; }
-    const gen = store.generation();
-    const built = buildIndexedBoards(cat, allVersions);
-    const now = Task.now();
-    store.put(
-        Cache.Entry<IndexedBoards>(key, ["rank"], now + SNAPSHOT_TTL_MS, cat.snapshotId, built.all.length * 1024 + 4096, built),
-        now,
-        gen
-    );
-    return built;
-}
-
-/** The tables of ROWS, the runs of CAT that F lets through. A place is always the one among all runs of the set-up: a filter hides rows and
- * moves nobody up. */
-export function boards(cat: Catalog, f: Filter, rows: Vec<RunView>): Boards {
-    let shown = new Set<string>();
-    for (const v of rows) { shown.add(v.run.id); }
-
-    let out: Vec<Board> = [];
-    let told = new Set<string>();
-
-    if (cat.isPublicSnapshot) {
-        const ib = getRankedBoards(cat, f.allVersions);
-        let candOpt: Option<Vec<i64>> = undefined;
-        if (f.model !== "") { candOpt = Option.some(ib.byModel.get(f.model) ?? []); }
-        else if (f.gpu !== "") { candOpt = Option.some(ib.byGpu.get(f.gpu) ?? []); }
-        const useCand = candOpt !== undefined;
-        const count = useCand ? candOpt!.length : ib.all.length;
-        for (let ci = 0; ci < count; ci += 1) {
-            const bi = useCand ? candOpt![ci] : ci;
-            if (f.model !== "" && ib.modelOf[bi] !== f.model) { continue; }
-            if (f.gpu !== "" && ib.gpuOf[bi] !== f.gpu) { continue; }
-            const board = ib.all[bi];
-            let entries: Vec<Entry> = [];
-            for (const e of board.entries) { if (shown.has(e.view.run.id)) { entries.push(e); } }
-            let own: Vec<Entry> = [];
-            for (const e of board.others) { if (shown.has(e.view.run.id)) { own.push(e); } }
-            if (entries.length + own.length === 0) { continue; }
-            const sEntries = ordered(entries, f.sort);
-            const sOwn = ordered(own, f.sort);
-            for (const e of sEntries) { told.add(e.view.run.id); }
-            for (const e of sOwn) { told.add(e.view.run.id); }
-            out.push({ ...board, entries: sEntries, others: sOwn });
-        }
-    } else {
-        const all = comparable(cat, { ...entityFilter("", ""), model: f.model, gpu: f.gpu, allVersions: f.allVersions });
-        let nonFlagged: Vec<RunView> = [];
-        for (const v of all) { if (v.run.status !== "flagged") { nonFlagged.push(v); } }
-        for (const board of boardsOf(nonFlagged, true)) {
-            let entries: Vec<Entry> = [];
-            for (const e of board.entries) { if (shown.has(e.view.run.id)) { entries.push(e); } }
-            let own: Vec<Entry> = [];
-            for (const e of board.others) { if (shown.has(e.view.run.id)) { own.push(e); } }
-            if (entries.length + own.length === 0) { continue; }
-            const sEntries = ordered(entries, f.sort);
-            const sOwn = ordered(own, f.sort);
-            for (const e of sEntries) { told.add(e.view.run.id); }
-            for (const e of sOwn) { told.add(e.view.run.id); }
-            out.push({ ...board, entries: sEntries, others: sOwn });
-        }
-    }
-    let restRows: Vec<RunView> = [];
-    for (const v of rows) { if (!told.has(v.run.id)) { restRows.push(v); } }
-    return { boards: out, rest: restRows.length > 0 ? boardsOf(restRows, false) : [] };
-}
-
-/** ENTRIES in the order that SORT asks for; each keeps its place. */
 function ordered(entries: Vec<Entry>, sort: string): Vec<Entry> {
-    if (entries.length <= 1 || (sort !== "ttft" && sort !== "tok_per_w" && sort !== "newest")) { return entries; }
+    if (entries.length <= 1) { return entries; }
     let idx: Vec<i64> = [];
     for (let i = 0; i < entries.length; i += 1) { idx.push(i); }
     if (sort === "ttft") { idx.sort((a, b) => better(entries[a].view.run.ttftMs, entries[b].view.run.ttftMs, "first")); }
     else if (sort === "tok_per_w") { idx.sort((a, b) => entries[a].view.run.tokPerWX10 > entries[b].view.run.tokPerWX10); }
     else { idx.sort((a, b) => entries[a].view.run.measuredDay > entries[b].view.run.measuredDay); }
     let out: Vec<Entry> = [];
-    for (const i of idx) { out.push(entries[i]); }
+    for (let i = 0; i < idx.length; i += 1) {
+        const e = entries[idx[i]];
+        out.push({ ...e, place: i + 1, tied: false });
+    }
     return out;
 }
 
 export type Pair = { model: string; gpu: string; };
-
 export type QuickPick = { model: string; modelName: string; gpu: string; gpuLabel: string; runs: i64; };
 
 export type UnifiedRow = {
     view: RunView;
+    otherRuns: Vec<RunView>;
     place: i64;
+    tied: bool;
     groupSize: i64;
     groupOurs: i64;
     width: i64;
-    ranked: bool;
     groupStart: bool;
+    groupKey: string;
     measure: Measure;
     primaryVal: i64;
 };
 
 export type UnifiedTable = {
-    ranked: Vec<UnifiedRow>;
-    unranked: Vec<UnifiedRow>;
-    totalRanked: i64;
-    totalUnranked: i64;
+    rows: Vec<UnifiedRow>;
+    totalRows: i64;
+    otherRunsCount: i64;
     hasMultiConcurrency: bool;
     hasPrefill: bool;
     hasMultiModel: bool;
@@ -375,24 +359,25 @@ function sortUnifiedIndices(list: Vec<UnifiedRow>, sort: string): Vec<i64> {
     return idx;
 }
 
-/** Builds ONE dense unified table from computed apples-to-apples rankings.
- * Ranked rows sit on top (keeping their exact same-computer rank); unranked rows stand below a thin divider. */
+/** Builds ONE unified table from computed boards. Every eligible engine stands in its group in speed order with a place. */
 export function unifiedTable(cat: Catalog, f: Filter, rows: Vec<RunView>, computed: Boards): UnifiedTable {
-    let ranked: Vec<UnifiedRow> = [];
-    let unranked: Vec<UnifiedRow> = [];
+    void(cat);
+    void(rows);
+    let outRows: Vec<UnifiedRow> = [];
+    let otherRunsCount: i64 = 0;
     let seen = new Set<string>();
     const allBoards = computed.boards;
 
-    // Sort board indices by canonical workload order (chat -> prose -> code -> json -> C=4 -> C=8 -> C=16 -> C=32 -> prefill).
     let bWlIdx: Vec<i64> = [];
     let bOrder: Vec<i64> = [];
     for (let i = 0; i < allBoards.length; i += 1) {
-        bWlIdx.push(workloadOrderIndex(boardWorkload(allBoards[i])));
+        bWlIdx.push(workloadOrderIndex(allBoards[i].workloadId));
         bOrder.push(i);
     }
     bOrder.sort((ai, bi) => {
         if (bWlIdx[ai] !== bWlIdx[bi]) { return bWlIdx[ai] < bWlIdx[bi]; }
         if (allBoards[ai].users !== allBoards[bi].users) { return allBoards[ai].users < allBoards[bi].users; }
+        if (allBoards[ai].whole !== allBoards[bi].whole) { return allBoards[ai].whole > allBoards[bi].whole; }
         return allBoards[ai].key < allBoards[bi].key;
     });
 
@@ -402,60 +387,31 @@ export function unifiedTable(cat: Catalog, f: Filter, rows: Vec<RunView>, comput
         for (const e of board.entries) {
             if (seen.has(e.view.run.id)) { continue; }
             seen.add(e.view.run.id);
-            ranked.push({
-                view: e.view, place: e.place, groupSize: board.whole, groupOurs: board.ours,
-                width: e.width, ranked: true, groupStart: firstInGroup,
-                measure: board.measure, primaryVal: valueOf(e.view, board.measure)
+            otherRunsCount += e.otherRuns.length;
+            outRows.push({
+                view: e.view,
+                otherRuns: e.otherRuns,
+                place: e.place,
+                tied: e.tied,
+                groupSize: board.whole,
+                groupOurs: board.ours,
+                width: e.width,
+                groupStart: firstInGroup,
+                groupKey: board.key,
+                measure: board.measure,
+                primaryVal: valueOf(e.view, board.measure)
             });
             firstInGroup = false;
-        }
-        let firstUnranked = true;
-        for (const e of board.others) {
-            if (seen.has(e.view.run.id)) { continue; }
-            seen.add(e.view.run.id);
-            unranked.push({
-                view: e.view, place: 0, groupSize: board.whole, groupOurs: board.ours,
-                width: e.width, ranked: false, groupStart: firstUnranked,
-                measure: board.measure, primaryVal: valueOf(e.view, board.measure)
-            });
-            firstUnranked = false;
-        }
-    }
-
-    // Add remaining filtered runs (e.g. non-best unranked or flagged runs) below unranked.
-    const restBoards = computed.rest;
-    if (restBoards.length > 0) {
-        let rWlIdx: Vec<i64> = [];
-        let rOrder: Vec<i64> = [];
-        for (let i = 0; i < restBoards.length; i += 1) {
-            rWlIdx.push(workloadOrderIndex(restBoards[i].entries[0].view.run.workload));
-            rOrder.push(i);
-        }
-        rOrder.sort((ai, bi) => {
-            if (rWlIdx[ai] !== rWlIdx[bi]) { return rWlIdx[ai] < rWlIdx[bi]; }
-            return restBoards[ai].key < restBoards[bi].key;
-        });
-        for (const bi of rOrder) {
-            const board = restBoards[bi];
-            for (const e of board.entries) {
-                if (seen.has(e.view.run.id)) { continue; }
-                seen.add(e.view.run.id);
-                unranked.push({
-                    view: e.view, place: 0, groupSize: 0, groupOurs: 0,
-                    width: e.width, ranked: false, groupStart: false,
-                    measure: board.measure, primaryVal: valueOf(e.view, board.measure)
-                });
-            }
         }
     }
 
     let hasMultiConcurrency = false;
     let hasPrefill = false;
-    let allPrefill = (ranked.length + unranked.length) > 0;
+    let allPrefill = outRows.length > 0;
     let modelSet = new Set<string>();
     let gpuSet = new Set<string>();
     let gpuCache = new Map<string, string>();
-    const scanRow = (r: UnifiedRow): void => {
+    for (const r of outRows) {
         if (r.view.run.slots > 1) { hasMultiConcurrency = true; }
         if (r.view.run.prefillX10 > 0) { hasPrefill = true; }
         if (r.measure !== "read") { allPrefill = false; }
@@ -464,9 +420,7 @@ export function unifiedTable(cat: Catalog, f: Filter, rows: Vec<RunView>, comput
         let gs = gpuCache.get(gm);
         if (gs === undefined) { gs = Option.some(gpuSlug(gm)); gpuCache.set(gm, gs!); }
         gpuSet.add(gs!);
-    };
-    for (const r of ranked) { scanRow(r); }
-    for (const r of unranked) { scanRow(r); }
+    }
 
     const primaryCol = f.sort === "solo" || f.sort === "agg" || f.sort === "prefill" ? f.sort
         : allPrefill ? "prefill" : hasMultiConcurrency ? "agg" : "solo";
@@ -475,143 +429,81 @@ export function unifiedTable(cat: Catalog, f: Filter, rows: Vec<RunView>, comput
         const valFor = (r: UnifiedRow): i64 => primaryCol === "agg" ? (r.view.run.slots > 1 ? r.view.run.decodeAggX10 : 0)
             : primaryCol === "prefill" ? r.view.run.prefillX10 : r.view.run.decodeSoloX10;
         let maxVal: i64 = 1;
-        for (const r of ranked) { const v = valFor(r); if (v > maxVal) { maxVal = v; } }
-        for (const r of unranked) { const v = valFor(r); if (v > maxVal) { maxVal = v; } }
-
-        const rIdx = sortUnifiedIndices(ranked, f.sort);
-        let newRanked: Vec<UnifiedRow> = [];
-        for (const i of rIdx) {
-            const r = ranked[i];
-            newRanked.push({ ...r, groupStart: false, width: valFor(r) * 100 / maxVal });
+        for (const r of outRows) { const v = valFor(r); if (v > maxVal) { maxVal = v; } }
+        const rIdx = sortUnifiedIndices(outRows, f.sort);
+        let sorted: Vec<UnifiedRow> = [];
+        for (let pos = 0; pos < rIdx.length; pos += 1) {
+            const r = outRows[rIdx[pos]];
+            sorted.push({ ...r, place: pos + 1, tied: false, groupStart: false, width: valFor(r) * 100 / maxVal });
         }
-        ranked = newRanked;
-
-        const uIdx = sortUnifiedIndices(unranked, f.sort);
-        let newUnranked: Vec<UnifiedRow> = [];
-        for (const i of uIdx) {
-            const r = unranked[i];
-            newUnranked.push({ ...r, groupStart: false, width: valFor(r) * 100 / maxVal });
-        }
-        unranked = newUnranked;
+        outRows = sorted;
     }
 
     return {
-        ranked, unranked, totalRanked: ranked.length, totalUnranked: unranked.length,
-        hasMultiConcurrency, hasPrefill,
-        hasMultiModel: modelSet.size() > 1, hasMultiGpu: gpuSet.size() > 1,
+        rows: outRows,
+        totalRows: outRows.length,
+        otherRunsCount,
+        hasMultiConcurrency,
+        hasPrefill,
+        hasMultiModel: modelSet.size() > 1,
+        hasMultiGpu: gpuSet.size() > 1,
         primaryCol
     };
 }
 
-type PairStats = {
-    pair: Pair;
-    byComputer: Map<string, Set<string>>;
-    compDay: Map<string, string>;
-    compCreated: Map<string, i64>;
-    allEngines: Set<string>;
-    newestDay: string;
-    newestCreated: i64;
-    runs: i64;
-};
+const WIDEST_CACHE = lazyCache<Pair>(1048576);
+const TOP_PAIRS_CACHE = lazyCache<Vec<QuickPick>>(1048576);
 
-/** Neutral default pair rule: the model and single GPU with the most engines ranked on one computer;
- * the newest ranked run on that computer breaks ties (with deterministic key tiebreak).
- * Falls back to most engines measured when no pair has ranked runs yet. */
+/** Most-measured single-GPU (model, GPU) pair (used as initial selection on `/compare` and `view=matrix`, never forced on `/`). */
 export function widestPair(cat: Catalog): Pair {
     const widestKey = `${cat.snapshotId}`;
     if (cat.isPublicSnapshot) {
         const hit = openCache(WIDEST_CACHE).get(widestKey, cat.snapshotId, Task.now());
         if (hit !== undefined) { return hit!; }
     }
-    const widestStore: Option<Cache.Store<Pair>> = cat.isPublicSnapshot ? openCache(WIDEST_CACHE) : undefined;
-    const widestGen = widestStore !== undefined ? widestStore!.generation() : 0;
-    let stats = new Map<string, PairStats>();
+    const store: Option<Cache.Store<Pair>> = cat.isPublicSnapshot ? openCache(WIDEST_CACHE) : undefined;
+    const gen = store !== undefined ? store!.generation() : 0;
+    let enginesByPair = new Map<string, Set<string>>();
+    let runsByPair = new Map<string, i64>();
+    let dayByPair = new Map<string, string>();
+    let pairByKey = new Map<string, Pair>();
     for (const ir of cat.indexed) {
         const v = ir.view;
         const r = v.run;
-        if (r.status === "flagged" || ir.superseded) { continue; }
-        if (v.hw.gpuCount !== 1) { continue; }
-        const gSlug = ir.gpuSlug;
-        const key = `${r.modelSlug}|${gSlug}`;
-        let st = stats.get(key);
-        if (st === undefined) {
-            st = {
-                pair: { model: r.modelSlug, gpu: gSlug },
-                byComputer: new Map<string, Set<string>>(),
-                compDay: new Map<string, string>(),
-                compCreated: new Map<string, i64>(),
-                allEngines: new Set<string>(),
-                newestDay: "", newestCreated: 0, runs: 0
-            };
-        }
-        let cur = st!;
-        cur.runs += 1;
-        cur.allEngines.add(r.engineSlug);
-        if (r.measuredDay > cur.newestDay) { cur.newestDay = r.measuredDay; }
-        if (r.created > cur.newestCreated) { cur.newestCreated = r.created; }
-        if (v.gap === "") {
-            const comp = computerOf(r);
-            if (comp !== "") {
-                let engs = cur.byComputer.get(comp) ?? new Set<string>();
-                engs.add(r.engineSlug);
-                cur.byComputer.set(comp, engs);
-                if (r.measuredDay > (cur.compDay.get(comp) ?? "")) { cur.compDay.set(comp, r.measuredDay); }
-                if (r.created > (cur.compCreated.get(comp) ?? 0)) { cur.compCreated.set(comp, r.created); }
-            }
-        }
-        stats.set(key, cur);
+        if (v.gap !== "" || ir.superseded || v.hw.gpuCount !== 1) { continue; }
+        const key = `${r.modelSlug}|${ir.gpuSlug}`;
+        if (!pairByKey.has(key)) { pairByKey.set(key, { model: r.modelSlug, gpu: ir.gpuSlug }); }
+        let engs = enginesByPair.get(key) ?? new Set<string>();
+        engs.add(r.engineSlug);
+        enginesByPair.set(key, engs);
+        runsByPair.set(key, (runsByPair.get(key) ?? 0) + 1);
+        if (r.measuredDay > (dayByPair.get(key) ?? "")) { dayByPair.set(key, r.measuredDay); }
     }
-
     let best: Pair = { model: "", gpu: "" };
-    let bestRanked: i64 = -1;
+    let bestEng: i64 = -1;
     let bestDay = "";
-    let bestCreated: i64 = -1;
-    let bestAllEng: i64 = -1;
     let bestRuns: i64 = -1;
-    for (const st of stats.values()) {
-        let maxRanked: i64 = 0;
-        let rankedDay = "";
-        let rankedCreated: i64 = 0;
-        for (const [comp, engs] of st.byComputer.entries()) {
-            const sz = engs.size();
-            const cd = st.compDay.get(comp) ?? "";
-            const cc = st.compCreated.get(comp) ?? 0;
-            if (sz > maxRanked || (sz === maxRanked && (cd > rankedDay || (cd === rankedDay && cc > rankedCreated)))) {
-                maxRanked = sz;
-                rankedDay = cd;
-                rankedCreated = cc;
-            }
-        }
-        const allEng = st.allEngines.size();
-        const cmpKey = best.model === "" || st.pair.model < best.model || (st.pair.model === best.model && st.pair.gpu < best.gpu);
-        const betterThan = maxRanked !== bestRanked ? maxRanked > bestRanked
-            : maxRanked > 0
-                ? (rankedDay !== bestDay ? rankedDay > bestDay : rankedCreated !== bestCreated ? rankedCreated > bestCreated : cmpKey)
-                : (allEng !== bestAllEng ? allEng > bestAllEng
-                    : st.newestDay !== bestDay ? st.newestDay > bestDay
-                    : st.runs !== bestRuns ? st.runs > bestRuns : cmpKey);
-        if (betterThan) {
-            best = st.pair;
-            bestRanked = maxRanked;
-            bestDay = maxRanked > 0 ? rankedDay : st.newestDay;
-            bestCreated = maxRanked > 0 ? rankedCreated : st.newestCreated;
-            bestAllEng = allEng;
-            bestRuns = st.runs;
-        }
+    for (const [key, pair] of pairByKey.entries()) {
+        const eng = enginesByPair.get(key)!.size();
+        const day = dayByPair.get(key) ?? "";
+        const runs = runsByPair.get(key) ?? 0;
+        const betterThan = eng !== bestEng ? eng > bestEng
+            : day !== bestDay ? day > bestDay
+            : runs !== bestRuns ? runs > bestRuns
+            : (best.model === "" || pair.model < best.model || (pair.model === best.model && pair.gpu < best.gpu));
+        if (betterThan) { best = pair; bestEng = eng; bestDay = day; bestRuns = runs; }
     }
-    if (widestStore !== undefined) {
+    if (store !== undefined) {
         const now = Task.now();
-        widestStore!.put(Cache.Entry<Pair>(widestKey, ["rank"], now + SNAPSHOT_TTL_MS, cat.snapshotId, 256, best), now, widestGen);
+        store!.put(Cache.Entry<Pair>(widestKey, ["rank"], now + SNAPSHOT_TTL_MS, cat.snapshotId, 256, best), now, gen);
     }
     return best;
 }
 
-/** Short model name for compact quick-pick chips. */
 function compactModelName(raw: string): string {
     return raw.replace("-Preview", "").replace("-preview", "");
 }
 
-/** Short human GPU label for compact quick-pick chips (strips redundant "NVIDIA GeForce " / "Blackwell Server Edition"). */
 function compactGpuName(raw: string): string {
     return raw.replace("NVIDIA GeForce ", "").replace("NVIDIA ", "").replace(" Blackwell Server Edition", "").replace("AMD ", "");
 }
@@ -630,8 +522,7 @@ export function topPairs(cat: Catalog, limit: i64 = 5): Vec<QuickPick> {
     for (const ir of cat.indexed) {
         const v = ir.view;
         const r = v.run;
-        if (r.status === "flagged" || ir.superseded) { continue; }
-        if (v.hw.gpuCount !== 1) { continue; }
+        if (v.gap !== "" || ir.superseded || v.hw.gpuCount !== 1) { continue; }
         const gSlug = ir.gpuSlug;
         const key = `${r.modelSlug}|${gSlug}`;
         const cur = counts.get(key);

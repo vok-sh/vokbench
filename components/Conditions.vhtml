@@ -8,7 +8,7 @@ import {conditionTooltip, conditionIdsShort, conditionOverflow} from "../web/for
 
 <template fn="conditionChips(raw: string, maxItems: i64)" export>
     <div if={raw !== ""} class="b-cond-row" title={conditionTooltip(raw)}>
-        <span each={cid of conditionIdsShort(raw, maxItems)} class="b-cond-chip">{conditionLabel(cid)}</span>
+        <template each={cid of conditionIdsShort(raw, maxItems)}><span class="b-cond-chip">{conditionLabel(cid)}</span>{" "}</template>
         <span if={conditionOverflow(raw, maxItems) > 0} class="b-cond-chip">{"+" + string(conditionOverflow(raw, maxItems))}</span>
     </div>
 </template>

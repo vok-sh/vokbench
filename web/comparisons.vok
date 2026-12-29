@@ -423,6 +423,14 @@ export type AreaPage = {
     slug: string;
     title: string;
     setup: string;
+    /** Explicit machine line (CPU, cores, memory, OS) so readers always see the hardware. */
+    machineLabel: string;
+    /** Explicit note when the Vok/VokDB version measured here is from an earlier release. */
+    versionNote: string;
+    /** Key caveats that stand right beside the headline "leads" sentence (never only at the bottom). */
+    headlineLimit: string;
+    /** Explicit explanation whenever wins do not sum to total items (ties or excluded sub-ms/uncounted rows). */
+    winsNote: string;
     tabs: Vec<AreaTab>;
     switches: Vec<SwitchLink>;
     switchLabel: string;
@@ -482,7 +490,27 @@ function plain(s: string): string { return s.replaceAll("`", ""); }
  * APART names a subject that does other work than the rest: its values stand last, without a tint, a win or a rank. BY_MEAN
  * ranks by the geometric mean over the metrics that every ranked subject has, else the first counted metric leads. ASIDE
  * names the metrics that are shown and do not count: the systems did not do the same work there. */
-function singleSuiteView(held: Held, area: string, slug: string, suiteId: string, title: string, tabs: Vec<AreaTab>, sourceLink: string, notes: Vec<string>, apart: string = "", byMean: bool = false, aside: Vec<string> = []): Option<AreaPage> {
+const PRESENT_VOK_VERSION = "0.6.6";
+
+function vokVersionNote(summaryRows: Vec<SummaryRow>, date: string): string {
+    for (const r of summaryRows) {
+        if (r.name === "VokDB" || r.name === "Vok" || r.name === "Vok JS VM") {
+            const clean = r.version.split(" ")[0].trim();
+            if (clean === "vok") {
+                const parts = r.version.split(" ");
+                const v = parts.length > 1 ? parts[1].trim() : "";
+                if (v !== "" && v !== PRESENT_VOK_VERSION) {
+                    return `Measured on ${r.name} ${v} (${date}, older release; current Vok is ${PRESENT_VOK_VERSION})`;
+                }
+            } else if (clean !== "" && clean !== PRESENT_VOK_VERSION && clean.includes(".")) {
+                return `Measured on ${r.name} ${clean} (${date}, older release; current Vok is ${PRESENT_VOK_VERSION})`;
+            }
+        }
+    }
+    return "";
+}
+
+function singleSuiteView(held: Held, area: string, slug: string, suiteId: string, title: string, tabs: Vec<AreaTab>, sourceLink: string, notes: Vec<string>, headlineLimit: string, apart: string = "", byMean: bool = false, aside: Vec<string> = []): Option<AreaPage> {
     const record = held.get(suiteId);
     if (!isSuiteSound(record)) { return undefined; }
     const present = record!.rows.filter(r => complete(record!, r));
@@ -506,6 +534,7 @@ function singleSuiteView(held: Held, area: string, slug: string, suiteId: string
     for (const sid of subjectIds) { wins.set(sid, 0); haveCount.set(sid, 0); }
 
     // Pre-pass: compute wins, geomean logs, and present counts so summary and matrix share the same ranked column order.
+    let tieCount: i64 = 0;
     for (const row of present) {
         const higher = row.item.better === "higher";
         let best = -1.0;
@@ -528,6 +557,7 @@ function singleSuiteView(held: Held, area: string, slug: string, suiteId: string
             }
         }
         if (counts && winners.length === 1) { wins.set(winners[0], (wins.get(winners[0]) ?? 0) + 1); }
+        else if (counts && winners.length > 1) { tieCount += 1; }
     }
 
     const leadRow = counted[0];
@@ -637,11 +667,18 @@ function singleSuiteView(held: Held, area: string, slug: string, suiteId: string
     const runsLabel = runCount > 1 ? `Median of ${runCount} runs` : meta.runs;
     const ratioFirst = subjectNames.get(subjectIds[0]) ?? subjectIds[0];
     const ratioSecond = subjectIds.length > 1 ? (subjectNames.get(subjectIds[1]) ?? subjectIds[1]) : "";
+    let winNoteParts: Vec<string> = [];
+    if (aside.length > 0) { winNoteParts.push(`${aside.length} of ${present.length} metrics are not counted because the systems did different work`); }
+    if (tieCount > 0) { winNoteParts.push(`${tieCount} exact tie${tieCount === 1 ? "" : "s"} excluded from wins`); }
     return {
         area,
         slug,
         title,
         setup: `${meta.machine} · ${meta.date} · ${runsLabel}`,
+        machineLabel: meta.machine !== "" ? `Machine: ${meta.machine}` : "",
+        versionNote: vokVersionNote(summaryRows, meta.date),
+        headlineLimit,
+        winsNote: winNoteParts.length > 0 ? `${winNoteParts.join("; ")}.` : "",
         tabs,
         switches: [],
         switchLabel: "",
@@ -836,7 +873,12 @@ export function databaseView(held: Held, slug: string, rawMode: string): Option<
         } else {
             said.push("The restart time of Valkey varies much from run to run; the table shows the middle one of three.");
         }
-        return singleSuiteView(held, "databases", extraMatch!.slug, extraMatch!.suite, extraMatch!.title, allDbTabs(), extraMatch!.link, said, "", false,
+        const limit = slug === "search"
+            ? "Measured by us on 1M documents, 2 engines only (VokDB vs Tantivy); Index and Query without SQL are not counted."
+            : slug === "pgbench"
+            ? "Measured by us on one machine, 2 engines only (VokDB vs PostgreSQL); neither server pinned to CPUs."
+            : "Measured by us on one machine (3 systems: VokDB, Redis, Valkey); Valkey restart time varies across runs.";
+        return singleSuiteView(held, "databases", extraMatch!.slug, extraMatch!.suite, extraMatch!.title, allDbTabs(), extraMatch!.link, said, limit, "", false,
             slug === "search" ? ["index", "core"] : []);
     }
     const spec = tabSpecs.find(t => t.slug === slug);
@@ -883,6 +925,7 @@ export function databaseView(held: Held, slug: string, rawMode: string): Option<
     let totals = new Map<string, f64>();
     let wins = new Map<string, i64>();
     let countedQueries: i64 = 0;
+    let tieQueries: i64 = 0;
     for (const sid of subjectIds) { totals.set(sid, 0.0); wins.set(sid, 0); }
 
     for (const [idx, itemSpec] of kindWords.items.entries()) {
@@ -906,10 +949,12 @@ export function databaseView(held: Held, slug: string, rawMode: string): Option<
                 countedQueries += 1;
                 if (aVal!.value < bVal!.value) { wins.set(subjectIds[0], (wins.get(subjectIds[0]) ?? 0) + 1); }
                 else if (bVal!.value < aVal!.value) { wins.set(subjectIds[1], (wins.get(subjectIds[1]) ?? 0) + 1); }
+                else { tieQueries += 1; }
             } else if (isRecords && !recSkipCompare) {
                 countedQueries += 1;
                 if (aVal!.value < bVal!.value) { wins.set(subjectIds[0], (wins.get(subjectIds[0]) ?? 0) + 1); }
                 else if (bVal!.value < aVal!.value) { wins.set(subjectIds[1], (wins.get(subjectIds[1]) ?? 0) + 1); }
+                else { tieQueries += 1; }
             }
         }
         const cells: Vec<TintedCell> = subjectIds.map((sid): TintedCell => {
@@ -1067,11 +1112,36 @@ export function databaseView(held: Held, slug: string, rawMode: string): Option<
             ? "First 10M rows of ClickBench hits (head -n 10000000, 10× smaller than the 100M public board); all data resident in RAM."
             : "All analytic data resident in RAM; single-query execution without concurrent writers."
     ]);
+    const excludedCount = present.length - countedQueries;
+    let dbWinParts: Vec<string> = [];
+    if (excludedCount > 0) {
+        if (isRecords) {
+            dbWinParts.push(`${excludedCount} of ${present.length} operations excluded from Wins (open startup not counted and sub-5 ms DuckDB timer rows)`);
+        } else {
+            dbWinParts.push(`${excludedCount} of ${present.length} queries excluded from Wins and Geomean because DuckDB's whole-ms timer prints <1 ms`);
+        }
+    }
+    if (tieQueries > 0) {
+        dbWinParts.push(`${tieQueries} exact tie${tieQueries === 1 ? "" : "s"} excluded from Wins`);
+    }
+    const dbHeadlineLimit = slug === "clickbench"
+        ? (mode === "first"
+            ? "Measured by us on 10M rows in RAM (1/10 of standard 100M ClickBench), 2 databases only (no ClickHouse); first run starts 1 VokDB server vs a fresh DuckDB CLI per query."
+            : "Measured by us on 10M rows in RAM (1/10 of standard 100M ClickBench), 2 databases only (no ClickHouse); VokDB uses 12 threads and 473 pre-compiled loops vs DuckDB defaults.")
+        : slug === "records"
+        ? "Measured by us on 1M rows, 2 databases only; VokDB uses typed in-process calls while DuckDB runs SQL via CLI."
+        : slug === "olap"
+        ? "Measured by us on 10M rows in RAM, 2 databases only (VokDB vs DuckDB); single-query, no concurrent writers."
+        : "Measured by us on SF10 in RAM, 2 databases only (VokDB vs DuckDB, no ClickHouse); VokDB uses 12 threads and 473 pre-compiled loops vs DuckDB defaults.";
     return {
         area: "databases",
         slug,
         title: spec!.title,
         setup,
+        machineLabel: meta.machine !== "" ? `Machine: ${meta.machine}` : "",
+        versionNote: vokVersionNote(summaryRows, meta.date),
+        headlineLimit: dbHeadlineLimit,
+        winsNote: dbWinParts.length > 0 ? `${dbWinParts.join("; ")}.` : "",
         tabs,
         switches,
         switchLabel: isRecords ? "Storage mode" : "Run mode",
@@ -1110,7 +1180,7 @@ export function languageView(held: Held, slug: string, rawFlags: string, openGro
         return singleSuiteView(held, "languages", "tasks", "runtime/tasks", "Tasks — 100k tasks & 1M switches (one OS thread)", langTabs, "https://github.com/vok-sh/vok/tree/main/bench/runtime/tasks", [
             "Measured by the makers of Vok on one machine; Vok is one of the runtimes tested.",
             "Peak RSS leaves out the page tables of the kernel. In a run of 2026-11-07 they added about 4 KB for each Vok task."
-        ]);
+        ], "Measured by us on one OS thread; peak RSS excludes kernel page tables (~4 KB/task for Vok).");
     }
     if (slug !== "langarena") { return undefined; }
     let allWords: Vec<Words> = [];
@@ -1301,6 +1371,10 @@ export function languageView(held: Held, slug: string, rawFlags: string, openGro
         slug,
         title: "LangArena — 50 programs, 4 languages",
         setup: `${meta.machine} · ${meta.date} · Median of 5 interleaved rounds · ${bestFlags ? "Best flags (-march=native + LTO for C/Rust; Goose stays -O2)" : "Default flags (suite prod builds)"}`,
+        machineLabel: meta.machine !== "" ? `Machine: ${meta.machine}` : "",
+        versionNote: vokVersionNote(summaryRows, meta.date),
+        headlineLimit: "Measured by us on 4 languages; we wrote the Vok ports (4 pack objects in one array where references link single nodes) and Vok dispatches AVX2/AVX-512 vs default C -O2 / Rust.",
+        winsNote: tieCount > 0 ? `${tieCount} of 50 programs tied exactly and are excluded from Wins (${50 - tieCount} strictly decided + ${tieCount} ties = 50).` : "",
         tabs: langTabs,
         switches: [
             { label: "Default flags", href: openGroup !== "" ? `/languages/langarena?open=${openGroup}` : "/languages/langarena", active: !bestFlags },
@@ -1352,7 +1426,7 @@ export function webView(held: Held, rawSlug: string): Option<AreaPage> {
             "Geomean (× best): how far a server is behind the best one, over all tests; 1.00× is the best in every test.",
             "The servers run on CPUs 0-3, the load on 4-7 and 16-19, the upstream of the proxy on 8 and 9.",
             "Vok keeps files up to 1 MiB in memory and checks each for a change at most once a second. nginx runs without open_file_cache, so it opens the file for each request: this favours Vok in the static tests."
-        ], "", true);
+        ], "Measured by us on 3 servers (Vok, nginx, Caddy); nginx runs without open_file_cache, which favours Vok on static files.", "", true);
     }
     return singleSuiteView(held, "web", slug, chosen!.suite, chosen!.title, tabs, chosen!.link, [
         "Measured by the makers of Vok on one machine; Vok is one of the runtimes tested.",
@@ -1361,5 +1435,5 @@ export function webView(held: Held, rawSlug: string): Option<AreaPage> {
         "Vok JS VM runs the same JavaScript app as Node, Bun and Deno. It is slower than Node, Bun and Deno in every test where they have a value: use it for compatibility today, not for speed.",
         "Vok native is not one of these apps: it is a server written in Vok for the same tests, with pipelined database queries (bench/app/techempower/server.vok). It is shown for scale and is not ranked.",
         "Bun with Fastify has no database values: under Bun 1.5.0 the unchanged app ends at its start with \"postgres is not a function\"."
-    ], "native", true);
+    ], "Measured by us on TechEmpower apps; Vok native is an unranked Vok-written server shown for scale, and Bun Fastify+PostgreSQL failed at startup.", "native", true);
 }

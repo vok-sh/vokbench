@@ -16,7 +16,7 @@ import {
     BenchModel, BenchEngine, BenchHardware, BenchRun, BenchFlag,
     VIS_PUBLIC, VIS_PRIVATE,
     workloadLabel, sourceLabel, statusLabel, exactLabel, trackLabel,
-    isComparableTrack, isStandardRankTrack, parseConditions, isRanked, measuredByUs, MEASURED_BY_US,
+    isComparableTrack, isStandardRankTrack, parseConditions, isRanked, rankGap, measuredByUs, MEASURED_BY_US,
     engineKindLabel, engineLineageShort, canonicalEngineKind
 } from "./schema.vok";
 import {engineSpecs} from "../common/engines.vok";
@@ -27,7 +27,7 @@ import {slugify} from "./normalize.vok";
 
 export {fmtTpsX10, fmtTpsShort, fmtVram};
 
-import {computerFor, computersOf, gapOf, tableOf} from "./computers.vok";
+import {rankingGroupOf} from "./computers.vok";
 
 export type RunView = {
     run: BenchRun;
@@ -35,7 +35,7 @@ export type RunView = {
     engine: BenchEngine;
     hw: BenchHardware;
     olderVersions: i64;
-    /** Why the run has no place in its table (computers.vok gapOf), or "" when it has one. */
+    /** Why the run is excluded from rankings (schema.vok rankGap), or "" when ranked. */
     gap: string;
 };
 
@@ -112,8 +112,12 @@ export type CatalogMeta = {
     quants: Vec<string>;
     concurrencies: Vec<i64>;
     totalRuns: i64;
-    /** How many of them the makers of Vok sent. */
+    /** Latest-version active public runs (matches default GET /api/v1/runs). */
+    latestRuns: i64;
+    /** How many of all stored runs the makers of Vok sent. */
     makersRuns: i64;
+    /** How many of latestRuns the makers of Vok sent. */
+    makersLatestRuns: i64;
     verifiedRuns: i64;
     labRuns: i64;
     attestedRuns: i64;
@@ -121,6 +125,8 @@ export type CatalogMeta = {
     exactRuns: i64;
     communityRuns: i64;
     flaggedRuns: i64;
+    /** Newest released Vok version seen in the catalog (e.g. "0.6.6"). */
+    latestVokVersion: string;
 };
 
 export type IndexedRun = {
@@ -147,8 +153,6 @@ export type Catalog = {
     hardware: Map<string, BenchHardware>;
     runs: Vec<BenchRun>;
     runsById: Map<string, BenchRun>;
-    /** The computer whose runs each table ranks. */
-    computers: Map<string, string>;
     /** Pre-hydrated non-removed runs in `runs` order, indexed once per snapshot. */
     indexed: Vec<IndexedRun>;
     byModel: Map<string, Vec<i64>>;
@@ -341,7 +345,24 @@ function computeMeta(
     const concurrencies = [...concSet.values()].toSorted((a, b) => a < b);
     let gpus = facets(defaultLatest, "gpu");
     gpus.sort((a, b) => a.label < b.label);
-    return { models, engines, allEngines, gpus, contributors: userSet.size(), quants, concurrencies, totalRuns, makersRuns, verifiedRuns, labRuns, attestedRuns, citedRuns, exactRuns, communityRuns, flaggedRuns };
+    let makersLatestRuns: i64 = 0;
+    let latestVokDay = "";
+    let latestVokVersion = "";
+    for (const v of defaultLatest) {
+        if (measuredByUs(v.run)) { makersLatestRuns += 1; }
+        if (v.engine.slug === "vok" && v.run.measuredDay >= latestVokDay && v.run.engineVersion.trim() !== "") {
+            const clean = v.run.engineVersion.trim().split(" ")[0];
+            if (clean.includes(".")) {
+                latestVokDay = v.run.measuredDay;
+                latestVokVersion = clean;
+            }
+        }
+    }
+    return {
+        models, engines, allEngines, gpus, contributors: userSet.size(), quants, concurrencies,
+        totalRuns, latestRuns: defaultLatest.length, makersRuns, makersLatestRuns,
+        verifiedRuns, labRuns, attestedRuns, citedRuns, exactRuns, communityRuns, flaggedRuns, latestVokVersion
+    };
 }
 
 function buildCatalog(
@@ -386,7 +407,6 @@ function buildCatalog(
 
     let runsById = new Map<string, BenchRun>();
     for (const r of runs) { runsById.set(r.id, r); }
-    const computers = computersOf(runs);
 
     let indexed: Vec<IndexedRun> = [];
     let byModel = new Map<string, Vec<i64>>();
@@ -398,17 +418,17 @@ function buildCatalog(
         const model = models.get(r.modelSlug) ?? fallbackModel(r.modelSlug);
         const engine = engines.get(r.engineSlug) ?? fallbackEngine(r.engineSlug);
         const hw = hardware.get(r.hardwareSlug) ?? fallbackHw(r.hardwareSlug);
-        const tk = tableOf(r);
-        const view: RunView = {
-            run: r, model, engine, hw, olderVersions: 0,
-            gap: gapOf(r, computers.get(tk) ?? "")
-        };
         let gs = gpuSlugCache.get(hw.gpuModel);
         if (gs === undefined) {
             gs = Option.some(gpuSlug(hw.gpuModel));
             gpuSlugCache.set(hw.gpuModel, gs!);
         }
         const gSlug = gs!;
+        const tk = rankingGroupOf(r, gSlug, hw.gpuCount);
+        const view: RunView = {
+            run: r, model, engine, hw, olderVersions: 0,
+            gap: rankGap(r)
+        };
         const idx = indexed.length;
         indexed.push({
             view,
@@ -432,14 +452,14 @@ function buildCatalog(
 
     const emptyMeta: CatalogMeta = {
         models: [], engines: [], allEngines: [], gpus: [], contributors: 0, quants: [], concurrencies: [],
-        totalRuns: 0, makersRuns: 0, verifiedRuns: 0, labRuns: 0, attestedRuns: 0, citedRuns: 0,
-        exactRuns: 0, communityRuns: 0, flaggedRuns: 0
+        totalRuns: 0, latestRuns: 0, makersRuns: 0, makersLatestRuns: 0, verifiedRuns: 0, labRuns: 0, attestedRuns: 0, citedRuns: 0,
+        exactRuns: 0, communityRuns: 0, flaggedRuns: 0, latestVokVersion: ""
     };
     const isPublic = publicSnapshot && !viewer.maker && !includeRemoved && modelFilter === "" && engineFilter === "";
     let cat: Catalog = {
         snapshotId: NEXT_SNAPSHOT_ID.fetchAdd(1),
         isPublicSnapshot: isPublic,
-        models, engines, hardware, runs, runsById, computers,
+        models, engines, hardware, runs, runsById,
         indexed, byModel, byEngine, byGpu, meta: emptyMeta
     };
     const defaultLatest = filterRuns(cat, entityFilter("", ""));
@@ -543,8 +563,6 @@ export function loadRunView(
     const mRows = Table.table<BenchModel>(tctx, "slug asc").where(m => m.slug === r.modelSlug, "slug asc", 1);
     const eRows = Table.table<BenchEngine>(tctx, "slug asc").where(e => e.slug === r.engineSlug, "slug asc", 1);
     const hRows = Table.table<BenchHardware>(tctx, "slug asc").where(h => h.slug === r.hardwareSlug, "slug asc", 1);
-    const peers = Visibility.readableRuns(context, viewer, false, r.modelSlug)
-        .filter(other => other.hardwareSlug === r.hardwareSlug && other.workload === r.workload && other.slots === r.slots);
     const f2 = context.meter.fault.load();
     if (f2.status >= 400) { throw f2; }
     return {
@@ -552,7 +570,7 @@ export function loadRunView(
         model: mRows.length > 0 ? mRows[0] : fallbackModel(r.modelSlug),
         engine: eRows.length > 0 ? eRows[0] : fallbackEngine(r.engineSlug),
         hw: hRows.length > 0 ? hRows[0] : fallbackHw(r.hardwareSlug),
-        olderVersions: 0, gap: gapOf(r, computerFor(peers))
+        olderVersions: 0, gap: rankGap(r)
     };
 }
 
@@ -588,7 +606,7 @@ export function hydrate(cat: Catalog, r: BenchRun, olderVersions: i64 = 0): RunV
         model: cat.models.get(r.modelSlug) ?? fallbackModel(r.modelSlug),
         engine: cat.engines.get(r.engineSlug) ?? fallbackEngine(r.engineSlug),
         hw: cat.hardware.get(r.hardwareSlug) ?? fallbackHw(r.hardwareSlug),
-        olderVersions, gap: gapOf(r, cat.computers.get(tableOf(r)) ?? "")
+        olderVersions, gap: rankGap(r)
     };
 }
 
@@ -843,7 +861,7 @@ function versionGroupKey(r: BenchRun): string {
     return `${vis}|${who.toLowerCase()}|${r.modelSlug}|${r.engineSlug}|${r.hardwareSlug}|${r.quant.toLowerCase()}|${r.workload.toLowerCase()}|${r.slots}|${tier}`;
 }
 
-/** Whether A stands for its configuration instead of B: a run that can be ranked before one that cannot, then the newer one. */
+/** Whether A stands for its configuration instead of B: eligible runs first, then newest measured day, then higher speed. */
 function isNewerRun(a: BenchRun, b: BenchRun): bool {
     if (isRanked(a) !== isRanked(b)) { return isRanked(a); }
     if (a.measuredDay !== b.measuredDay) { return a.measuredDay > b.measuredDay; }
@@ -970,7 +988,6 @@ function filterRunsInternal(cat: Catalog, f: Filter, needSort: bool): Vec<RunVie
             const b = cat.indexed[bi];
             const ar = a.view.run;
             const br = b.view.run;
-            // A run that nobody can repeat stands below all that somebody can.
             if (s !== "newest" && a.ranked !== b.ranked) { return a.ranked; }
             if (s === "solo") {
                 return ar.decodeSoloX10 !== br.decodeSoloX10 ? ar.decodeSoloX10 > br.decodeSoloX10 : ar.decodeAggX10 > br.decodeAggX10;

@@ -1,23 +1,12 @@
 <!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script>
-import * as Http from "vok/http";
 import * as Pages from "@vok/app/pages";
-import * as Table from "@vok/app/table";
-import * as Input from "../web/input.vok";
 import * as LlmHome from "../components/LlmHome.vhtml";
 
 export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
 
-function cleanRedirect(c: Table.Context, req: Http.Request): bool {
-    const q = Http.queryOf(req);
-    if (!Input.hasEmptyQueryKey(q)) { return false; }
-    Pages.redirect(c, Input.stripEmptyQuery("/", q), 308);
-    return true;
-}
-
-const redirected = cleanRedirect(context, request);
-const h = redirected ? undefined : LlmHome.load(context, request);
+const h = LlmHome.load(context, request);
 const title = h === undefined ? "LLM Inference Leaderboard · VokBench"
     : h!.f.view === "pareto" ? "Throughput vs Latency · VokBench"
     : h!.f.view === "matrix" ? "GPU × Engine Matrix · VokBench"

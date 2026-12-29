@@ -411,38 +411,39 @@ export function measuredByUs(r: BenchRun): bool {
     return r.sourceKind === "internal" || (r.sourceKind === "cli" && isMakerLogin(r.submitter));
 }
 
-/** Values within 2% of each other are level: a second run of the same program differs by as much. */
+/** Values within 2% on one computer (or 5% on different computers) share a place. */
 export const EVEN: f64 = 0.02;
+export const EVEN_DIFF: f64 = 0.05;
 
-/** Why R has no place in a ranking, in words for a reader, or "" when it has one. A place needs a run of the signed tool that says its
- * version, number format and command, how many tokens it made and how long that took, without a limit that the others do not have. */
+/** Why R is kept out of rankings, or "" when it gets a place. Kept out ONLY: flagged/removed runs,
+ * failed correctness answers, and numbers of another kind of work (prompt cache hit on prefill, or batch throughput called single). */
 export function rankGap(r: BenchRun): string {
-    if (r.sourceKind === "curated") { return "We did not measure this one. It is quoted from its source."; }
-    if (r.status === "flagged") { return "It was reported or looks too high, and we have not checked it yet."; }
-    if (!r.attested) { return "It was not measured with the signed tool. It is ranked when it is measured again."; }
-    const given = (text: string): bool => text.trim() !== "" && text.trim().toLowerCase() !== "unknown";
-    let gaps: Vec<string> = [];
-    if (!given(r.engineVersion)) { gaps.push("engine version"); }
-    if (!given(r.quant)) { gaps.push("quantization"); }
-    if (r.command.trim() === "") { gaps.push("launch command"); }
-    if (gaps.length > 0) { return `Missing ${listed(gaps)}, so the run cannot be reproduced.`; }
-    const limits = parseConditions(r.conditions).filter(id => conditionRestrictsStandard(id)).map(id => conditionLabel(id));
-    if (limits.length > 0) { return `Restricted configuration: ${listed(limits)}.`; }
-    if (r.track === "custom") { return "Restricted configuration."; }
+    if (r.status === "removed") { return "Removed."; }
+    if (r.status === "flagged") { return "Flagged for review."; }
+    if (r.exactPass < 0) { return "Failed correctness check."; }
+    if (r.slots <= 1 && r.decodeSoloX10 <= 0 && r.decodeAggX10 > 0 && !r.workload.startsWith("prefill-") && r.workload !== "prefix-cache") {
+        return "Batch throughput reported as single request.";
+    }
+    if (r.workload.startsWith("prefill-") && r.promptTokens > 0 && r.cachedTokens > 0 && r.cachedTokens * 2 >= r.promptTokens) {
+        return "Prompt cache hit included in prefill speed.";
+    }
     return "";
-}
-/** WORDS as "a, b and c". */
-function listed(words: Vec<string>): string {
-    return words.length < 2 ? words.join("") : `${words.slice(0, words.length - 1).join(", ")} and ${words[words.length - 1]}`;
 }
 export function isRanked(r: BenchRun): bool { return rankGap(r) === ""; }
 
+/** One short plain-English source label for every run: Measured by us / Submitted / Reported by its maker. */
+export function shortSourceLabel(r: BenchRun): string {
+    if (r.sourceKind === "curated") { return "Reported by its maker"; }
+    if (measuredByUs(r)) { return "Measured by us"; }
+    return "Submitted";
+}
+
 export function sourceLabel(kind: string): string {
-    if (kind === "internal") { return "Lab"; }
-    if (kind === "cli") { return "Verified"; }
-    if (kind === "monitor") { return "/monitor"; }
-    if (kind === "curated") { return "Cited"; }
-    return "Community";
+    if (kind === "internal") { return "Measured by us"; }
+    if (kind === "cli") { return "Submitted"; }
+    if (kind === "monitor") { return "Submitted"; }
+    if (kind === "curated") { return "Reported by its maker"; }
+    return "Submitted";
 }
 
 /** The suite_version of a first-party run measured inside the engine's own process by its bench program (no HTTP

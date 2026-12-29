@@ -201,7 +201,7 @@ export function filterFromQuery(q: Http.Params, db: Data.Db): Filter {
         track, engineKind,
         sort: raw.sort.trim().toLowerCase(),
         view,
-        all: allRaw === "1" || allRaw === "true" || rawModel === "all" || rawGpu === "all",
+        all: allRaw === "1" || allRaw === "true",
         visibility: raw.visibility.trim().toLowerCase()
     };
 }

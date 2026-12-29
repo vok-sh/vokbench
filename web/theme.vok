@@ -684,6 +684,8 @@ code, pre, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-
   border: 1px solid var(--color-line);
   background: var(--color-surface-sunken); font-size: var(--text-sm); color: var(--color-fg); line-height: 1.5;
 }
+.vb-takeaway-limit { color: var(--color-muted); font-weight: 400; }
+.vb-wins-note { margin-top: 6px; color: var(--color-muted); font-size: 12px; }
 .vb-repro-top { margin-top: 10px; }
 .vb-repro-top > summary { cursor: pointer; display: inline-flex; align-items: center; gap: 6px; list-style: none; }
 .vb-repro-top > summary::-webkit-details-marker { display: none; }
@@ -813,7 +815,7 @@ code, pre, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-
 }
 .lb-table thead th {
   position: sticky; top: 0; z-index: 2;
-  text-align: left; padding: 8px 6px;
+  text-align: left; padding: 7px 5px;
   font-size: 12px; font-weight: 700; color: var(--color-muted);
   background: var(--color-surface-sunken); border-bottom: 1px solid var(--color-line);
   white-space: nowrap; vertical-align: bottom;
@@ -849,7 +851,7 @@ code, pre, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-
 
 .lb-table tbody tr.lb-row td,
 .lb-table tbody tr.lb-row th {
-  padding: 7px 6px; border-bottom: 1px solid var(--color-line); vertical-align: middle;
+  padding: 6px 5px; border-bottom: 1px solid var(--color-line); vertical-align: middle;
   font-weight: 400; text-align: left; white-space: nowrap;
 }
 .lb-table tbody tr.lb-row.lb-grp td,
@@ -878,25 +880,33 @@ code, pre, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-
 .lb-group-quant { font-weight: 600; color: var(--color-warning); }
 .lb-table tbody tr.lb-row td.num,
 .lb-table tbody tr.lb-row th.num { text-align: right; font-variant-numeric: tabular-nums; }
-.lb-rank { width: 38px; text-align: center !important; font-variant-numeric: tabular-nums; font-weight: 700 !important; color: var(--color-muted); }
+.lb-rank { width: 42px; text-align: center !important; font-variant-numeric: tabular-nums; font-weight: 700 !important; color: var(--color-muted); line-height: 1.15; }
+.lb-tie { display: block; font-size: var(--text-2xs); font-weight: 600; color: var(--color-muted); text-transform: lowercase; }
 .lb-best { font-weight: 700 !important; color: var(--color-fg); }
 .lb-rank.lb-best { color: var(--color-accent); }
-.lb-eng-cell { white-space: normal !important; min-width: 155px; }
+.lb-eng-cell { white-space: normal !important; min-width: 140px; }
 .lb-eng-line { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
 .lb-eng-name { font-weight: 700; color: var(--color-fg); text-decoration: none; white-space: nowrap; }
 .lb-eng-name:hover { color: var(--color-accent); text-decoration: underline; }
-.lb-ver { font-size: 12px; color: var(--color-muted); max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.lb-wl { font-size: 12px; color: var(--color-fg); }
-.lb-wl-sub { display: block; font-size: 12px; color: var(--color-muted); }
-.lb-metric { min-width: 88px; }
+.lb-ver { font-size: 12px; color: var(--color-muted); max-width: 100px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lb-wl { font-size: 12px; color: var(--color-fg); white-space: normal !important; max-width: 215px; }
+.lb-wl-sub { display: block; font-size: 12px; color: var(--color-muted); overflow-wrap: anywhere; }
+.lb-metric { min-width: 78px; }
+.lb-quant { max-width: 125px; overflow: hidden; text-overflow: ellipsis; }
 .lb-val { display: block; line-height: 1.25; font-variant-numeric: tabular-nums; }
 .lb-bar { display: block; height: 3px; margin-top: 3px; border-radius: 2px; background: var(--color-surface-sunken); overflow: hidden; }
 .lb-bar i { display: block; height: 100%; width: var(--fill); background: var(--color-line-strong); border-radius: 2px; }
 .lb-best .lb-bar i { background: var(--color-accent); }
+.lb-src { white-space: nowrap; }
 .lb-src .b-pill { margin-right: 3px; }
 .b-gap { background: var(--color-surface-sunken); color: var(--color-muted); border: 1px solid var(--color-line); font-weight: 600; }
 .lb-date a { color: var(--color-muted); font-size: 12px; }
 .lb-date a:hover { color: var(--color-accent); }
+.lb-drawer-others { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--color-line); }
+.lb-drawer-others-head { font-weight: 700; font-size: 12px; color: var(--color-fg); margin-bottom: 4px; }
+.lb-drawer-others-list { margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 3px; }
+.lb-drawer-others-list a { color: var(--color-muted); text-decoration: none; }
+.lb-drawer-others-list a:hover { color: var(--color-accent); text-decoration: underline; }
 
 /* Expandable inline row details — opens vertically below engine line without expanding column width */
 .lb-exp { display: inline-block; margin-left: 2px; }
@@ -1028,7 +1038,7 @@ code, pre, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-
   .gb-sublink { min-height: 44px; padding: 0 12px; font-size: 13px; }
   .gb-footer-links { gap: 4px 12px; }
   .gb-footer-links a { min-height: 44px; display: inline-flex; align-items: center; padding: 0 6px; }
-  .b-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; margin-bottom: 4px; }
+  .b-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; margin-bottom: 0; }
   .b-crumbs a { min-height: 44px; display: inline-flex; align-items: center; padding: 0 4px; }
   .ui-button, .ui-button.sm, .lb-mtab, .lb-pick, .vb-toc-link, .vb-legend-fold > summary, .vb-entity-meta-btn {
     min-height: 44px; display: inline-flex; align-items: center;
@@ -1084,10 +1094,10 @@ code, pre, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-
   .vb-legend-fold > summary { white-space: nowrap; }
   .vb-fam-head { margin-bottom: 4px; }
   .b-detail-hero { margin-bottom: 6px; }
-  .b-detail-hero .b-detail-top { margin-bottom: 0; gap: 6px; }
+  .b-detail-hero .b-detail-top { margin-bottom: 0; gap: 4px; }
   .b-detail-hero .b-detail-top h1 { margin: 0 0 2px; font-size: 1.2rem; line-height: 1.2; }
-  .b-detail-hero .b-lede { font-size: 12px; line-height: 1.3; }
-  .b-detail-hero .in { padding: 8px 12px; }
+  .b-detail-hero .b-lede { font-size: 12px; line-height: 1.25; }
+  .b-detail-hero .in { padding: 6px 12px; }
   .b-section { margin-bottom: 6px; }
 
   /* Collapsible mobile filter summary bar */

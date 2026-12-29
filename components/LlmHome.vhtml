@@ -8,7 +8,6 @@ import * as Text from "vok/text";
 import * as Model from "@vok/model/model";
 import * as Table from "@vok/app/table";
 import * as Catalog from "../web/catalog_query.vok";
-import * as Ranking from "../web/ranking.vok";
 import * as Answers from "../web/answers.vok";
 import * as Input from "../web/input.vok";
 import * as Domains from "../web/domains.vok";
@@ -21,11 +20,9 @@ export type Home = {
     shown: Answers.Shown;
     domains: Vec<Domains.DomainSummary>;
     notice: string;
-    isDefaultPair: bool;
 };
 
-/** Loads the home view. Without an active filter, shows the multi-domain hub strip above the neutral
- * default LLM pair (model and single GPU with the most engines ranked on one computer). */
+/** Loads the home view. `/` opens with nothing chosen; chosen filters live only in the URL. */
 export function load(context: Table.Context, request: Http.Request): Option<Home> {
     try { return loadHome(context, request); } catch (fault) { context.meter.fault.store(fault); return undefined; }
 }
@@ -34,26 +31,15 @@ function loadHome(context: Table.Context, request: Http.Request): Option<Home> t
     const q = Http.queryOf(request);
     const cat = Catalog.loadCatalog(context);
     let f = Input.filterFromQuery(q, context.scoped!);
-    let isDefaultPair = false;
-    const noExplicitPair = !hasActiveFilters({ f, base: "/", lock: "" }) && !Input.hasQueryKey(q, "model") && !Input.hasQueryKey(q, "gpu");
-    if (noExplicitPair && f.view !== "matrix") {
-        const pair = Ranking.widestPair(cat);
-        f.model = pair.model;
-        f.gpu = pair.gpu;
-        isDefaultPair = true;
-    } else if (f.view === "matrix" && f.model === "" && !f.all) {
-        f.model = Ranking.widestPair(cat).model;
-        isDefaultPair = true;
-    }
     f.user = "";
-    const domains = isDefaultPair && f.view === "" ? Domains.domainSummaries(context, cat) : [];
+    const unfiltered = !hasActiveFilters({ f, base: "/", lock: "" });
+    const domains = unfiltered && f.view === "" ? Domains.domainSummaries(context, cat) : [];
     return Option.some({
         meta: Catalog.catalogMeta(context, cat),
         f,
         shown: Answers.shown(context, cat, f, "/", ""),
         domains,
-        notice: Input.authNoticeMessage(q.get("auth_notice").trim()),
-        isDefaultPair
+        notice: Input.authNoticeMessage(q.get("auth_notice").trim())
     });
 }
 
@@ -94,7 +80,7 @@ function pageHeading(f: Catalog.Filter): string {
                 <div>
                     <h1>{pageHeading(h.f)}</h1>
                     <p class="lb-disclosure">
-                        {"Run by the makers of "}<a href="https://vok.sh">Vok</a>{"; Vok is one of the engines. " + Text.grouped(meta.makersRuns) + " of " + Text.grouped(meta.totalRuns) + " LLM runs are ours."}
+                        {"Run by the makers of "}<a href="https://vok.sh">Vok</a>{"; Vok is one of the engines. " + Text.grouped(meta.makersLatestRuns) + " of " + Text.grouped(meta.latestRuns) + " current runs (" + Text.grouped(meta.makersRuns) + " of " + Text.grouped(meta.totalRuns) + " total incl. older versions) are ours."}
                     </p>
                 </div>
                 <div class="lb-head-actions">

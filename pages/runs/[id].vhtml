@@ -21,7 +21,7 @@ import {runtimeFor, throttle, clientHash, invalidateCatalog} from "../../web/api
 import {
     modelHref, engineHref, gpuHref, revsHref, runHref,
     provenanceBadgeClass, provenanceBadgeLabel, provenanceExplanation,
-    gapBadgeLabel, sourceTooltip, clientReproCommand, extractVarianceNote,
+    isVersionUnknown, sourceTooltip, clientReproCommand, extractVarianceNote,
     formatTokensTriple, displaySourceText, displayEngineVersion
 } from "../../web/format.vok";
 import * as EntityView from "../../components/EntityView.vhtml";
@@ -139,13 +139,13 @@ function loadNeighbours(cat: Catalog.Catalog, v: Option<Catalog.RunView>): Optio
         model: r.modelSlug,
         gpu: Catalog.gpuSlug(v!.hw.gpuModel),
         workload: r.workload,
-        concurrency: r.slots,
-        allVersions: true
+        concurrency: r.slots
     };
-    const rows = Ranking.comparable(cat, f).filter(each => each.hw.gpuCount === v!.hw.gpuCount);
-    if (rows.length <= 1) { return undefined; }
-    const b = Ranking.boards(cat, f, rows);
-    return Ranking.unifiedTable(cat, f, rows, b);
+    const latest = Catalog.filterRuns(cat, f).filter(each => each.hw.gpuCount === v!.hw.gpuCount);
+    const allPool = Catalog.filterRunsUnsorted(cat, { ...f, allVersions: true }).filter(each => each.hw.gpuCount === v!.hw.gpuCount);
+    if (allPool.length <= 1) { return undefined; }
+    const b = Ranking.boards(cat, f, latest, allPool);
+    return Ranking.unifiedTable(cat, f, latest, b);
 }
 
 type RunDetail = {
@@ -195,18 +195,17 @@ const hasHostHw = r !== undefined && (r!.cpuModel !== "" || r!.hostRamMib > 0);
 
     <div if={banner !== ""} class={bannerKind === "warning" ? "b-callout warn" : "b-callout"} role="status"><p>{banner}</p></div>
 
-    <div if={v!.gap !== ""} class="b-callout warn" role="note"><p><strong>Not ranked:</strong>{" " + v!.gap}</p></div>
+    <div if={v!.gap !== ""} class="b-callout warn" role="note"><p><strong>Excluded from ranking:</strong>{" " + v!.gap}</p></div>
 
     <section class="ui-card b-detail-hero">
         <div class="in">
             <div class="b-detail-top">
                 <div>
                     <div class="b-badges">
-                        <span if={r!.visibility === VIS_PRIVATE} class="b-pill b-flagged">Private</span>
-                        <span class={provenanceBadgeClass(r!)}>{provenanceBadgeLabel(r!)}</span>
-                        <span if={r!.attested && measuredByUs(r!)} class="b-pill b-src-internal">Lab</span>
-                        <span if={gapBadgeLabel(v!) !== ""} class="b-pill b-gap">{gapBadgeLabel(v!)}</span>
-                        <a if={lineage !== "" && v!.engine.baseEngine !== ""} class="b-lineage-tag b-chip-link" href={Catalog.entityHref("engine", v!.engine.baseEngine)}>{lineage}</a>
+                        <span if={r!.visibility === VIS_PRIVATE} class="b-pill b-flagged">Private</span>{" "}
+                        <span class={provenanceBadgeClass(r!)}>{provenanceBadgeLabel(r!)}</span>{" "}
+                        <span if={isVersionUnknown(r!)} class="b-pill b-gap">Version unknown</span>{" "}
+                        <a if={lineage !== "" && v!.engine.baseEngine !== ""} class="b-lineage-tag b-chip-link" href={Catalog.entityHref("engine", v!.engine.baseEngine)}>{lineage}</a>{" "}
                         <span if={r!.flagCount > 0} class="b-pill b-flagged">{"Flagged " + string(r!.flagCount) + "×"}</span>
                     </div>
                     <h1>{v!.engine.name + (displayEngineVersion(r!.engineVersion) !== "" ? " " + displayEngineVersion(r!.engineVersion) : "") + " · " + v!.model.name + " on " + Catalog.gpuShortLabel(v!.hw)}</h1>
@@ -370,11 +369,11 @@ const hasHostHw = r !== undefined && (r!.cpuModel !== "" || r!.hostRamMib > 0);
                     </tr>
                 </thead>
                 <tbody>
-                    <tr each={nr of neighbours!.ranked} class={"lb-row" + (nr.view.run.id === r!.id ? " lb-row-current" : "")}>
-                        <td class={nr.place === 1 ? "lb-rank lb-best" : "lb-rank"}>{nr.place > 0 ? string(nr.place) : "—"}</td>
+                    <tr each={nr of neighbours!.rows} class={"lb-row" + (nr.view.run.id === r!.id ? " lb-row-current" : "")}>
+                        <td class={nr.place === 1 ? "lb-rank lb-best" : "lb-rank"} title={nr.tied ? `Tied #${nr.place} of ${nr.groupSize} (≤2% same computer, ≤5% across computers)` : `Rank #${nr.place} of ${nr.groupSize}`}><span>{string(nr.place)}</span><span if={nr.tied} class="lb-tie">{" tie"}</span></td>
                         <th scope="row">
-                            <a class="lb-eng-name" href={runHref(nr.view.run)}>{nr.view.engine.name}</a>
-                            <span if={displayEngineVersion(nr.view.run.engineVersion) !== ""} class="lb-ver mono" title={nr.view.run.engineVersion}>{" " + displayEngineVersion(nr.view.run.engineVersion)}</span>
+                            <a class="lb-eng-name" href={runHref(nr.view.run)}>{nr.view.engine.name}</a>{" "}
+                            <span if={displayEngineVersion(nr.view.run.engineVersion) !== ""} class="lb-ver mono" title={nr.view.run.engineVersion}>{displayEngineVersion(nr.view.run.engineVersion)}</span>{" "}
                             <span if={nr.view.run.id === r!.id} class="b-pill b-attested">This run</span>
                         </th>
                         <td class="num mono">{Catalog.fmtTpsShort(nr.view.run.decodeSoloX10)}</td>
@@ -386,30 +385,6 @@ const hasHostHw = r !== undefined && (r!.cpuModel !== "" || r!.hostRamMib > 0);
                         <td class="num mono c-wide">{Catalog.fmtVramGb(nr.view.run.vramUsedMib)}</td>
                         <td class="num mono c-wide">{Catalog.fmtTokPerWShort(nr.view.run.tokPerWX10)}</td>
                         <td class="c-wide" title={sourceTooltip(nr.view)}><span class={provenanceBadgeClass(nr.view.run)}>{provenanceBadgeLabel(nr.view.run)}</span></td>
-                        <td class="mono c-wide"><a href={runHref(nr.view.run)}>{nr.view.run.measuredDay}</a></td>
-                    </tr>
-                    <tr if={neighbours!.unranked.length > 0} class="lb-divider">
-                        <td colspan={string(10 + (r!.slots > 1 ? 1 : 0) + (r!.workload.startsWith("prefill-") ? 1 : 0))}>Unranked runs (other machine, missing metadata, or cited)</td>
-                    </tr>
-                    <tr each={nr of neighbours!.unranked} class={"lb-row lb-muted" + (nr.view.run.id === r!.id ? " lb-row-current" : "")}>
-                        <td class="lb-rank">—</td>
-                        <th scope="row">
-                            <a class="lb-eng-name" href={runHref(nr.view.run)}>{nr.view.engine.name}</a>
-                            <span if={displayEngineVersion(nr.view.run.engineVersion) !== ""} class="lb-ver mono" title={nr.view.run.engineVersion}>{" " + displayEngineVersion(nr.view.run.engineVersion)}</span>
-                            <span if={nr.view.run.id === r!.id} class="b-pill b-attested">This run</span>
-                        </th>
-                        <td class="num mono">{Catalog.fmtTpsShort(nr.view.run.decodeSoloX10)}</td>
-                        <td if={r!.slots > 1} class="num mono">{Catalog.fmtTpsShort(nr.view.run.decodeAggX10)}</td>
-                        <td if={r!.workload.startsWith("prefill-")} class="num mono">{Catalog.fmtTpsShort(nr.view.run.prefillX10)}</td>
-                        <td class="num mono c-wide">{nr.view.run.ttftMs > 0 ? Text.grouped(nr.view.run.ttftMs) : "—"}</td>
-                        <td class="mono c-wide">{nr.view.run.quant !== "" ? nr.view.run.quant : "—"}</td>
-                        <td class="c-wide">{specDecodingLabel(nr.view.run.draftMethod)}</td>
-                        <td class="num mono c-wide">{Catalog.fmtVramGb(nr.view.run.vramUsedMib)}</td>
-                        <td class="num mono c-wide">{Catalog.fmtTokPerWShort(nr.view.run.tokPerWX10)}</td>
-                        <td class="c-wide" title={sourceTooltip(nr.view)}>
-                            <span class={provenanceBadgeClass(nr.view.run)}>{provenanceBadgeLabel(nr.view.run)}</span>
-                            <span if={gapBadgeLabel(nr.view) !== ""} class="b-pill b-gap">{gapBadgeLabel(nr.view)}</span>
-                        </td>
                         <td class="mono c-wide"><a href={runHref(nr.view.run)}>{nr.view.run.measuredDay}</a></td>
                     </tr>
                 </tbody>
@@ -450,7 +425,7 @@ const hasHostHw = r !== undefined && (r!.cpuModel !== "" || r!.hostRamMib > 0);
             <details class="b-flag-fold">
                 <summary>Report a wrong result</summary>
                 <form onsubmit={reportFlag()} class="b-form b-flag-form">
-                    <p class="hint">Report impossible throughput, wrong hardware specs, or spam. A run flagged by two distinct reporters is unranked pending review.</p>
+                    <p class="hint">Report impossible throughput, wrong hardware specs, or spam. A run flagged by two distinct reporters is excluded from rankings pending review.</p>
                     <label>Reason
                         <select value={flagReason}>
                             <option each={fr of flagReasons()} value={fr.id}>{fr.label}</option>

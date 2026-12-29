@@ -70,9 +70,9 @@ export function domainSummaries(context: Table.Context, cat: Catalog.Catalog): V
         title: "AI & LLM Inference",
         shortTitle: "AI & LLM",
         href: "/",
-        suitesCount: `${Text.grouped(meta.totalRuns)} runs`,
+        suitesCount: `${Text.grouped(meta.latestRuns)} current runs`,
         scope: `${Text.grouped(meta.models.length)} models · ${Text.grouped(meta.gpus.length)} GPUs · ${Text.grouped(meta.engines.length)} engines`,
-        headline: `${Text.grouped(meta.verifiedRuns)} verified · solo, batched & prefill`,
+        headline: `${Text.grouped(meta.totalRuns)} total incl. older · ${Text.grouped(meta.verifiedRuns)} verified`,
         latestDay: llmDay,
         subLinks: [
             { key: "leaderboard", href: "/", title: "Leaderboard" },
@@ -88,11 +88,11 @@ export function domainSummaries(context: Table.Context, cat: Catalog.Catalog): V
     if (db !== undefined) {
         const leader = db!.summaryRows.length > 0 ? db!.summaryRows[0] : undefined;
         const leaderTxt = leader !== undefined && leader!.cells.length > 0
-            ? `ClickBench lead: ${leader!.name} (${leader!.cells[0].text})`
+            ? `ClickBench (10M, 2 DBs): ${leader!.name} ${leader!.cells[0].text}`
             : "Analytical & transactional suites";
         const pg = Comparisons.databaseView(held, "pgbench", "");
         const pgLeader = pg !== undefined && pg!.summaryRows.length > 0 ? pg!.summaryRows[0].name : "";
-        const headline = pgLeader !== "" ? `${leaderTxt} · OLTP lead: ${pgLeader}` : leaderTxt;
+        const headline = pgLeader !== "" ? `${leaderTxt} · OLTP (2 DBs): ${pgLeader}` : leaderTxt;
         out.push({
             key: "databases",
             title: "Databases",
@@ -112,9 +112,9 @@ export function domainSummaries(context: Table.Context, cat: Catalog.Catalog): V
         const tasks = Comparisons.languageView(held, "tasks", "", "");
         const taskLeader = tasks !== undefined && tasks!.summaryRows.length > 0 ? tasks!.summaryRows[0].name : "";
         const laTxt = leader !== undefined && leader!.cells.length > 0
-            ? `LangArena lead: ${leader!.name} (${leader!.cells[0].text}s)`
+            ? `LangArena (4 langs, Vok ports): ${leader!.name} ${leader!.cells[0].text}s`
             : "50-program language suite";
-        const headline = taskLeader !== "" ? `${laTxt} · Tasks lead: ${taskLeader}` : laTxt;
+        const headline = taskLeader !== "" ? `${laTxt} · Tasks: ${taskLeader}` : laTxt;
         out.push({
             key: "languages",
             title: "Languages & Runtimes",
@@ -135,8 +135,8 @@ export function domainSummaries(context: Table.Context, cat: Catalog.Catalog): V
         const httpLead = webHttp !== undefined && webHttp!.summaryRows.length > 0 ? webHttp!.summaryRows[0].name : "";
         const fwLead = webFw !== undefined && webFw!.summaryRows.length > 0 ? webFw!.summaryRows[0].name : "";
         const parts: Vec<string> = [
-            httpLead !== "" ? `HTTP lead: ${httpLead}` : "",
-            fwLead !== "" ? `Frameworks lead: ${fwLead}` : ""
+            httpLead !== "" ? `HTTP (3 servers, nginx no file cache): ${httpLead}` : "",
+            fwLead !== "" ? `Frameworks: ${fwLead}` : ""
         ].filter(s => s !== "");
         out.push({
             key: "web",

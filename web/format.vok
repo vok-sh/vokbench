@@ -7,7 +7,7 @@ import * as Pages from "@vok/app/pages";
 import {
     BenchRun, BenchFlag, VIS_PRIVATE,
     parseConditions, conditionLabel, conditionSummary,
-    sourceLabel, statusLabel, trackLabel, engineKindLabel, measuredByUs, MEASURED_BY_US
+    sourceLabel, shortSourceLabel, statusLabel, trackLabel, engineKindLabel, measuredByUs, MEASURED_BY_US
 } from "./schema.vok";
 import {
     RunView, Filter, CatalogMeta, EntityStats,
@@ -152,57 +152,32 @@ export function provenanceBadgeClass(r: BenchRun): string {
     if (r.status === "flagged") { return "b-pill b-flagged"; }
     if (r.status === "removed") { return "b-pill b-removed"; }
     if (r.sourceKind === "curated") { return "b-pill b-src-curated"; }
-    if (!measuredByUs(r) && r.status === "verified") { return "b-pill b-verified"; }
-    if (r.attested) { return "b-pill b-attested"; }
     if (measuredByUs(r)) { return "b-pill b-src-internal"; }
-    return statusBadgeClass(r.status);
+    return "b-pill b-attested";
 }
 
 export function provenanceBadgeLabel(r: BenchRun): string {
     if (r.visibility === VIS_PRIVATE) { return "Private"; }
     if (r.status === "flagged") { return "Flagged"; }
     if (r.status === "removed") { return "Removed"; }
-    if (r.sourceKind === "curated") { return "Cited"; }
-    if (!measuredByUs(r) && r.status === "verified") { return "Verified"; }
-    if (r.attested) {
-        const hasRepro = r.command !== "" && r.engineVersion !== "" && r.quant !== "";
-        return hasRepro ? "Reproducible" : "Signed";
-    }
-    if (measuredByUs(r)) { return "Lab"; }
-    return statusLabel(r.status);
+    return shortSourceLabel(r);
 }
 
-/** Short badge explaining why a run is unranked, for dense table rows (full reason stays in drawer/run page). */
-export function gapBadgeLabel(v: RunView): string {
-    if (v.gap === "") { return ""; }
-    if (v.run.sourceKind === "curated") { return ""; }
-    if (v.gap.includes("No other engine")) { return "Solo on machine"; }
-    if (v.gap.includes("another computer") || v.gap.includes("which computer")) {
-        return "Other machine";
-    }
-    if (v.gap.includes("Restricted")) { return "Restricted"; }
-    if (v.gap.includes("not measured with the signed tool")) { return "Unattested"; }
-    return "Not ranked";
+/** True when the run's engine version is missing or recorded as "unknown". */
+export function isVersionUnknown(r: BenchRun): bool {
+    const v = r.engineVersion.trim().toLowerCase();
+    return v === "" || v === "unknown";
 }
 
-/** Plain-English explanation of a run's provenance badge for visible inline display (not hover-only). */
+/** Plain-English explanation of a run's source for visible inline display (not hover-only). */
 export function provenanceExplanation(r: BenchRun): string {
     if (r.sourceKind === "curated") {
-        return `Cited from ${r.sourceLabel !== "" ? r.sourceLabel : "an external public report"} (not locally attested; shown unranked for context).`;
-    }
-    if (!measuredByUs(r) && r.status === "verified") {
-        return "Independently repeated and verified by a third-party contributor outside the engine's makers.";
-    }
-    if (r.attested && measuredByUs(r)) {
-        return "Measured with the signed vok bench tool by the makers of Vok (live challenge + dynamic correctness gates + command recorded; labeled Lab, never Verified).";
-    }
-    if (r.attested) {
-        return "Submitted via the signed vok bench tool with GitHub identity, live challenge-response, and dynamic correctness verification.";
+        return `Reported by its maker or public source (${r.sourceLabel !== "" ? r.sourceLabel : "external link"}). Ranked alongside all public runs on the same GPU and workload.`;
     }
     if (measuredByUs(r)) {
-        return "Pre-attestation internal lab measurement recorded by the makers of Vok; unranked until re-run with the signed tool.";
+        return "Measured by the makers of Vok. Ranked alongside all public runs on the same GPU and workload (2% tie on the same computer, 5% across computers).";
     }
-    return "Community-submitted measurement; unranked until attested via vok bench.";
+    return "Submitted by a community contributor via vok bench. Ranked alongside all public runs on the same GPU and workload.";
 }
 
 /** Exact client CLI command to reproduce and submit a matching benchmark run against a running OpenAI-compatible server. */
@@ -241,12 +216,14 @@ export function extractVarianceNote(notes: string): string {
 export function sourceTooltip(v: RunView): string {
     const r = v.run;
     let parts: Vec<string> = [];
-    if (r.sourceKind === "curated") { parts.push(`Cited from ${r.sourceLabel !== "" ? r.sourceLabel : "external source"} (not measured by VokBench).`); }
-    else if (!measuredByUs(r) && r.status === "verified") { parts.push(`Independently verified run submitted by ${r.submitter !== "" ? r.submitter : "community"}.`); }
-    else if (r.attested && measuredByUs(r)) { parts.push("Reproducible signed vok bench run by the makers of Vok (command and log recorded; not independently verified)."); }
-    else if (r.attested) { parts.push(`Reproducible signed vok bench run submitted by ${r.submitter !== "" ? r.submitter : "community"}.`); }
-    else if (measuredByUs(r)) { parts.push("Measured by the makers of Vok (internal lab run)."); }
-    else { parts.push(`Submitted by ${r.submitter !== "" ? r.submitter : "community"}.`); }
+    if (r.sourceKind === "curated") {
+        parts.push(`Reported by its maker / source: ${r.sourceLabel !== "" ? r.sourceLabel : "external link"}.`);
+    } else if (measuredByUs(r)) {
+        parts.push("Measured by the makers of Vok.");
+    } else {
+        parts.push(`Submitted by ${r.submitter !== "" ? r.submitter : "community"}.`);
+    }
+    if (r.cpuModel !== "") { parts.push(`Host: ${r.cpuModel}.`); }
     if (v.gap !== "") { parts.push(v.gap); }
     return parts.join(" ");
 }

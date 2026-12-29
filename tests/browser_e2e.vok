@@ -142,8 +142,11 @@ function verifyDesktop(b: mut Browser, shotDir: string, hasCompare: bool): void 
     // 3. A choice changes the runs in place: no full page reload, no empty query keys, and does not jump.
     b.goto(`http://${HOST}/`);
     b.until("document.querySelectorAll('.lb-table tbody tr.lb-row').length > 0", 20000);
-    // Above the fold at 1440x900: title, disclosure, one-row filters, and at least 8 table rows visible.
-    b.require("[...document.querySelectorAll('.lb-table tbody tr.lb-row')].filter(r => r.getBoundingClientRect().top < 900).length >= 8");
+    // / opens unfiltered (All models + All GPUs) and the full table (including Source & Date) fits at 1440px without horizontal clipping.
+    b.require("document.querySelector('select[name=\"model\"]').value === '' && document.querySelector('select[name=\"gpu\"]').value === ''");
+    b.require("[...document.querySelectorAll('.lb-table-wrap')].every(w => w.scrollWidth <= w.clientWidth + 2)");
+    // Above the fold at 1440x900: title, disclosure, one-row filters, and at least 6 table rows visible (even with multi-model group headers).
+    b.require("[...document.querySelectorAll('.lb-table tbody tr.lb-row')].filter(r => r.getBoundingClientRect().top < 900).length >= 6");
     void(b.eval("window.__spaAlive = 42; window.scrollTo(0, 180);"));
     b.until("Math.round(window.scrollY) >= 140", 2000);
     const before = b.eval("Math.round(window.scrollY)").valueOr(Json.number(0.0)).numberOr(0.0);
@@ -152,7 +155,11 @@ function verifyDesktop(b: mut Browser, shotDir: string, hasCompare: bool): void 
     b.require("window.__spaAlive === 42");
     const after = b.eval("Math.round(window.scrollY)").valueOr(Json.number(0.0)).numberOr(0.0);
     if (Math.abs(after - before) > 4.0) { throw `the page jumped on a choice: before=${before} after=${after}`; }
-    console.log("choice of a model in place ok");
+    // Reset clears filters back to / cleanly without forcing any model/GPU back.
+    void(b.eval("window.scrollTo(0, 0);"));
+    b.tap(".lb-f-actions > a.ui-button[href='/']");
+    b.until("location.search === '' && document.querySelector('select[name=\"model\"]').value === '' && document.querySelector('select[name=\"gpu\"]').value === ''", 10000);
+    console.log("choice of a model and reset in place ok");
 
     // Theme toggle persists across SPA navigation and column sort works in place.
     b.tap("[data-theme-toggle]");

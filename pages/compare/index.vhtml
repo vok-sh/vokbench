@@ -87,7 +87,7 @@ const data = loadCompare(context, request);
             <label class="lb-f lb-f-gpu">
                 <span>GPU</span>
                 <select name="gpu" data-send="">
-                    <option each={g of cmp.meta.gpus} value={g.key} selected={g.key === cmp.gpuSlug}>{cleanGpuLbl(g.label)}</option>
+                    <option each={g of cmp.gpuOptions} value={g.key} selected={g.key === cmp.gpuSlug}>{cleanGpuLbl(g.label)}</option>
                 </select>
             </label>
             <label class="lb-f lb-f-draft">
@@ -118,7 +118,7 @@ const data = loadCompare(context, request);
     <section if={cmp.rows.length > 0} class="b-section">
         <div class="lb-matrix-head">
             <h2>{cmp.modelName + " on " + cleanGpuLbl(cmp.gpuLabel)}</h2>
-            <span class="small muted">Bold marks the leading engine within each workload (≤2% ties share lead)</span>
+            <span class="small muted">Bold marks the leading engine within each workload (≤2% tie on one computer, ≤5% across computers)</span>
         </div>
         <div class="lb-table-wrap scrollx">
             <table class="lb-table lb-sticky-first" aria-label="Side-by-side LLM engine comparison">
@@ -139,7 +139,7 @@ const data = loadCompare(context, request);
                             <span if={!row.sameMachine} class="lb-wl-sub">Different machines</span>
                         </th>
                         <td class="small muted">{row.unit + " " + row.dir}</td>
-                        <td each={cell of row.cells} class={"num lb-mx-cell" + (cell.isBest ? " lb-tint-best" : "") + (cell.hasRun && !cell.ranked ? " lb-muted" : "")}>
+                        <td each={cell of row.cells} class={"num lb-mx-cell" + (cell.isBest ? " lb-tint-best" : "")}>
                             <a if={cell.hasRun} class="lb-mx-link" href={"/runs/" + cell.runId}>
                                 <strong class="mono">{cell.valueText}</strong>
                                 <span if={cell.ratioText !== ""} class="lb-mx-meta">{cell.ratioText}</span>
