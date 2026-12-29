@@ -11,8 +11,9 @@ import * as Json from "vok/json";
 import * as Task from "vok/task";
 import * as Model from "@vok/model/model";
 import * as Table from "@vok/app/table";
+import {Cache} from "@vok/app";
 import * as Text from "vok/text";
-import {BenchRuntime, runtimeFor} from "./api_util.vok";
+import {BenchRuntime, SNAPSHOT_TTL_MS, lazyCache, openCache, runtimeFor} from "./api_util.vok";
 import {catalogDataVersion} from "./catalog_query.vok";
 import * as Visibility from "./visibility.vok";
 import * as Records from "./records.vok";
@@ -343,17 +344,7 @@ export function viewOf(held: Held, words: Words): Option<View> {
 }
 
 export type NavLink = { key: string; href: string; title: string; };
-/** The links of the header to the comparisons that are on the site. */
-type PublicMenuSnap = { rtId: string; version: i64; links: Vec<NavLink>; };
-const PUBLIC_MENU_SLOTS = Task.crossing<Vec<PublicMenuSnap>>(1).lasting();
-const PUBLIC_MENU_INIT = Task.atomic(0);
-const MAX_PUBLIC_MENU_SLOTS: i64 = 16;
-
-function ensureMenuCache(): void {
-    if (PUBLIC_MENU_INIT.compareExchange(0, 1)) {
-        void Task.send(PUBLIC_MENU_SLOTS, []);
-    }
-}
+const MENU_CACHE = lazyCache<Vec<NavLink>>(1048576);
 
 function buildMenu(context: Table.Context): Vec<NavLink> throws Model.Rejection {
     const views = load(context);
@@ -365,6 +356,7 @@ function buildMenu(context: Table.Context): Vec<NavLink> throws Model.Rejection 
     return links;
 }
 
+/** The links of the header to the comparisons that are on the site. */
 export function menu(context: Table.Context): Vec<NavLink> throws Model.Rejection {
     const viewer = Visibility.viewerOf(context);
     if (viewer.maker) { return buildMenu(context); }
@@ -375,40 +367,19 @@ export function menu(context: Table.Context): Vec<NavLink> throws Model.Rejectio
     const verOpt = catalogDataVersion(rt, context);
     if (verOpt === undefined) { return buildMenu(context); }
     const ver = verOpt!;
-    ensureMenuCache();
-    let list = Task.receive(PUBLIC_MENU_SLOTS)!;
-    let hit: Option<Vec<NavLink>> = undefined;
-    try {
-        for (const snap of list) {
-            if (snap.rtId === rt.id && snap.version === ver) {
-                hit = Option.some(snap.links);
-                break;
-            }
-        }
-    } finally {
-        void Task.send(PUBLIC_MENU_SLOTS, list);
-    }
+    const store = openCache(MENU_CACHE);
+    const hit = store.get(rt.id, ver, Task.now());
     if (hit !== undefined) { return hit!; }
+    const gen = store.generation();
     const links = buildMenu(context);
     const afterVer = catalogDataVersion(rt, context);
     if (afterVer !== undefined && afterVer! === ver) {
-        let list2 = Task.receive(PUBLIC_MENU_SLOTS)!;
-        try {
-            let updated = false;
-            for (let i = 0; i < list2.length; i += 1) {
-                if (list2[i].rtId === rt.id) {
-                    list2[i] = { rtId: rt.id, version: ver, links };
-                    updated = true;
-                    break;
-                }
-            }
-            if (!updated) {
-                if (list2.length >= MAX_PUBLIC_MENU_SLOTS) { list2.shift(); }
-                list2.push({ rtId: rt.id, version: ver, links });
-            }
-        } finally {
-            void Task.send(PUBLIC_MENU_SLOTS, list2);
-        }
+        const now = Task.now();
+        store.put(
+            Cache.Entry<Vec<NavLink>>(rt.id, [`rt:${rt.id}`], now + SNAPSHOT_TTL_MS, ver, links.length * 128 + 256, links),
+            now,
+            gen
+        );
     }
     return links;
 }

@@ -10,7 +10,6 @@ import * as Catalog from "../web/catalog_query.vok";
 import * as Ranking from "../web/ranking.vok";
 import * as Answers from "../web/answers.vok";
 import * as Input from "../web/input.vok";
-import {withRenderSlot} from "../web/api_util.vok";
 import {hasActiveFilters} from "../web/format.vok";
 import * as RunBoards from "./RunBoards.vhtml";
 
@@ -30,30 +29,27 @@ export function load(context: Table.Context, request: Http.Request): Option<Home
 
 function loadHome(context: Table.Context, request: Http.Request): Option<Home> throws Model.Rejection {
     const q = Http.queryOf(request);
-    const filtered = Input.hasFilter(q);
-    return withRenderSlot<Option<Home>>(context, (): Option<Home> throws Model.Rejection => {
-        const cat = Catalog.loadCatalog(context);
-        let f = Input.filterFromQuery(q, context.scoped!);
-        let isDefaultPair = false;
-        const noExplicitPair = !hasActiveFilters({ f, base: "/", lock: "" }) && !Input.hasQueryKey(q, "model") && !Input.hasQueryKey(q, "gpu");
-        if (noExplicitPair && f.view !== "matrix") {
-            const pair = Ranking.widestPair(cat);
-            f.model = pair.model;
-            f.gpu = pair.gpu;
-            isDefaultPair = true;
-        } else if (f.view === "matrix" && f.model === "" && !f.all) {
-            f.model = Ranking.widestPair(cat).model;
-            isDefaultPair = true;
-        }
-        f.user = "";
-        return Option.some({
-            meta: Catalog.catalogMeta(context, cat),
-            f,
-            shown: Answers.shown(context, cat, f, "/", ""),
-            notice: Input.authNoticeMessage(q.get("auth_notice").trim()),
-            isDefaultPair
-        });
-    }, undefined, filtered);
+    const cat = Catalog.loadCatalog(context);
+    let f = Input.filterFromQuery(q, context.scoped!);
+    let isDefaultPair = false;
+    const noExplicitPair = !hasActiveFilters({ f, base: "/", lock: "" }) && !Input.hasQueryKey(q, "model") && !Input.hasQueryKey(q, "gpu");
+    if (noExplicitPair && f.view !== "matrix") {
+        const pair = Ranking.widestPair(cat);
+        f.model = pair.model;
+        f.gpu = pair.gpu;
+        isDefaultPair = true;
+    } else if (f.view === "matrix" && f.model === "" && !f.all) {
+        f.model = Ranking.widestPair(cat).model;
+        isDefaultPair = true;
+    }
+    f.user = "";
+    return Option.some({
+        meta: Catalog.catalogMeta(context, cat),
+        f,
+        shown: Answers.shown(context, cat, f, "/", ""),
+        notice: Input.authNoticeMessage(q.get("auth_notice").trim()),
+        isDefaultPair
+    });
 }
 
 function pageHeading(f: Catalog.Filter): string {

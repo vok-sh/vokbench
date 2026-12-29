@@ -4,14 +4,12 @@
 // Maker-only private benchmark history per model, card, and workload against the leading comparable engine.
 // Fail-closed: non-maker and signed-out visitors receive 404 with the standard not-found page and zero private data.
 import * as Http from "vok/http";
-import * as Model from "@vok/model/model";
 import * as Pages from "@vok/app/pages";
 import * as Table from "@vok/app/table";
 import * as Text from "vok/text";
 import * as Log from "../web/log.vok";
 import * as Visibility from "../web/visibility.vok";
 import {VIS_PRIVATE} from "../web/schema.vok";
-import {withRenderSlot} from "../web/api_util.vok";
 import * as BenchKit from "../components/BenchKit.vhtml";
 import * as EntityView from "../components/EntityView.vhtml";
 
@@ -29,9 +27,7 @@ function loadHistory(context: Table.Context, request: Http.Request): Option<Log.
         metric: q.get("metric").trim()
     };
     try {
-        return withRenderSlot<Option<Log.ModelHistoryView>>(context, (): Option<Log.ModelHistoryView> throws Model.Rejection => {
-            return Log.buildModelHistory(context, viewer, query);
-        }, undefined, true);
+        return Log.buildModelHistory(context, viewer, query);
     } catch (fault) {
         context.meter.fault.store(fault);
         return undefined;

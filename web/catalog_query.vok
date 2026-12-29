@@ -7,10 +7,11 @@ import * as Data from "@vok/model/data";
 import * as Model from "@vok/model/model";
 import * as Query from "@vok/model/query";
 import * as Table from "@vok/app/table";
+import {Cache} from "@vok/app";
 import * as Http from "vok/http";
 import * as Task from "vok/task";
 import * as Text from "vok/text";
-import {BenchRuntime, runtimeFor} from "./api_util.vok";
+import {BenchRuntime, SNAPSHOT_TTL_MS, lazyCache, openCache, runtimeFor} from "./api_util.vok";
 import {
     BenchModel, BenchEngine, BenchHardware, BenchRun, BenchFlag,
     VIS_PUBLIC, VIS_PRIVATE,
@@ -250,35 +251,18 @@ function entityName(v: RunView, kind: string): string {
     return userHandle(v.run);
 }
 
-type PublicSnapshot = { version: i64; catalog: Catalog; };
-type CatalogFlight = { version: i64; gate: Task.Channel<bool>; waiters: i64; };
-type PublicCatalogSlot = {
-    snap: Option<PublicSnapshot>;
-    flight: Option<CatalogFlight>;
-};
+const CATALOG_CACHE = lazyCache<Catalog>();
+const CATALOG_FLIGHTS = Task.crossing<Map<string, Task.Channel<bool>>>(1).lasting();
+const CATALOG_FLIGHTS_INIT = Task.atomic(0);
 
-type PublicSlotEntry = { rtId: string; slot: Task.Channel<PublicCatalogSlot>; };
-const PUBLIC_SLOTS = Task.crossing<Vec<PublicSlotEntry>>(1).lasting();
-const PUBLIC_SLOTS_INIT = Task.atomic(0);
-const MAX_PUBLIC_SLOTS: i64 = 16;
+function ensureCatalogFlights(): void {
+    if (CATALOG_FLIGHTS_INIT.compareExchange(0, 1)) {
+        void Task.send(CATALOG_FLIGHTS, new Map<string, Task.Channel<bool>>());
+    }
+}
 
-function publicSlotFor(rt: BenchRuntime): Task.Channel<PublicCatalogSlot> {
-    if (PUBLIC_SLOTS_INIT.compareExchange(0, 1)) {
-        void Task.send(PUBLIC_SLOTS, []);
-    }
-    let list = Task.receive(PUBLIC_SLOTS)!;
-    try {
-        for (const entry of list) {
-            if (entry.rtId === rt.id) { return entry.slot; }
-        }
-        const slot = Task.crossing<PublicCatalogSlot>(1).lasting();
-        void Task.send(slot, { snap: undefined, flight: undefined });
-        if (list.length >= MAX_PUBLIC_SLOTS) { list.shift(); }
-        list.push({ rtId: rt.id, slot });
-        return slot;
-    } finally {
-        void Task.send(PUBLIC_SLOTS, list);
-    }
+function catalogEstimatedBytes(cat: Catalog): i64 {
+    return cat.runs.length * 1024 + (cat.models.size() + cat.engines.size() + cat.hardware.size()) * 512 + 4096;
 }
 
 export function catalogDataVersion(rt: BenchRuntime, context: Table.Context): Option<i64> {
@@ -482,7 +466,8 @@ export function loadCatalog(
         return buildCatalog(context, false, "", "", Visibility.anonymousViewer());
     }
     const rt = rtOpt!;
-    const slot = publicSlotFor(rt);
+    const store = openCache(CATALOG_CACHE);
+    ensureCatalogFlights();
 
     while (true) {
         const verOpt = catalogDataVersion(rt, context);
@@ -490,56 +475,53 @@ export function loadCatalog(
             return buildCatalog(context, false, "", "", Visibility.anonymousViewer(), false);
         }
         const ver = verOpt!;
-        let hit: Option<Catalog> = undefined;
+        const hit = store.get(rt.id, ver, Task.now());
+        if (hit !== undefined) { return hit!; }
+
+        const flightKey = `${rt.id}:${ver}`;
         let followGate: Option<Task.Channel<bool>> = undefined;
         let leaderGate: Option<Task.Channel<bool>> = undefined;
-        let st = Task.receive(slot)!;
+        let flights = Task.receive(CATALOG_FLIGHTS)!;
         try {
-            if (st.snap !== undefined && st.snap!.version === ver) {
-                hit = Option.some(st.snap!.catalog);
-            } else if (st.flight !== undefined && st.flight!.version === ver) {
-                const f = st.flight!;
-                followGate = Option.some(f.gate);
-                st = { snap: st.snap, flight: Option.some({ version: f.version, gate: f.gate, waiters: f.waiters + 1 }) };
-            } else if (st.flight === undefined) {
-                const gate = Task.crossing<bool>(1).lasting();
-                leaderGate = Option.some(gate);
-                st = { snap: st.snap, flight: Option.some({ version: ver, gate, waiters: 0 }) };
+            const existing = flights.get(flightKey);
+            if (existing !== undefined) {
+                followGate = Option.some(existing!);
             } else {
-                const f = st.flight!;
-                followGate = Option.some(f.gate);
-                st = { snap: st.snap, flight: Option.some({ version: f.version, gate: f.gate, waiters: f.waiters + 1 }) };
+                const gate = Task.crossing<bool>(1).lasting();
+                flights.set(flightKey, gate);
+                leaderGate = Option.some(gate);
             }
         } finally {
-            void Task.send(slot, st);
+            void Task.send(CATALOG_FLIGHTS, flights);
         }
 
-        if (hit !== undefined) { return hit!; }
         if (followGate !== undefined) {
             void Task.receive(followGate!);
             continue;
         }
 
-        let built: Option<Catalog> = undefined;
         try {
+            const rehit = store.get(rt.id, ver, Task.now());
+            if (rehit !== undefined) { return rehit!; }
+            const gen = store.generation();
             const snap = buildCatalog(context, false, "", "", Visibility.anonymousViewer(), true);
-            built = Option.some(snap);
+            const afterVer = catalogDataVersion(rt, context);
+            if (afterVer !== undefined && afterVer! === ver) {
+                const now = Task.now();
+                store.put(
+                    Cache.Entry<Catalog>(rt.id, [`rt:${rt.id}`], now + SNAPSHOT_TTL_MS, ver, catalogEstimatedBytes(snap), snap),
+                    now,
+                    gen
+                );
+            }
             return snap;
         } finally {
-            const afterVer = catalogDataVersion(rt, context);
-            const keep = built !== undefined && afterVer !== undefined && afterVer! === ver;
-            let doneSt = Task.receive(slot)!;
-            let waiters: i64 = 0;
+            let doneFlights = Task.receive(CATALOG_FLIGHTS)!;
             try {
-                if (doneSt.flight !== undefined) { waiters = doneSt.flight!.waiters; }
-                doneSt = {
-                    snap: keep ? Option.some({ version: ver, catalog: built! }) : doneSt.snap,
-                    flight: undefined
-                };
+                doneFlights.delete(flightKey);
             } finally {
-                void Task.send(slot, doneSt);
+                void Task.send(CATALOG_FLIGHTS, doneFlights);
             }
-            void waiters;
             void Task.close(leaderGate!);
         }
     }
@@ -726,72 +708,23 @@ function pushFact(facts: mut Vec<Fact>, label: string, value: string): void {
     if (value !== "" && value !== "—") { facts.push({ label, value }); }
 }
 
-type EntityPageCache = {
-    snapshotId: i64;
-    pages: Map<string, EntityPage>;
-};
-
-const ENTITY_PAGE_CACHE_SLOT = Task.crossing<Vec<EntityPageCache>>(1).lasting();
-const ENTITY_PAGE_CACHE_INIT = Task.atomic(0);
-const MAX_ENTITY_CACHE_SNAPSHOTS: i64 = 4;
-const MAX_ENTITY_CACHE_PER_SNAPSHOT: i64 = 256;
-
-function ensureEntityPageCache(): void {
-    if (ENTITY_PAGE_CACHE_INIT.compareExchange(0, 1)) {
-        void Task.send(ENTITY_PAGE_CACHE_SLOT, []);
-    }
-}
-
-function getCachedEntityPage(snapshotId: i64, cacheKey: string): Option<EntityPage> {
-    ensureEntityPageCache();
-    let list = Task.receive(ENTITY_PAGE_CACHE_SLOT)!;
-    try {
-        for (const item of list) {
-            if (item.snapshotId === snapshotId) {
-                return item.pages.get(cacheKey);
-            }
-        }
-        return undefined;
-    } finally {
-        void Task.send(ENTITY_PAGE_CACHE_SLOT, list);
-    }
-}
-
-function putCachedEntityPage(snapshotId: i64, cacheKey: string, page: EntityPage): void {
-    ensureEntityPageCache();
-    let list = Task.receive(ENTITY_PAGE_CACHE_SLOT)!;
-    try {
-        let updated = false;
-        for (let i = 0; i < list.length; i += 1) {
-            if (list[i].snapshotId === snapshotId) {
-                if (list[i].pages.has(cacheKey) || list[i].pages.size() < MAX_ENTITY_CACHE_PER_SNAPSHOT) {
-                    list[i].pages.set(cacheKey, page);
-                }
-                updated = true;
-                break;
-            }
-        }
-        if (!updated) {
-            if (list.length >= MAX_ENTITY_CACHE_SNAPSHOTS) { list.shift(); }
-            let m = new Map<string, EntityPage>();
-            m.set(cacheKey, page);
-            list.push({ snapshotId, pages: m });
-        }
-    } finally {
-        void Task.send(ENTITY_PAGE_CACHE_SLOT, list);
-    }
-}
+const ENTITY_PAGE_CACHE = lazyCache<EntityPage>(8388608);
 
 export function entityPage(cat: Catalog, kind: string, rawKey: string): Option<EntityPage> {
     const key = kind === "user" ? rawKey.trim().toLowerCase() : rawKey.trim();
     if (key === "") { return undefined; }
-    const cacheKey = `${kind}|${key}`;
+    const cacheKey = `${cat.snapshotId}|${kind}|${key}`;
     if (cat.isPublicSnapshot) {
-        const hit = getCachedEntityPage(cat.snapshotId, cacheKey);
+        const hit = openCache(ENTITY_PAGE_CACHE).get(cacheKey, cat.snapshotId, Task.now());
         if (hit !== undefined) { return hit; }
     }
+    const store: Option<Cache.Store<EntityPage>> = cat.isPublicSnapshot ? openCache(ENTITY_PAGE_CACHE) : undefined;
+    const gen = store !== undefined ? store!.generation() : 0;
     const res = buildEntityPage(cat, kind, key);
-    if (cat.isPublicSnapshot && res !== undefined) { putCachedEntityPage(cat.snapshotId, cacheKey, res!); }
+    if (store !== undefined && res !== undefined) {
+        const now = Task.now();
+        store!.put(Cache.Entry<EntityPage>(cacheKey, ["entity"], now + SNAPSHOT_TTL_MS, cat.snapshotId, 4096, res!), now, gen);
+    }
     return res;
 }
 

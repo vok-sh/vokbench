@@ -6,6 +6,8 @@
 // and a run of another engine: a view says so in its `gap`. The best other run of each engine stands
 // below the ranked ones, with the reason: a reader who asks what is fastest must see it. Every run that no table shows is in `rest`.
 import * as Task from "vok/task";
+import {Cache} from "@vok/app";
+import {SNAPSHOT_TTL_MS, lazyCache, openCache} from "./api_util.vok";
 import {computerOf, tableOf} from "./computers.vok";
 import {EVEN, measuredByUs, workloads, workloadLabel} from "./schema.vok";
 import {
@@ -168,56 +170,9 @@ type IndexedBoards = {
     gpuOf: Vec<string>;
 };
 
-type SnapshotRankCache = {
-    snapshotId: i64;
-    widest: Option<Pair>;
-    topAll: Option<Vec<QuickPick>>;
-    boardsLatest: Option<IndexedBoards>;
-    boardsAll: Option<IndexedBoards>;
-};
-
-const RANK_CACHE_SLOT = Task.crossing<Vec<SnapshotRankCache>>(1).lasting();
-const RANK_CACHE_INIT = Task.atomic(0);
-
-function ensureRankCache(): void {
-    if (RANK_CACHE_INIT.compareExchange(0, 1)) {
-        void Task.send(RANK_CACHE_SLOT, []);
-    }
-}
-
-function getRankCache(snapshotId: i64): Option<SnapshotRankCache> {
-    ensureRankCache();
-    let list = Task.receive(RANK_CACHE_SLOT)!;
-    try {
-        for (const item of list) {
-            if (item.snapshotId === snapshotId) { return Option.some(item); }
-        }
-        return undefined;
-    } finally {
-        void Task.send(RANK_CACHE_SLOT, list);
-    }
-}
-
-function putRankCache(entry: SnapshotRankCache): void {
-    ensureRankCache();
-    let list = Task.receive(RANK_CACHE_SLOT)!;
-    try {
-        let updated = false;
-        for (let i = 0; i < list.length; i += 1) {
-            if (list[i].snapshotId === entry.snapshotId) {
-                list[i] = entry;
-                updated = true;
-                break;
-            }
-        }
-        if (!updated) {
-            if (list.length >= 4) { list.shift(); }
-            list.push(entry);
-        }
-    } finally {
-        void Task.send(RANK_CACHE_SLOT, list);
-    }
-}
+const BOARDS_CACHE = lazyCache<IndexedBoards>(16777216);
+const WIDEST_CACHE = lazyCache<Pair>(1048576);
+const TOP_PAIRS_CACHE = lazyCache<Vec<QuickPick>>(1048576);
 
 function buildIndexedBoards(cat: Catalog, allVersions: bool): IndexedBoards {
     const allRuns = comparable(cat, { ...entityFilter("", ""), allVersions });
@@ -245,20 +200,18 @@ function getRankedBoards(cat: Catalog, allVersions: bool): IndexedBoards {
     if (!cat.isPublicSnapshot) {
         return buildIndexedBoards(cat, allVersions);
     }
-    const existing = getRankCache(cat.snapshotId);
-    if (existing !== undefined) {
-        const hit = allVersions ? existing!.boardsAll : existing!.boardsLatest;
-        if (hit !== undefined) { return hit!; }
-    }
+    const store = openCache(BOARDS_CACHE);
+    const key = `${cat.snapshotId}|${allVersions ? "all" : "latest"}`;
+    const hit = store.get(key, cat.snapshotId, Task.now());
+    if (hit !== undefined) { return hit!; }
+    const gen = store.generation();
     const built = buildIndexedBoards(cat, allVersions);
-    const cur = getRankCache(cat.snapshotId) ?? {
-        snapshotId: cat.snapshotId, widest: undefined, topAll: undefined, boardsLatest: undefined, boardsAll: undefined
-    };
-    putRankCache({
-        ...cur,
-        boardsLatest: allVersions ? cur.boardsLatest : Option.some(built),
-        boardsAll: allVersions ? Option.some(built) : cur.boardsAll
-    });
+    const now = Task.now();
+    store.put(
+        Cache.Entry<IndexedBoards>(key, ["rank"], now + SNAPSHOT_TTL_MS, cat.snapshotId, built.all.length * 1024 + 4096, built),
+        now,
+        gen
+    );
     return built;
 }
 
@@ -565,10 +518,13 @@ type PairStats = {
  * the newest ranked run on that computer breaks ties (with deterministic key tiebreak).
  * Falls back to most engines measured when no pair has ranked runs yet. */
 export function widestPair(cat: Catalog): Pair {
+    const widestKey = `${cat.snapshotId}`;
     if (cat.isPublicSnapshot) {
-        const hit = getRankCache(cat.snapshotId);
-        if (hit !== undefined && hit!.widest !== undefined) { return hit!.widest!; }
+        const hit = openCache(WIDEST_CACHE).get(widestKey, cat.snapshotId, Task.now());
+        if (hit !== undefined) { return hit!; }
     }
+    const widestStore: Option<Cache.Store<Pair>> = cat.isPublicSnapshot ? openCache(WIDEST_CACHE) : undefined;
+    const widestGen = widestStore !== undefined ? widestStore!.generation() : 0;
     let stats = new Map<string, PairStats>();
     for (const ir of cat.indexed) {
         const v = ir.view;
@@ -643,11 +599,9 @@ export function widestPair(cat: Catalog): Pair {
             bestRuns = st.runs;
         }
     }
-    if (cat.isPublicSnapshot) {
-        const cur = getRankCache(cat.snapshotId) ?? {
-            snapshotId: cat.snapshotId, widest: undefined, topAll: undefined, boardsLatest: undefined, boardsAll: undefined
-        };
-        putRankCache({ ...cur, widest: Option.some(best) });
+    if (widestStore !== undefined) {
+        const now = Task.now();
+        widestStore!.put(Cache.Entry<Pair>(widestKey, ["rank"], now + SNAPSHOT_TTL_MS, cat.snapshotId, 256, best), now, widestGen);
     }
     return best;
 }
@@ -664,10 +618,13 @@ function compactGpuName(raw: string): string {
 
 /** Top N most measured single-GPU (model, GPU) pairs for quick picks. */
 export function topPairs(cat: Catalog, limit: i64 = 5): Vec<QuickPick> {
+    const topKey = `${cat.snapshotId}`;
     if (cat.isPublicSnapshot) {
-        const hit = getRankCache(cat.snapshotId);
-        if (hit !== undefined && hit!.topAll !== undefined) { return hit!.topAll!.slice(0, limit); }
+        const hit = openCache(TOP_PAIRS_CACHE).get(topKey, cat.snapshotId, Task.now());
+        if (hit !== undefined) { return hit!.slice(0, limit); }
     }
+    const topStore: Option<Cache.Store<Vec<QuickPick>>> = cat.isPublicSnapshot ? openCache(TOP_PAIRS_CACHE) : undefined;
+    const topGen = topStore !== undefined ? topStore!.generation() : 0;
     let counts = new Map<string, QuickPick>();
     let newest = new Map<string, string>();
     for (const ir of cat.indexed) {
@@ -697,11 +654,9 @@ export function topPairs(cat: Catalog, limit: i64 = 5): Vec<QuickPick> {
         if (ad !== bd) { return ad > bd; }
         return a.modelName < b.modelName;
     });
-    if (cat.isPublicSnapshot) {
-        const cur = getRankCache(cat.snapshotId) ?? {
-            snapshotId: cat.snapshotId, widest: undefined, topAll: undefined, boardsLatest: undefined, boardsAll: undefined
-        };
-        putRankCache({ ...cur, topAll: Option.some(list) });
+    if (topStore !== undefined) {
+        const now = Task.now();
+        topStore!.put(Cache.Entry<Vec<QuickPick>>(topKey, ["rank"], now + SNAPSHOT_TTL_MS, cat.snapshotId, list.length * 128 + 256, list), now, topGen);
     }
     return list.slice(0, limit);
 }

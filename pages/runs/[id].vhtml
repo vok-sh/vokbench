@@ -17,7 +17,7 @@ import * as Ranking from "../../web/ranking.vok";
 import * as Store from "../../web/store.vok";
 import * as Visibility from "../../web/visibility.vok";
 import {VIS_PRIVATE} from "../../web/schema.vok";
-import {runtimeFor, throttle, clientHash, invalidateCatalog, withRenderSlot} from "../../web/api_util.vok";
+import {runtimeFor, throttle, clientHash, invalidateCatalog} from "../../web/api_util.vok";
 import {
     modelHref, engineHref, gpuHref, revsHref, runHref,
     provenanceBadgeClass, provenanceBadgeLabel, gapBadgeLabel, sourceTooltip,
@@ -135,13 +135,11 @@ type RunDetail = {
 
 function loadDetail(context: Table.Context, runId: string, isAdmin: bool, viewer: Visibility.Viewer): Option<RunDetail> {
     try {
-        return withRenderSlot<Option<RunDetail>>(context, (): Option<RunDetail> throws Model.Rejection => {
-            const cat = Catalog.loadCatalog(context, isAdmin, "", "", viewer);
-            const v0 = loadRun(context, cat, runId, isAdmin);
-            const parentName = v0 !== undefined ? Catalog.engineBaseName(cat, v0!.engine) : "";
-            const lin = v0 !== undefined ? engineLineageShort(v0!.engine.engineKind, parentName) : "";
-            return Option.some({ v: v0, parentEngineName: parentName, lineage: lin, neighbours: loadNeighbours(cat, v0) });
-        }, undefined);
+        const cat = Catalog.loadCatalog(context, isAdmin, "", "", viewer);
+        const v0 = loadRun(context, cat, runId, isAdmin);
+        const parentName = v0 !== undefined ? Catalog.engineBaseName(cat, v0!.engine) : "";
+        const lin = v0 !== undefined ? engineLineageShort(v0!.engine.engineKind, parentName) : "";
+        return Option.some({ v: v0, parentEngineName: parentName, lineage: lin, neighbours: loadNeighbours(cat, v0) });
     } catch (fault) {
         context.meter.fault.store(fault);
         return undefined;
