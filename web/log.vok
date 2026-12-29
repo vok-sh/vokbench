@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Giz Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// Compact history computation for `vok bench log` (`GET /api/v1/log`).
-// Reads strictly through `Visibility.readableRuns` and `Visibility.readableRecords`.
-// Computes delta against the previous run and ratio against the best competitor on the same suite/item/model/machine.
+// Maker-only measurement history owner for `vok bench log` (`GET /api/v1/log`) and `/history`.
+// Reads strictly through `Visibility.readableRuns` (via `Catalog.loadCatalog`) and `Records.readableHistory`.
+// Matches each ai/endpoint workload metric against the exact same (model, card, workload, metric)
+// in comparable HTTP serving baselines, and computes previous-commit deltas and ratios vs the leading engine.
 import * as Bench from "vok/bench";
 import * as Model from "@vok/model/model";
 import * as Table from "@vok/app/table";
@@ -11,7 +12,10 @@ import * as Text from "vok/text";
 import * as Catalog from "./catalog_query.vok";
 import * as Records from "./records.vok";
 import * as Visibility from "./visibility.vok";
-import {VIS_PRIVATE, VIS_PUBLIC} from "./schema.vok";
+import {ChartTick, ChartPoint, ChartSeries, LineChart} from "./chart.vok";
+import {BenchRecord, VIS_PRIVATE, VIS_PUBLIC, isComparableServingRun, workloadLabel, workloads} from "./schema.vok";
+import {builtinCardLabel} from "./seed.vok";
+import {roof} from "./answers.vok";
 import {isoDay} from "../common/format.vok";
 
 export type LogFilter = {
@@ -50,13 +54,78 @@ export type LogWire = {
     entries: Vec<LogEntryWire>;
 };
 
+export type HistoryOption = { key: string; label: string; count: i64; };
+
+export type HistoryLeader = {
+    engineSlug: string;
+    engineName: string;
+    version: string;
+    val: f64;
+    unit: string;
+    better: string;
+    date: string;
+    vis: string;
+    runHref: string;
+};
+
+export type HistoryRow = {
+    id: string;
+    date: string;
+    ts: i64;
+    vis: string;
+    build: string;
+    engineSlug: string;
+    engineName: string;
+    val: f64;
+    unit: string;
+    better: string;
+    prev?: f64;
+    dPrevPct?: f64;
+    vsLeader?: f64;
+    runHref: string;
+};
+
+export type ModelHistoryQuery = {
+    model: string;
+    card: string;
+    workload: string;
+    metric: string;
+};
+
+export type ModelHistoryView = {
+    model: string;
+    modelLabel: string;
+    card: string;
+    cardLabel: string;
+    workload: string;
+    workloadLabel: string;
+    metric: string;
+    metricLabel: string;
+    unit: string;
+    better: string;
+    models: Vec<HistoryOption>;
+    cards: Vec<HistoryOption>;
+    workloads: Vec<HistoryOption>;
+    metrics: Vec<HistoryOption>;
+    rows: Vec<HistoryRow>;
+    latest?: HistoryRow;
+    leader?: HistoryLeader;
+    rivals: Vec<HistoryLeader>;
+    chart?: LineChart;
+    firstDay: string;
+    lastDay: string;
+};
+
 type RawPoint = {
     date: string;
     ts: i64;
     vis: string;
     suite: string;
     item: string;
+    workload: string;
+    metric: string;
     model: string;
+    card: string;
     machine: string;
     machineKey: string;
     build: string;
@@ -64,18 +133,55 @@ type RawPoint = {
     val: f64;
     unit: string;
     better: string;
+    canCompare: bool;
+    baselineEligible: bool;
+    primary: bool;
     id: string;
+    runKey: string;
+    runHref: string;
 };
 
 const OWN_SUBJECTS: Vec<string> = ["vok", "vokdb", "vokdb-memory", "vokdb-disk", "vokfs", "native"];
+const COMPARABLE_ENDPOINT_METRICS: Vec<string> = ["solo", "all", "prefill", "first"];
 
 function isOwnSubject(s: string): bool {
     const lo = s.trim().toLowerCase();
     return OWN_SUBJECTS.includes(lo) || lo.startsWith("vok-");
 }
 
+function isComparableSubject(s: string): bool {
+    const lo = s.trim().toLowerCase();
+    return lo !== "" && lo !== "unlisted" && !isOwnSubject(lo);
+}
+
 function round1(x: f64): f64 { return Math.round(x * 10.0) / 10.0; }
 function round2(x: f64): f64 { return Math.round(x * 100.0) / 100.0; }
+
+function metricBetter(metric: string, fallback: string): string {
+    if (metric === "first" || metric === "first-whole") { return "lower"; }
+    if (["solo", "all", "prefill", "solo-whole", "all-whole", "prefill-whole", "right"].includes(metric)) { return "higher"; }
+    return fallback === "lower" ? "lower" : "higher";
+}
+
+/** Formats a measurement value concisely for its unit. */
+export function formatMetricValue(val: f64, unit: string): string {
+    if (unit === "ms" || unit === "right") { return Text.grouped(i64(Math.round(val))); }
+    return Text.fixed(val, 1);
+}
+
+/** Human label for an ai/endpoint metric identifier. */
+export function endpointMetricLabel(metric: string): string {
+    if (metric === "solo") { return "Decode (tok/s)"; }
+    if (metric === "all") { return "Throughput (tok/s)"; }
+    if (metric === "prefill") { return "Prefill (tok/s)"; }
+    if (metric === "first") { return "TTFT (ms)"; }
+    if (metric === "solo-whole") { return "Decode, whole (tok/s)"; }
+    if (metric === "all-whole") { return "Throughput, whole (tok/s)"; }
+    if (metric === "prefill-whole") { return "Prefill, whole (tok/s)"; }
+    if (metric === "first-whole") { return "Total time, whole (ms)"; }
+    if (metric === "right") { return "Answers right"; }
+    return metric;
+}
 
 /** Parses SINCE as YYYY-MM-DD or relative duration (`7d`, `24h`, `30d`) into an ISO day cutoff. */
 export function sinceCutoffDay(since: string, nowMs: i64): string {
@@ -97,83 +203,163 @@ function normalizeMachineKey(s: string): string {
     return s.trim().toLowerCase().replaceAll("nvidia geforce ", "").replaceAll("nvidia ", "");
 }
 
-function collectRunPoints(context: Table.Context, viewer: Visibility.Viewer): Vec<RawPoint> throws Model.Rejection {
-    const cat = Catalog.loadCatalog(context, false, "", "", viewer);
+function defaultMetricForWorkload(workload: string): string {
+    if (workload.startsWith("prefill-")) { return "prefill"; }
+    if (workload === "prefix-cache") { return "first"; }
+    if (workload.startsWith("parallel-") || workload.startsWith("mixed-")) { return "all"; }
+    if (workload === "answers") { return "right"; }
+    return "solo";
+}
+
+/** Single canonical card key shared by BenchRun and BenchRecord sources (preserves GPU count on unrecognized GPUs). */
+function canonicalCardKey(gpuModel: string, gpuCount: i64): string {
+    const m = gpuModel.trim();
+    if (m === "" || m.toLowerCase() === "unlisted") { return "unlisted"; }
+    const cnt = Math.maxI64(1, gpuCount);
+    const known = Bench.privateCardId(m, cnt);
+    if (known !== "") { return known.toLowerCase(); }
+    const slug = Catalog.gpuSlug(m);
+    return slug !== "" ? `${cnt}x-${slug}` : "unlisted";
+}
+
+function cardFromMachineLabel(machine: string): string {
+    const m = machine.trim();
+    if (m === "" || m.toLowerCase() === "unlisted") { return "unlisted"; }
+    for (const sep of ["× ", "x ", "X "]) {
+        const pos = m.indexOf(sep);
+        if (pos > 0) {
+            const cnt = Text.parseI64(m.byteSlice(0, pos)).valueOr(0);
+            if (cnt > 0) {
+                return canonicalCardKey(m.byteSlice(pos + sep.byteLength, m.byteLength), cnt);
+            }
+        }
+    }
+    return canonicalCardKey(m, 1);
+}
+
+function collectRunPoints(cat: Catalog.Catalog): Vec<RawPoint> {
     let out: Vec<RawPoint> = [];
     for (const r of cat.runs) {
         if (r.status === "removed" || r.status === "flagged") { continue; }
         const v = Catalog.hydrate(cat, r);
         const machine = Catalog.gpuShortLabel(v.hw);
         const machineKey = normalizeMachineKey(machine);
-        let val = 0.0;
-        let unit = "tok/s";
-        let better = "higher";
-        if (r.workload.startsWith("prefill-") && r.prefillX10 > 0) {
-            val = f64(r.prefillX10) / 10.0;
-        } else if (r.workload === "prefix-cache" && r.ttftMs > 0) {
-            val = f64(r.ttftMs);
-            unit = "ms";
-            better = "lower";
-        } else if (r.slots > 1 && r.decodeAggX10 > 0) {
-            val = f64(r.decodeAggX10) / 10.0;
-        } else if (r.decodeSoloX10 > 0) {
-            val = f64(r.decodeSoloX10) / 10.0;
-        } else if (r.decodeAggX10 > 0) {
-            val = f64(r.decodeAggX10) / 10.0;
-        } else if (r.prefillX10 > 0) {
-            val = f64(r.prefillX10) / 10.0;
-        } else {
-            continue;
-        }
-        out.push({
-            date: r.measuredDay,
-            ts: r.created,
-            vis: r.visibility,
-            suite: "ai/endpoint",
-            item: r.workload,
-            model: v.model.slug,
-            machine,
-            machineKey,
-            build: r.engineVersion,
-            subject: v.engine.slug,
-            val: round1(val),
-            unit,
-            better,
-            id: r.id
-        });
+        const card = canonicalCardKey(v.hw.gpuModel, v.hw.gpuCount);
+        const workload = r.workload.trim().toLowerCase();
+        const model = v.model.slug.trim().toLowerCase();
+        const subject = v.engine.slug.trim().toLowerCase();
+        const comparable = isComparableServingRun(r);
+        const baselineEligible = comparable && isComparableSubject(subject);
+        const runHref = `/runs/${r.id}`;
+
+        let primaryMetric = "";
+        if (workload.startsWith("prefill-") && r.prefillX10 > 0) { primaryMetric = "prefill"; }
+        else if (workload === "prefix-cache" && r.ttftMs > 0) { primaryMetric = "first"; }
+        else if (r.slots > 1 && r.decodeAggX10 > 0) { primaryMetric = "all"; }
+        else if (r.decodeSoloX10 > 0) { primaryMetric = "solo"; }
+        else if (r.decodeAggX10 > 0) { primaryMetric = "all"; }
+        else if (r.prefillX10 > 0) { primaryMetric = "prefill"; }
+        else if (r.ttftMs > 0) { primaryMetric = "first"; }
+        else { continue; }
+
+        const pushMetric = (metric: string, val: f64, unit: string, better: string): void => {
+            const rounded = round1(val);
+            if (!(rounded > 0.0)) { return; }
+            out.push({
+                date: r.measuredDay,
+                ts: r.created,
+                vis: r.visibility,
+                suite: "ai/endpoint",
+                item: `${workload}/${metric}`,
+                workload,
+                metric,
+                model,
+                card,
+                machine,
+                machineKey,
+                build: r.engineVersion,
+                subject,
+                val: rounded,
+                unit,
+                better,
+                canCompare: comparable,
+                baselineEligible,
+                primary: metric === primaryMetric,
+                id: r.id,
+                runKey: `run:${r.id}`,
+                runHref
+            });
+        };
+        if (r.decodeSoloX10 > 0) { pushMetric("solo", f64(r.decodeSoloX10) / 10.0, "tok/s", "higher"); }
+        if ((r.slots > 1 || primaryMetric === "all") && r.decodeAggX10 > 0) { pushMetric("all", f64(r.decodeAggX10) / 10.0, "tok/s", "higher"); }
+        if (r.prefillX10 > 0) { pushMetric("prefill", f64(r.prefillX10) / 10.0, "tok/s", "higher"); }
+        if (r.ttftMs > 0) { pushMetric("first", f64(r.ttftMs), "ms", "lower"); }
     }
     return out;
 }
 
-function collectRecordPoints(context: Table.Context, viewer: Visibility.Viewer, skipEndpointIndexed: Set<string>): Vec<RawPoint> throws Model.Rejection {
-    const recs = Records.readableHistory(context, viewer);
+function collectRecordPoints(recs: Vec<BenchRecord>, skipIndexedEndpointRows: bool, onlySuite: string = ""): Vec<RawPoint> {
     let out: Vec<RawPoint> = [];
     for (const rec of recs) {
-        if (rec.suite === "ai/endpoint" && skipEndpointIndexed.has(rec.id)) { continue; }
+        if (onlySuite !== "" && rec.suite !== onlySuite) { continue; }
         let doc: Bench.Published;
         try { doc = Bench.decode(rec.document); } catch { continue; }
-        const model = Bench.fact(doc.facts, "model");
+        const isEndpoint = rec.suite === "ai/endpoint";
+        const model = Bench.fact(doc.facts, "model").trim().toLowerCase();
+        const docCard = Bench.fact(doc.facts, "card").trim().toLowerCase();
+        const docEngVer = Bench.fact(doc.facts, "engine_version");
+        const shortId = rec.id.byteSlice(0, Math.minI64(12, rec.id.byteLength));
         for (const row of doc.rows) {
+            if (isEndpoint && skipIndexedEndpointRows && Bench.fact(row.facts, "slots") !== "") { continue; }
             const machine = row.machine;
             const machineKey = normalizeMachineKey(machine);
+            const card = isEndpoint ? (docCard !== "" ? docCard : cardFromMachineLabel(machine)) : "";
+            const slash = row.item.id.indexOf("/");
+            const rawWorkload = isEndpoint
+                ? (slash > 0 ? row.item.id.byteSlice(0, slash) : (Bench.fact(row.facts, "workload") !== "" ? Bench.fact(row.facts, "workload") : row.item.group))
+                : row.item.group;
+            const rawMetric = isEndpoint
+                ? (slash > 0 ? row.item.id.byteSlice(slash + 1, row.item.id.byteLength) : row.item.id)
+                : row.item.id;
+            const workload = rawWorkload.trim().toLowerCase();
+            const metric = rawMetric.trim().toLowerCase();
+            const itemId = isEndpoint ? `${workload}/${metric}` : row.item.id;
+            const better = isEndpoint ? metricBetter(metric, row.item.better) : (row.item.better === "lower" ? "lower" : "higher");
+            const canCompare = isEndpoint
+                ? (model !== "" && model !== "unlisted" && card !== "" && card !== "unlisted" && COMPARABLE_ENDPOINT_METRICS.includes(metric))
+                : true;
             for (const v of row.values) {
                 if (!(v.value > 0.0)) { continue; }
-                const build = row.build !== "" ? row.build : v.version;
+                const rounded = round2(v.value);
+                if (!(rounded > 0.0)) { continue; }
+                const subject = v.subject.trim().toLowerCase();
+                // ai/endpoint BenchRecords omit track/conditions (and may be quick dev runs), so they never
+                // act as comparable catalog rival baselines; non-endpoint suite records keep peer comparison.
+                const baselineEligible = !isEndpoint && isComparableSubject(subject);
+                const build = row.build !== "" ? row.build : (v.version !== "" ? v.version : docEngVer);
                 out.push({
                     date: row.date,
                     ts: rec.published,
                     vis: rec.visibility,
                     suite: rec.suite,
-                    item: row.item.id,
+                    item: itemId,
+                    workload,
+                    metric,
                     model,
+                    card,
                     machine,
                     machineKey,
                     build,
-                    subject: v.subject,
-                    val: round2(v.value),
+                    subject,
+                    val: rounded,
                     unit: row.item.unit,
-                    better: row.item.better === "lower" ? "lower" : "higher",
-                    id: rec.id.byteSlice(0, Math.minI64(12, rec.id.byteLength))
+                    better,
+                    canCompare,
+                    baselineEligible,
+                    primary: true,
+                    id: shortId,
+                    runKey: `rec:${rec.id}`,
+                    runHref: ""
                 });
             }
         }
@@ -181,54 +367,102 @@ function collectRecordPoints(context: Table.Context, viewer: Visibility.Viewer, 
     return out;
 }
 
-/** Computes improvement percentage from PREV to CUR (>0 is better regardless of higher/lower). */
-function pctDelta(cur: f64, prev: f64, better: string): f64 {
-    if (prev <= 0.0 || cur <= 0.0) { return 0.0; }
-    const raw = better === "lower" ? (prev - cur) / prev * 100.0 : (cur - prev) / prev * 100.0;
-    return round1(raw);
+/** Matching key for competitor baseline lookup. Returns "" when an ai/endpoint point has an unlisted model/card or non-comparable metric. */
+function endpointGroupKey(model: string, card: string, workload: string, metric: string): string {
+    const m = model.trim().toLowerCase();
+    const c = card.trim().toLowerCase();
+    const w = workload.trim().toLowerCase();
+    const met = metric.trim().toLowerCase();
+    if (m === "" || m === "unlisted" || c === "" || c === "unlisted" || w === "" || !COMPARABLE_ENDPOINT_METRICS.includes(met)) {
+        return "";
+    }
+    return `ai/endpoint|${w}|${met}|${m}|${c}`;
 }
 
-/** Computes ratio of CUR against COMP (>1.0 is better than competitor regardless of higher/lower). */
-function compRatio(cur: f64, comp: f64, better: string): f64 {
-    if (comp <= 0.0 || cur <= 0.0) { return 0.0; }
-    const r = better === "lower" ? comp / cur : cur / comp;
-    return round2(r);
+function compGroupKey(p: RawPoint): string {
+    if (p.suite === "ai/endpoint") {
+        return endpointGroupKey(p.model, p.card, p.workload, p.metric);
+    }
+    return `${p.suite.toLowerCase()}|${p.item.toLowerCase()}|${p.model}|${p.machineKey}`;
+}
+
+function isBetterVal(a: RawPoint, b: RawPoint, better: string): bool {
+    if (a.val <= 0.0 || b.val <= 0.0) { return a.val > b.val; }
+    if (a.val !== b.val) { return better === "lower" ? a.val < b.val : a.val > b.val; }
+    if (a.vis !== b.vis) { return a.vis === VIS_PUBLIC; }
+    if (a.date !== b.date) { return a.date > b.date; }
+    return a.ts > b.ts;
+}
+
+/** Single baseline resolver shared by `buildLog` and `buildModelHistory`: best comparable rival per engine, sorted best-first. */
+function buildRivalsByGroup(points: Vec<RawPoint>): Map<string, Vec<RawPoint>> {
+    let bestByKey = new Map<string, RawPoint>();
+    let groupByKey = new Map<string, string>();
+    let dirByGroup = new Map<string, string>();
+    for (const p of points) {
+        if (!p.baselineEligible || !isComparableSubject(p.subject) || !(p.val > 0.0)) { continue; }
+        const gk = compGroupKey(p);
+        if (gk === "") { continue; }
+        if (!dirByGroup.has(gk)) {
+            dirByGroup.set(gk, p.suite === "ai/endpoint" ? metricBetter(p.metric, p.better) : p.better);
+        }
+        const dir = dirByGroup.get(gk)!;
+        const ek = `${gk}\n${p.subject}`;
+        const cur = bestByKey.get(ek);
+        if (cur === undefined || isBetterVal(p, cur!, dir)) {
+            bestByKey.set(ek, p);
+            groupByKey.set(ek, gk);
+        }
+    }
+    let out = new Map<string, Vec<RawPoint>>();
+    for (const [ek, p] of bestByKey.entries()) {
+        const gk = groupByKey.get(ek)!;
+        let list = out.get(gk) ?? [];
+        list.push(p);
+        out.set(gk, list);
+    }
+    let sorted = new Map<string, Vec<RawPoint>>();
+    for (const [gk, list] of out.entries()) {
+        const dir = dirByGroup.get(gk) ?? "higher";
+        let items = list.slice(0, list.length);
+        if (items.length > 1) {
+            items.sort((a, b) => isBetterVal(a, b, dir));
+        }
+        sorted.set(gk, items);
+    }
+    return sorted;
+}
+
+/** Computes improvement percentage from PREV to CUR (>0 is better regardless of higher/lower), or undefined for non-positive inputs. */
+function pctDelta(cur: f64, prev: f64, better: string): Option<f64> {
+    if (prev <= 0.0 || cur <= 0.0) { return undefined; }
+    const raw = better === "lower" ? (prev - cur) / prev * 100.0 : (cur - prev) / prev * 100.0;
+    return Option.some(round1(raw));
+}
+
+/** Computes ratio of CUR against COMP (>1.0 is better than competitor regardless of higher/lower), or undefined when non-positive. */
+function compRatio(cur: f64, comp: f64, better: string): Option<f64> {
+    if (comp <= 0.0 || cur <= 0.0) { return undefined; }
+    const r = round2(better === "lower" ? comp / cur : cur / comp);
+    return r > 0.0 ? Option.some(r) : undefined;
 }
 
 /** Builds the filtered, delta-annotated log for VIEWER. */
 export function buildLog(context: Table.Context, viewer: Visibility.Viewer, f: LogFilter, nowMs: i64): LogWire throws Model.Rejection {
     const suiteFilter = f.suite.trim().toLowerCase();
     const wantRuns = suiteFilter === "" || suiteFilter === "ai" || suiteFilter === "ai/endpoint" || "ai/endpoint".startsWith(`${suiteFilter}/`);
+    const recs = Records.readableHistory(context, viewer);
     let points: Vec<RawPoint> = [];
-    let indexedRecordIds = new Set<string>();
     if (wantRuns) {
-        const runPts = collectRunPoints(context, viewer);
-        points = points.concat(runPts);
-        // Any ai/endpoint record whose workloads were indexed as BenchRun uses BenchRun directly (avoids double rows).
-        const recs = Records.readableHistory(context, viewer).filter(r => r.suite === "ai/endpoint");
-        for (const r of recs) {
-            try {
-                const doc = Bench.decode(r.document);
-                if (doc.rows.some(row => Bench.fact(row.facts, "slots") !== "")) { indexedRecordIds.add(r.id); }
-            } catch { /* skip malformed historical ai/endpoint document when scanning for indexed workloads */ }
-        }
+        const cat = Catalog.loadCatalog(context, false, "", "", viewer);
+        points = points.concat(collectRunPoints(cat));
     }
-    points = points.concat(collectRecordPoints(context, viewer, indexedRecordIds));
+    points = points.concat(collectRecordPoints(recs, wantRuns));
 
-    // Pre-index best competitor per (suite, item, model, machineKey) across ALL readable points (public + private)
-    // before filtering by --since or --visibility so competitors measured earlier still appear as baseline.
-    let bestCompByGroup = new Map<string, { subject: string; val: f64; better: string; }>();
-    for (const p of points) {
-        if (isOwnSubject(p.subject)) { continue; }
-        const gk = `${p.suite}|${p.item}|${p.model.toLowerCase()}|${p.machineKey}`;
-        const cur = bestCompByGroup.get(gk);
-        const better = p.better;
-        if (cur === undefined || (better === "lower" ? p.val < cur!.val : p.val > cur!.val)) {
-            bestCompByGroup.set(gk, { subject: p.subject, val: p.val, better });
-        }
-    }
+    // Pre-index comparable rival baselines across ALL readable metrics before filtering by --since or --visibility.
+    const rivalsByGroup = buildRivalsByGroup(points);
 
-    // Sort chronologically ascending to compute exact previous-run deltas per (suite, item, model, machineKey, subject).
+    // Sort chronologically ascending to compute exact previous-run deltas per series.
     points.sort((a, b) => {
         if (a.date !== b.date) { return a.date < b.date; }
         if (a.ts !== b.ts) { return a.ts < b.ts; }
@@ -243,19 +477,23 @@ export function buildLog(context: Table.Context, viewer: Visibility.Viewer, f: L
     let prevBySeries = new Map<string, f64>();
     let entries: Vec<LogEntryWire> = [];
     for (const p of points) {
-        const sk = `${p.suite}|${p.item}|${p.model.toLowerCase()}|${p.machineKey}|${p.subject.toLowerCase()}`;
+        const placeKey = p.suite === "ai/endpoint" && p.card !== "" ? p.card : p.machineKey;
+        const sk = `${p.suite.toLowerCase()}|${p.item.toLowerCase()}|${p.model}|${placeKey}|${p.subject}`;
         const prevVal = prevBySeries.get(sk);
         prevBySeries.set(sk, p.val);
+        if (!p.primary) { continue; }
 
         if (suiteFilter !== "" && p.suite.toLowerCase() !== suiteFilter && !p.suite.toLowerCase().startsWith(`${suiteFilter}/`)) { continue; }
-        if (machineLo !== "" && !p.machine.toLowerCase().includes(machineLo)) { continue; }
-        if (modelLo !== "" && !p.model.toLowerCase().includes(modelLo)) { continue; }
+        if (machineLo !== "" && !p.machine.toLowerCase().includes(machineLo) && !p.card.includes(machineLo)) { continue; }
+        if (modelLo !== "" && !p.model.includes(modelLo)) { continue; }
         if (cutoff !== "" && p.date < cutoff) { continue; }
         if ((visLo === VIS_PRIVATE || visLo === VIS_PUBLIC) && p.vis !== visLo) { continue; }
 
-        const gk = `${p.suite}|${p.item}|${p.model.toLowerCase()}|${p.machineKey}`;
-        const best = bestCompByGroup.get(gk);
-        const showComp = best !== undefined && best!.subject.toLowerCase() !== p.subject.toLowerCase();
+        const gk = compGroupKey(p);
+        const rivals = p.canCompare && gk !== "" ? rivalsByGroup.get(gk) : undefined;
+        const best: Option<RawPoint> = rivals !== undefined && rivals!.length > 0 ? Option.some(rivals![0]) : undefined;
+        const ratio = best !== undefined && best!.subject !== p.subject ? compRatio(p.val, best!.val, p.better) : undefined;
+        const showComp = best !== undefined && best!.subject !== p.subject && ratio !== undefined;
 
         entries.push({
             date: p.date,
@@ -274,7 +512,7 @@ export function buildLog(context: Table.Context, viewer: Visibility.Viewer, f: L
             d_prev_pct: prevVal !== undefined ? pctDelta(p.val, prevVal!, p.better) : undefined,
             best_comp: showComp ? best!.subject : undefined,
             best_val: showComp ? best!.val : undefined,
-            vs_best: showComp ? compRatio(p.val, best!.val, p.better) : undefined,
+            vs_best: showComp ? ratio : undefined,
             id: p.id
         });
     }
@@ -290,4 +528,413 @@ export function buildLog(context: Table.Context, viewer: Visibility.Viewer, f: L
     const lim = Math.maxI64(1, Math.minI64(500, f.limit > 0 ? f.limit : 50));
     const sliced = entries.length > lim ? entries.slice(0, lim) : entries;
     return { total, count: sliced.length, entries: sliced };
+}
+
+// ---- Per-model private history view for `/history`
+
+function engineDisplayName(cat: Catalog.Catalog, slug: string): string {
+    if (slug === "unlisted") { return "Unlisted engine"; }
+    const found = cat.engines.get(slug);
+    return found !== undefined ? found!.name : slug;
+}
+
+function modelDisplayName(cat: Catalog.Catalog, slug: string): string {
+    if (slug === "unlisted") { return "Unlisted model"; }
+    const found = cat.models.get(slug);
+    return found !== undefined ? found!.name : slug;
+}
+
+function cardDisplayName(card: string, fallbackMachine: string): string {
+    if (card === "unlisted") { return "Unlisted card"; }
+    const known = builtinCardLabel(card);
+    if (known !== "") { return known; }
+    return fallbackMachine !== "" ? fallbackMachine : card;
+}
+
+function workloadOrder(id: string): i64 {
+    const list = workloads();
+    for (const i of range(0, list.length)) { if (list[i].id === id) { return i; } }
+    if (id === "answers") { return 900; }
+    return 500;
+}
+
+function metricOrder(id: string): i64 {
+    const order = ["solo", "all", "prefill", "first", "solo-whole", "all-whole", "prefill-whole", "first-whole", "right"];
+    const idx = order.indexOf(id);
+    return idx >= 0 ? idx : 99;
+}
+
+function shortCommitLabel(build: string, date: string): string {
+    const b = build.trim();
+    if (b === "") { return date.byteLength >= 10 ? date.byteSlice(5, 10) : date; }
+    const plus = b.indexOf("+changed-");
+    if (plus > 0) { return `${b.byteSlice(0, Math.minI64(7, plus))}*`; }
+    return b.byteLength > 10 ? b.byteSlice(0, 10) : b;
+}
+
+function shortChartEndLabel(name: string): string {
+    const s = name.trim();
+    return s.byteLength > 24 ? `${s.byteSlice(0, 23)}…` : s;
+}
+
+function buildOptions(
+    source: Vec<RawPoint>,
+    keyOf: (p: RawPoint) => string,
+    labelOf: (k: string, p: RawPoint) => string,
+    unitKeyOf: (p: RawPoint) => string,
+    orderMode: string,
+    countPrivate: bool
+): Vec<HistoryOption> {
+    let seenUnits = new Set<string>();
+    let counts = new Map<string, i64>();
+    let latestTs = new Map<string, i64>();
+    let labels = new Map<string, string>();
+    for (const p of source) {
+        const k = keyOf(p);
+        if (k === "") { continue; }
+        const uk = `${k}\n${unitKeyOf(p)}`;
+        if (!seenUnits.has(uk)) {
+            seenUnits.add(uk);
+            counts.set(k, (counts.get(k) ?? 0) + 1);
+        } else if (!counts.has(k)) {
+            counts.set(k, 0);
+        }
+        const prevTs = latestTs.get(k) ?? -1;
+        if (p.ts > prevTs) { latestTs.set(k, p.ts); }
+        if (!labels.has(k)) { labels.set(k, labelOf(k, p)); }
+    }
+    let out: Vec<HistoryOption> = [];
+    for (const [k, cnt] of counts.entries()) {
+        out.push({ key: k, label: labels.get(k) ?? k, count: countPrivate ? cnt : 0 });
+    }
+    if (orderMode === "workload") {
+        out.sort((a, b) => {
+            const oa = workloadOrder(a.key); const ob = workloadOrder(b.key);
+            return oa !== ob ? oa < ob : a.label < b.label;
+        });
+    } else if (orderMode === "metric") {
+        out.sort((a, b) => {
+            const oa = metricOrder(a.key); const ob = metricOrder(b.key);
+            return oa !== ob ? oa < ob : a.key < b.key;
+        });
+    } else {
+        out.sort((a, b) => {
+            const ta = latestTs.get(a.key) ?? 0; const tb = latestTs.get(b.key) ?? 0;
+            return ta !== tb ? ta > tb : a.label < b.label;
+        });
+    }
+    return out;
+}
+
+function buildHistoryChart(
+    chronRows: Vec<HistoryRow>,
+    leader: Option<HistoryLeader>,
+    metricLabel: string,
+    unit: string
+): Option<LineChart> {
+    if (chronRows.length === 0) { return undefined; }
+    const width: i64 = 840;
+    const height: i64 = 340;
+    const left: i64 = 68;
+    const right: i64 = 640;
+    const top: i64 = 24;
+    const bottom: i64 = 282;
+
+    let maxVal = 0.0;
+    for (const r of chronRows) { if (r.val > maxVal) { maxVal = r.val; } }
+    if (leader !== undefined && leader!.val > maxVal) { maxVal = leader!.val; }
+    const yMax = roof(Math.max(1.0, maxVal * 1.1));
+    const yOf = (val: f64): i64 => bottom - i64(Math.round((val / yMax) * f64(bottom - top)));
+
+    let yTicks: Vec<ChartTick> = [];
+    const intUnit = unit === "ms" || unit === "right";
+    const steps: i64 = intUnit ? Math.minI64(4, Math.maxI64(1, i64(Math.round(yMax)))) : 4;
+    for (const i of range(0, steps + 1)) {
+        const v = (yMax * f64(i)) / f64(steps);
+        const text = formatMetricValue(v, unit);
+        if (yTicks.length === 0 || yTicks[yTicks.length - 1].text !== text) {
+            yTicks.push({ at: yOf(v), text });
+        }
+    }
+
+    // Evenly distribute commits along X-axis in chronological order without adjacent penultimate/last label collisions.
+    const n = chronRows.length;
+    const xPad: i64 = 24;
+    const span = (right - xPad) - (left + xPad);
+    const xOf = (idx: i64): i64 => n <= 1 ? (left + right) / 2 : (left + xPad) + (span * idx) / (n - 1);
+
+    let xTicks: Vec<ChartTick> = [];
+    const maxTicks: i64 = 6;
+    const tickStride = n <= maxTicks ? 1 : (n - 1 + maxTicks - 2) / (maxTicks - 1);
+    const minLastGap = tickStride <= 1 ? 1 : Math.maxI64(2, (tickStride + 1) / 2);
+    for (const i of range(0, n)) {
+        const isLast = i === n - 1;
+        if (isLast || (i % tickStride === 0 && (n - 1 - i) >= minLastGap)) {
+            xTicks.push({ at: xOf(i), text: shortCommitLabel(chronRows[i].build, chronRows[i].date) });
+        }
+    }
+
+    // Group plotted own-engine private measurements by engine slug.
+    let engOrder: Vec<string> = [];
+    for (const r of chronRows) { if (!engOrder.includes(r.engineSlug)) { engOrder.push(r.engineSlug); } }
+    engOrder.sort((a, b) => a < b);
+
+    let series: Vec<ChartSeries> = [];
+    let nextSlot: i64 = 1;
+    for (const eng of engOrder) {
+        let pts: Vec<ChartPoint> = [];
+        let segs: Vec<string> = [];
+        let engName = eng;
+        for (const i of range(0, n)) {
+            const r = chronRows[i];
+            if (r.engineSlug !== eng) { continue; }
+            engName = r.engineName;
+            const px = xOf(i);
+            const py = yOf(r.val);
+            const valStr = `${formatMetricValue(r.val, unit)} ${unit}`.trim();
+            const dStr = r.dPrevPct !== undefined ? ` · ${r.dPrevPct! > 0.0 ? "+" : ""}${Text.fixed(r.dPrevPct!, 1)}% vs prev` : "";
+            const lStr = r.vsLeader !== undefined && r.vsLeader! > 0.0 && leader !== undefined ? ` · ${Text.fixed(r.vsLeader!, 2)}× ${leader!.engineName}` : "";
+            const buildStr = r.build !== "" ? r.build : "no build";
+            pts.push({
+                x: px,
+                y: py,
+                label: n <= 8 ? formatMetricValue(r.val, unit) : "",
+                title: `${engName} ${buildStr}${r.date !== "" ? ` (${r.date})` : ""}: ${valStr}${dStr}${lStr}`,
+                href: r.runHref !== "" ? r.runHref : undefined,
+                frontier: false
+            });
+            segs.push(`${segs.length === 0 ? "M" : "L"} ${px} ${py}`);
+        }
+        if (pts.length === 0) { continue; }
+        const last = pts[pts.length - 1];
+        series.push({
+            name: shortChartEndLabel(engName),
+            setup: "private",
+            slot: nextSlot,
+            dashed: false,
+            dashedNote: undefined,
+            path: segs.join(" "),
+            points: pts,
+            labelX: right + 10,
+            labelY: last.y
+        });
+        nextSlot += 1;
+    }
+
+    if (leader !== undefined) {
+        const l = leader!;
+        const ly = yOf(l.val);
+        const lVal = `${formatMetricValue(l.val, unit)} ${unit}`.trim();
+        series.push({
+            name: shortChartEndLabel(`${l.engineName} (${formatMetricValue(l.val, unit)})`),
+            setup: l.version !== "" ? `${l.version} · ${lVal}` : lVal,
+            slot: nextSlot,
+            dashed: true,
+            dashedNote: "leading comparable engine",
+            path: `M ${left} ${ly} L ${right} ${ly}`,
+            points: [],
+            labelX: right + 10,
+            labelY: ly
+        });
+    }
+
+    // Two-pass vertical nudging inside [top, bottom] so end-of-line labels never overlap or clip at bottom.
+    if (series.length > 1) {
+        let idxs: Vec<i64> = [];
+        for (const i of range(0, series.length)) { idxs.push(i); }
+        idxs.sort((a, b) => series[a].labelY < series[b].labelY);
+        for (const k of range(0, idxs.length)) {
+            const idx = idxs[k];
+            let y = Math.maxI64(top, Math.minI64(bottom, series[idx].labelY));
+            if (k > 0) { y = Math.maxI64(y, series[idxs[k - 1]].labelY + 14); }
+            series[idx] = { ...series[idx], labelY: Math.minI64(bottom, y) };
+        }
+        let k = idxs.length - 2;
+        while (k >= 0) {
+            const idx = idxs[k];
+            const nextY = series[idxs[k + 1]].labelY;
+            if (nextY - series[idx].labelY < 14) {
+                series[idx] = { ...series[idx], labelY: Math.maxI64(top, nextY - 14) };
+            }
+            k -= 1;
+        }
+    }
+
+    return Option.some({
+        width, height, left, right, top, bottom,
+        xAxis: { label: "Commits (chronological)", ticks: xTicks },
+        yAxis: { label: metricLabel, ticks: yTicks },
+        series
+    });
+}
+
+/** Builds the maker-only per-model private benchmark history view alongside the leading comparable engine.
+ * Fail-closed: returns undefined immediately when viewer is not a signed-in maker. */
+export function buildModelHistory(
+    context: Table.Context,
+    viewer: Visibility.Viewer,
+    query: ModelHistoryQuery
+): Option<ModelHistoryView> throws Model.Rejection {
+    if (!viewer.maker) { return undefined; }
+    const cat = Catalog.loadCatalog(context, false, "", "", viewer);
+    const recs = Records.readableHistory(context, viewer);
+    const allPoints = collectRunPoints(cat).concat(collectRecordPoints(recs, true, "ai/endpoint"));
+    // Keep commit history strictly to own-engine private measurements so private rival baselines never
+    // displace `latest`, blank out `vsLeader`, or double-plot the leader on the chart.
+    const ownPrivatePoints = allPoints.filter(p => p.vis === VIS_PRIVATE && isOwnSubject(p.subject));
+    const rivalsByGroup = buildRivalsByGroup(allPoints);
+
+    const hasOwnPriv = ownPrivatePoints.length > 0;
+    const modelSource = hasOwnPriv ? ownPrivatePoints : allPoints;
+    let models = buildOptions(
+        modelSource,
+        p => p.model,
+        (k, _p) => modelDisplayName(cat, k),
+        p => `${p.runKey}|${p.workload}`,
+        "latest",
+        hasOwnPriv
+    );
+    const qModel = query.model.trim().toLowerCase();
+    if (qModel !== "" && !models.some(m => m.key === qModel) && allPoints.some(p => p.model === qModel)) {
+        models.push({ key: qModel, label: modelDisplayName(cat, qModel), count: 0 });
+    }
+    const selModel = qModel !== "" && models.some(m => m.key === qModel) ? qModel : (models.length > 0 ? models[0].key : "");
+    const selModelLabel = selModel !== "" ? modelDisplayName(cat, selModel) : "";
+
+    // Dependent filters (card, workload, metric): when the selected parent has private measurements,
+    // restrict options strictly to those private measurements so switching Model or Card in the GET form
+    // never carries a stale card/workload into an empty `count: 0` view.
+    const privForModel = ownPrivatePoints.filter(p => p.model === selModel);
+    const allForModel = allPoints.filter(p => p.model === selModel);
+    const hasPrivModel = privForModel.length > 0;
+    const cards = buildOptions(
+        hasPrivModel ? privForModel : allForModel,
+        p => p.card,
+        (k, p) => cardDisplayName(k, p.machine),
+        p => `${p.runKey}|${p.workload}`,
+        "latest",
+        hasPrivModel
+    );
+    const qCard = query.card.trim().toLowerCase();
+    const selCard = qCard !== "" && cards.some(c => c.key === qCard) ? qCard : (cards.length > 0 ? cards[0].key : "");
+    const selCardObj = cards.find(c => c.key === selCard);
+    const selCardLabel = selCardObj !== undefined ? selCardObj!.label : (selCard !== "" ? cardDisplayName(selCard, "") : "");
+
+    const privForCard = privForModel.filter(p => p.card === selCard);
+    const allForCard = allForModel.filter(p => p.card === selCard);
+    const hasPrivCard = privForCard.length > 0;
+    const wlOpts = buildOptions(
+        hasPrivCard ? privForCard : allForCard,
+        p => p.workload,
+        (k, _p) => k === "answers" ? "Answers" : workloadLabel(k),
+        p => p.runKey,
+        "workload",
+        hasPrivCard
+    );
+    const qWl = query.workload.trim().toLowerCase();
+    const selWl = qWl !== "" && wlOpts.some(w => w.key === qWl) ? qWl : (wlOpts.length > 0 ? wlOpts[0].key : "");
+    const selWlLabel = selWl === "answers" ? "Answers" : (selWl !== "" ? workloadLabel(selWl) : "");
+
+    const privForWl = privForCard.filter(p => p.workload === selWl);
+    const allForWl = allForCard.filter(p => p.workload === selWl);
+    const hasPrivWl = privForWl.length > 0;
+    const metrics = buildOptions(
+        hasPrivWl ? privForWl : allForWl,
+        p => p.metric,
+        (k, _p) => endpointMetricLabel(k),
+        p => p.runKey,
+        "metric",
+        hasPrivWl
+    );
+    const qMet = query.metric.trim().toLowerCase();
+    const defMet = defaultMetricForWorkload(selWl);
+    const selMet = qMet !== "" && metrics.some(m => m.key === qMet) ? qMet
+        : (metrics.some(m => m.key === defMet) ? defMet : (metrics.length > 0 ? metrics[0].key : ""));
+    const selMetLabel = selMet !== "" ? endpointMetricLabel(selMet) : "";
+
+    const slicePriv = privForWl.filter(p => p.metric === selMet);
+    const sliceAll = allForWl.filter(p => p.metric === selMet);
+    const sample: Option<RawPoint> = slicePriv.length > 0 ? Option.some(slicePriv[0]) : (sliceAll.length > 0 ? Option.some(sliceAll[0]) : undefined);
+    const unit = sample !== undefined ? sample!.unit : (selMet === "first" || selMet === "first-whole" ? "ms" : "tok/s");
+    const better = metricBetter(selMet, sample !== undefined ? sample!.better : "higher");
+
+    // Shared comparable rival baseline lookup (identical to `buildLog`).
+    const sliceKey = endpointGroupKey(selModel, selCard, selWl, selMet);
+    const rivalPoints = sliceKey !== "" ? (rivalsByGroup.get(sliceKey) ?? []) : [];
+    const rivals: Vec<HistoryLeader> = rivalPoints.map((p): HistoryLeader => ({
+        engineSlug: p.subject,
+        engineName: engineDisplayName(cat, p.subject),
+        version: p.build,
+        val: p.val,
+        unit: p.unit,
+        better: p.better,
+        date: p.date,
+        vis: p.vis,
+        runHref: p.runHref
+    }));
+    const leader: Option<HistoryLeader> = rivals.length > 0 ? Option.some(rivals[0]) : undefined;
+
+    // Sort own-engine private commits chronologically to compute exact previous-commit deltas.
+    let chron = slicePriv.slice(0, slicePriv.length);
+    chron.sort((a, b) => {
+        if (a.date !== b.date) { return a.date < b.date; }
+        if (a.ts !== b.ts) { return a.ts < b.ts; }
+        return a.id < b.id;
+    });
+
+    let prevByEng = new Map<string, f64>();
+    let chronRows: Vec<HistoryRow> = [];
+    let firstDay = "";
+    let lastDay = "";
+    for (const p of chron) {
+        if (p.date !== "" && (firstDay === "" || p.date < firstDay)) { firstDay = p.date; }
+        if (p.date > lastDay) { lastDay = p.date; }
+        const prevVal = prevByEng.get(p.subject);
+        prevByEng.set(p.subject, p.val);
+        chronRows.push({
+            id: p.id,
+            date: p.date,
+            ts: p.ts,
+            vis: p.vis,
+            build: p.build,
+            engineSlug: p.subject,
+            engineName: engineDisplayName(cat, p.subject),
+            val: p.val,
+            unit: p.unit,
+            better,
+            prev: prevVal,
+            dPrevPct: prevVal !== undefined ? pctDelta(p.val, prevVal!, better) : undefined,
+            vsLeader: leader !== undefined ? compRatio(p.val, leader!.val, better) : undefined,
+            runHref: p.runHref
+        });
+    }
+
+    const chart = buildHistoryChart(chronRows, leader, selMetLabel, unit);
+    let rows = chronRows.slice(0, chronRows.length);
+    rows.reverse();
+    const latest: Option<HistoryRow> = rows.length > 0 ? Option.some(rows[0]) : undefined;
+
+    return Option.some({
+        model: selModel,
+        modelLabel: selModelLabel,
+        card: selCard,
+        cardLabel: selCardLabel,
+        workload: selWl,
+        workloadLabel: selWlLabel,
+        metric: selMet,
+        metricLabel: selMetLabel,
+        unit,
+        better,
+        models,
+        cards,
+        workloads: wlOpts,
+        metrics,
+        rows,
+        latest,
+        leader,
+        rivals,
+        chart,
+        firstDay,
+        lastDay
+    });
 }

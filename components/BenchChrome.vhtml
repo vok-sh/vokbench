@@ -10,6 +10,7 @@ prop activeSub: string;
 prop reqPath: string;
 prop user: Option<User>;
 prop isAdmin: bool;
+prop isMaker: bool;
 /** Published comparison areas from Comparisons.menu (Languages, Databases). */
 prop compared: Vec<NavLink>;
 
@@ -78,6 +79,7 @@ export function activeNavForPath(path: string): string {
     if (clean.startsWith("/languages")) { return "languages"; }
     if (clean.startsWith("/methodology")) { return "methodology"; }
     if (clean.startsWith("/submit") || clean.startsWith("/auth/")) { return "submit"; }
+    if (clean.startsWith("/history")) { return "history"; }
     if (clean.startsWith("/moderate")) { return "moderate"; }
     if (clean === "/" || ["/llm", "/runs", "/models", "/engines", "/gpus", "/users"].some(start => clean.startsWith(start))) { return "llm"; }
     const seg = clean.withoutPrefix("/").split("/")[0];
@@ -113,6 +115,7 @@ export function activeSubForPath(path: string): string {
                 <div class="gb-nav-right">
                     <a class={navClass(activeNav, "submit") + " gb-util-link"} aria-current={activeNav === "submit" ? "page" : "false"} href="/submit">Submit</a>
                     <a class={navClass(activeNav, "methodology") + " gb-util-link"} aria-current={activeNav === "methodology" ? "page" : "false"} href="/methodology">Methodology</a>
+                    <a if={isMaker} class={navClass(activeNav, "history") + " gb-util-link"} aria-current={activeNav === "history" ? "page" : "false"} href="/history">History</a>
                     <a if={isAdmin} class={navClass(activeNav, "moderate") + " gb-util-link"} aria-current={activeNav === "moderate" ? "page" : "false"} href="/moderate">Moderate</a>
                     <a class="gb-star-badge" href="https://github.com/vok-sh/vokbench" target="_blank" rel="noopener" aria-label="Star vok-sh/vokbench on GitHub" title="Star vok-sh/vokbench on GitHub">
                         <span class="gb-star-main">
@@ -151,6 +154,7 @@ export function activeSubForPath(path: string): string {
                     <a each={link of areaLinks(compared)} class={navClass(activeNav, link.key)} href={link.href}>{link.title}</a>
                     <a class={navClass(activeNav, "submit")} href="/submit">Submit</a>
                     <a class={navClass(activeNav, "methodology")} href="/methodology">Methodology</a>
+                    <a if={isMaker} class={navClass(activeNav, "history")} href="/history">History</a>
                     <a if={isAdmin} class={navClass(activeNav, "moderate")} href="/moderate">Moderate</a>
                 </nav>
                 <div class="gb-drawer-ext">

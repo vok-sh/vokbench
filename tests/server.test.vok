@@ -2224,3 +2224,412 @@ test("blocked render-slot wait caps waiters at 2 * renderLimit, returns atomics 
         cleanupDb(dbPath);
     }
 });
+
+test("maker private per-model history matches public catalog baseline per metric and returns 404 with zero link to non-makers", () => {
+    const {ctx, dbPath} = freshContext("private-history");
+    try {
+        const now = sys.time();
+        const makerCookie = [Header("cookie", sessionCookieHdr(ctx, "4201", "twenim", "Kim"))];
+        const makerPid = Auth.ensureGithubAccount(ctx.db.inSchema("auth"), ctx.db, "4201", "twenim", "Kim", "", now);
+        const makerTok = AppAuth.newApiToken(ctx.db.inSchema("auth"), makerPid, "maker-hist", 0, now);
+        const makerAuth = [Header("authorization", `Bearer ${makerTok}`), Header("content-type", "application/json")];
+
+        const aliceCookie = [Header("cookie", sessionCookieHdr(ctx, "4202", "alice", "Alice Dev"))];
+        const alicePid = Auth.ensureGithubAccount(ctx.db.inSchema("auth"), ctx.db, "4202", "alice", "Alice Dev", "", now);
+        const aliceTok = AppAuth.newApiToken(ctx.db.inSchema("auth"), alicePid, "alice-hist", 0, now);
+        const aliceAuth = [Header("authorization", `Bearer ${aliceTok}`)];
+
+        // Spoofed Person.name "twenim" without BenchProfile must also get 404.
+        const adb = ctx.db.inSchema("auth")!;
+        const spoofPerson = AppAuth.signInWithIdentity(
+            adb, { provider: "github", subject: "99998", email: "", name: "twenim", access: "", expires: 0 }, now
+        )!;
+        const spoofTok = AppAuth.newApiToken(adb, spoofPerson.id, "spoof-hist", 0, now)!;
+        const spoofAuth = [Header("authorization", `Bearer ${spoofTok}`)];
+
+        // Add a Restricted (track=custom, short-ctx) competitor run with huge speed on Qwen4 4090 solo-prose:
+        // it must NOT displace Seppia (426.7 tok/s, 91 ms) as the leading comparable engine!
+        const restrictedRes = Store.submit(ctx.db, {
+            modelName: "Qwen4-35B-A3B", modelHfRepo: "", engineName: "vLLM", engineVersion: "0.9.9-restricted",
+            quant: "FP8", kvFormat: "auto", draftMethod: "none", os: "Linux", osVersion: "", backend: "CUDA",
+            gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 4090", gpuArch: "sm_89",
+            gpuCount: 1, vramPerGpuMib: 24576, cpuModel: "", hostRamMib: 0, topology: "",
+            workload: "solo-prose", suiteVersion: "suite-v1", promptTokens: 64, cachedTokens: 0, outputTokens: 256,
+            contextLen: 4096, slots: 1, decodeSolo: 9999.0, decodeAgg: 9999.0, prefillTps: 99999.0, ttftMs: 5,
+            watts: 300, tokPerW: 1.0, exactPass: 1, vramUsedMib: 18000, ramUsedMib: 0,
+            command: "vllm serve Qwen4-35B-A3B --no-enable-prefix-caching", notes: "Restricted profile",
+            submitter: "@vllm", submitterId: "github:88", submitterAvatar: "", sourceKind: "curated",
+            sourceLabel: "Restricted Test", sourceUrl: "https://example.com/restricted", attested: false,
+            measuredDay: "2026-12-27", verified: true, track: "custom", conditions: "short-ctx,no-prefix-cache"
+        }, now, true);
+        expect(restrictedRes.run.track).toBe("custom");
+
+        // Record two private ai/endpoint commits for Vok on qwen4-35b-a3b / 1x-nvidia-rtx-4090 / solo-prose (solo + first).
+        const makeEndpointDoc = (model: string, card: string, date: string, build: string, soloVal: f64, ttftVal: f64): bytes => utf8(Bench.encode({
+            suite: "ai/endpoint", title: "ai/endpoint",
+            subjects: [{ id: "vok", name: "vok" }],
+            groups: [], goals: [],
+            facts: [
+                { name: "model", value: model },
+                { name: "engine", value: "vok" },
+                { name: "engine_version", value: "0.6.5" },
+                { name: "card", value: card }
+            ],
+            rows: [
+                {
+                    item: { id: "solo-prose/solo", group: "solo-prose", title: "solo-prose/solo", unit: "tok/s", better: "higher" },
+                    size: "quick", date, machine: "NVIDIA GeForce RTX 4090", build, source: "run", note: "",
+                    values: [Bench.of("vok", soloVal, "0.6.5")],
+                    facts: [{ name: "workload", value: "solo-prose" }]
+                },
+                {
+                    item: { id: "solo-prose/first", group: "solo-prose", title: "solo-prose/first", unit: "ms", better: "lower" },
+                    size: "quick", date, machine: "NVIDIA GeForce RTX 4090", build, source: "run", note: "",
+                    values: [Bench.of("vok", ttftVal, "0.6.5")],
+                    facts: [{ name: "workload", value: "solo-prose" }]
+                }
+            ]
+        }));
+
+        expect(ctx.answer(Request("POST", "/api/v1/records/development", makerAuth,
+            makeEndpointDoc("qwen4-35b-a3b", "1x-nvidia-rtx-4090", "2026-12-27", "118daf1", 350.0, 105.0))).status).toBe(201);
+        expect(ctx.answer(Request("POST", "/api/v1/records/development", makerAuth,
+            makeEndpointDoc("qwen4-35b-a3b", "1x-nvidia-rtx-4090", "2026-12-28", "49ddfda+changed-aabbccdd1122", 385.0, 84.0))).status).toBe(201);
+        // Also record an unlisted model/card run: must NEVER match any baseline competitor.
+        expect(ctx.answer(Request("POST", "/api/v1/records/development", makerAuth,
+            makeEndpointDoc("secret-unlisted-model", "unknown-card", "2026-12-28", "deadbeef", 222.2, 50.0))).status).toBe(201);
+
+        // 1. /api/v1/log matches BOTH solo-prose/solo (426.7 tok/s) and solo-prose/first (91 ms) against public Seppia baseline!
+        const logRes = ctx.answer(Request("GET", "/api/v1/log?suite=ai/endpoint&model=qwen4-35b-a3b&machine=4090&visibility=private", makerAuth, b""));
+        expect(logRes.status).toBe(200);
+        const logEntries = JsonMod.parseBytes(logRes.body)!.field("entries").list();
+        const soloEntry = logEntries.find(e => e.field("item").text() === "solo-prose/solo" && e.field("build").text() === "49ddfda+changed-aabbccdd1122")!;
+        expect(soloEntry.field("val").numberOr(0.0)).toBe(385.0);
+        expect(soloEntry.field("prev").numberOr(0.0)).toBe(350.0);
+        expect(soloEntry.field("d_prev_pct").numberOr(0.0)).toBe(10.0);
+        expect(soloEntry.field("best_comp").text()).toBe("seppia");
+        expect(soloEntry.field("best_val").numberOr(0.0)).toBe(426.7);
+        expect(soloEntry.field("vs_best").numberOr(0.0)).toBe(0.9);
+
+        const firstEntry = logEntries.find(e => e.field("item").text() === "solo-prose/first" && e.field("build").text() === "49ddfda+changed-aabbccdd1122")!;
+        expect(firstEntry.field("val").numberOr(0.0)).toBe(84.0);
+        expect(firstEntry.field("prev").numberOr(0.0)).toBe(105.0);
+        expect(firstEntry.field("d_prev_pct").numberOr(0.0)).toBe(20.0);
+        expect(firstEntry.field("best_comp").text()).toBe("seppia");
+        expect(firstEntry.field("best_val").numberOr(0.0)).toBe(91.0);
+        expect(firstEntry.field("vs_best").numberOr(0.0)).toBe(1.08);
+
+        // Unlisted model/card must never match a competitor.
+        const unlistedLog = JsonMod.parseBytes(ctx.answer(Request("GET", "/api/v1/log?suite=ai/endpoint&model=unlisted&visibility=private", makerAuth, b"")).body)!.field("entries").list();
+        expect(unlistedLog.length > 0).toBe(true);
+        for (const u of unlistedLog) { expect(u.field("best_comp").text()).toBe(""); }
+
+        // 2. Maker opens /history with model, card, and workload selected -> sees commits + Seppia leader + SVG chart, no restricted 9999 run.
+        const histRes = ctx.answer(Request("GET", "/history?model=qwen4-35b-a3b&card=1x-nvidia-rtx-4090&workload=solo-prose", makerCookie, b""));
+        expect(histRes.status).toBe(200);
+        expect(Http.header(histRes.headers, "cache-control")).toBe(Option.some("private, no-store"));
+        const histHtml = string(histRes.body);
+        expect(histHtml).toContain("name=\"model\"");
+        expect(histHtml).toContain("name=\"card\"");
+        expect(histHtml).toContain("name=\"workload\"");
+        expect(histHtml).toContain("118daf1");
+        expect(histHtml).toContain("49ddfda+changed-aabbccdd1122");
+        expect(histHtml).toContain("385.0");
+        expect(histHtml).toContain("+10.0%");
+        expect(histHtml).toContain("seppia");
+        expect(histHtml).toContain("426.7");
+        expect(histHtml).toContain("<svg");
+        expect(histHtml).not.toContain("9999");
+
+        // Metric switch to TTFT (first, lower is better) matches seppia 91 ms baseline.
+        const ttftRes = ctx.answer(Request("GET", "/history?model=qwen4-35b-a3b&card=1x-nvidia-rtx-4090&workload=solo-prose&metric=first", makerCookie, b""));
+        expect(ttftRes.status).toBe(200);
+        const ttftHtml = string(ttftRes.body);
+        expect(ttftHtml).toContain("84");
+        expect(ttftHtml).toContain("+20.0%");
+        expect(ttftHtml).toContain("seppia");
+        expect(ttftHtml).toContain("91");
+        expect(ttftHtml).toContain("1.08×");
+
+        // Maker sees History link in navigation on / (with private, no-store).
+        const makerHome = ctx.answer(Request("GET", "/", makerCookie, b""));
+        expect(makerHome.status).toBe(200);
+        expect(Http.header(makerHome.headers, "cache-control")).toBe(Option.some("private, no-store"));
+        expect(string(makerHome.body)).toContain("href=\"/history\"");
+
+        // 3. ZERO LEAK & 404 CHECK: signed-out, non-maker (alice cookie + bearer), and spoofed-name user get 404 and zero link/data.
+        // Also verify hitting cached public `/` with admin ingest bearer token NEVER poisons anonymous `/` with /history or /moderate.
+        const adminBearerHdr = [Header("authorization", `Bearer ${ctx.auth.ingestToken}`)];
+        const bearerHome = ctx.answer(Request("GET", "/", adminBearerHdr, b""));
+        expect(bearerHome.status).toBe(200);
+        expect(string(bearerHome.body)).not.toContain("href=\"/history\"");
+        expect(string(bearerHome.body)).not.toContain("href=\"/moderate\"");
+        const anonHomeAfterBearer = ctx.answer(Request("GET", "/", [], b""));
+        expect(anonHomeAfterBearer.status).toBe(200);
+        expect(string(anonHomeAfterBearer.body)).not.toContain("href=\"/history\"");
+        expect(string(anonHomeAfterBearer.body)).not.toContain("href=\"/moderate\"");
+
+        const nonMakers: Vec<Vec<Header>> = [[], aliceCookie, aliceAuth, spoofAuth];
+        for (const hdrs of nonMakers) {
+            for (const path of ["/history", "/history?model=qwen4-35b-a3b&card=1x-nvidia-rtx-4090&workload=solo-prose"]) {
+                const r = ctx.answer(Request("GET", path, hdrs, b""));
+                expect(`${path}:${r.status}`).toBe(`${path}:404`);
+                const body = string(r.body);
+                expect(body).toContain("Page not found");
+                expect(body).not.toContain("href=\"/history\"");
+                expect(body).not.toContain("118daf1");
+                expect(body).not.toContain("49ddfda");
+                expect(body).not.toContain("385.0");
+                expect(body).not.toContain("deadbeef");
+            }
+            for (const pubPath of ["/", "/models", "/engines", "/gpus", "/users", "/submit", "/methodology"]) {
+                const body = string(ctx.answer(Request("GET", pubPath, hdrs, b"")).body);
+                expect(body).not.toContain("href=\"/history\"");
+                expect(body).not.toContain("49ddfda+changed-aabbccdd1122");
+                expect(body).not.toContain("deadbeef");
+            }
+        }
+    } finally {
+        cleanupDb(dbPath);
+    }
+});
+
+test("private history isolates rival baselines, rejects restricted/kernel/unlisted/record rivals, keeps dropdowns live, and preserves cross-source prev deltas", () => {
+    const {ctx, dbPath} = freshContext("private-history-edges");
+    try {
+        const now = sys.time();
+        const makerCookie = [Header("cookie", sessionCookieHdr(ctx, "4211", "twenim", "Kim"))];
+        const makerPid = Auth.ensureGithubAccount(ctx.db.inSchema("auth"), ctx.db, "4211", "twenim", "Kim", "", now);
+        const makerTok = AppAuth.newApiToken(ctx.db.inSchema("auth"), makerPid, "maker-edges", 0, now);
+        const makerAuth = [Header("authorization", `Bearer ${makerTok}`), Header("content-type", "application/json")];
+
+        const makeDoc = (model: string, engine: string, card: string, machine: string, date: string, build: string, rows: Vec<Bench.Row>): bytes => utf8(Bench.encode({
+            suite: "ai/endpoint", title: "ai/endpoint",
+            subjects: [{ id: engine, name: engine }],
+            groups: [], goals: [],
+            facts: [
+                { name: "model", value: model },
+                { name: "engine", value: engine },
+                { name: "engine_version", value: "0.6.5" },
+                { name: "card", value: card }
+            ],
+            rows
+        }));
+
+        // 1. Two private Vok commits on qwen4-35b-a3b / 1x-nvidia-rtx-4090 / solo-prose (both solo + first metrics).
+        for (const [day, bld, solo, ttft] of [
+            ["2026-12-27", "aaa1111", 350.0, 100.0],
+            ["2026-12-28", "bbb2222", 385.0, 80.0]
+        ]) {
+            expect(ctx.answer(Request("POST", "/api/v1/records/development", makerAuth, makeDoc(
+                "qwen4-35b-a3b", "vok", "1x-nvidia-rtx-4090", "NVIDIA GeForce RTX 4090", day, bld, [
+                    {
+                        item: { id: "solo-prose/solo", group: "solo-prose", title: "solo-prose/solo", unit: "tok/s", better: "higher" },
+                        size: "quick", date: day, machine: "NVIDIA GeForce RTX 4090", build: bld, source: "run", note: "",
+                        values: [Bench.of("vok", solo, "0.6.5")],
+                        facts: [{ name: "workload", value: "solo-prose" }]
+                    },
+                    {
+                        item: { id: "solo-prose/first", group: "solo-prose", title: "solo-prose/first", unit: "ms", better: "lower" },
+                        size: "quick", date: day, machine: "NVIDIA GeForce RTX 4090", build: bld, source: "run", note: "",
+                        values: [Bench.of("vok", ttft, "0.6.5")],
+                        facts: [{ name: "workload", value: "solo-prose" }]
+                    }
+                ]
+            ))).status).toBe(201);
+        }
+
+        // 2. Non-comparable baselines that must NEVER displace Seppia (426.7 tok/s):
+        //    (a) Explicit track="serving" with restricted condition "short-ctx,no-prefix-cache"
+        void Store.submit(ctx.db, {
+            modelName: "Qwen4-35B-A3B", modelHfRepo: "", engineName: "vLLM", engineVersion: "0.9.9-cond",
+            quant: "FP8", kvFormat: "auto", draftMethod: "none", os: "Linux", osVersion: "", backend: "CUDA",
+            gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 4090", gpuArch: "sm_89",
+            gpuCount: 1, vramPerGpuMib: 24576, cpuModel: "", hostRamMib: 0, topology: "",
+            workload: "solo-prose", suiteVersion: "suite-v1", promptTokens: 64, cachedTokens: 0, outputTokens: 256,
+            contextLen: 4096, slots: 1, decodeSolo: 9888.0, decodeAgg: 9888.0, prefillTps: 10000.0, ttftMs: 9,
+            watts: 300, tokPerW: 1.0, exactPass: 1, vramUsedMib: 18000, ramUsedMib: 0,
+            command: "vllm serve Qwen4-35B-A3B", notes: "",
+            submitter: "@vllm", submitterId: "github:88", submitterAvatar: "", sourceKind: "curated",
+            sourceLabel: "Restricted Cond Test", sourceUrl: "https://example.com/r1", attested: false,
+            measuredDay: "2026-12-27", verified: true, track: "serving", conditions: "short-ctx,no-prefix-cache"
+        }, now, true);
+        //    (b) In-process CLI track="kernel" (llama-bench, no HTTP server)
+        void Store.submit(ctx.db, {
+            modelName: "Qwen4-35B-A3B", modelHfRepo: "", engineName: "llama.cpp", engineVersion: "b9999-kern",
+            quant: "Q4_K_M", kvFormat: "auto", draftMethod: "none", os: "Linux", osVersion: "", backend: "CUDA",
+            gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 4090", gpuArch: "sm_89",
+            gpuCount: 1, vramPerGpuMib: 24576, cpuModel: "", hostRamMib: 0, topology: "",
+            workload: "solo-prose", suiteVersion: "engine-bench", promptTokens: 64, cachedTokens: 0, outputTokens: 256,
+            contextLen: 32768, slots: 1, decodeSolo: 9777.0, decodeAgg: 9777.0, prefillTps: 10000.0, ttftMs: 8,
+            watts: 300, tokPerW: 1.0, exactPass: 1, vramUsedMib: 18000, ramUsedMib: 0,
+            command: "llama-bench -m qwen4.gguf", notes: "",
+            submitter: "@llama", submitterId: "github:89", submitterAvatar: "", sourceKind: "curated",
+            sourceLabel: "Kernel Test", sourceUrl: "https://example.com/r2", attested: false,
+            measuredDay: "2026-12-27", verified: true, track: "kernel", conditions: "in-process"
+        }, now, true);
+        //    (c) Private ai/endpoint BenchRecord with unknown engine (scrubbed to "unlisted") AND known rival ("vllm", quick)
+        expect(ctx.answer(Request("POST", "/api/v1/records/development", makerAuth, makeDoc(
+            "qwen4-35b-a3b", "exp-secret-engine", "1x-nvidia-rtx-4090", "NVIDIA GeForce RTX 4090", "2026-12-28", "exp001", [{
+                item: { id: "solo-prose/solo", group: "solo-prose", title: "solo-prose/solo", unit: "tok/s", better: "higher" },
+                size: "quick", date: "2026-12-28", machine: "NVIDIA GeForce RTX 4090", build: "exp001", source: "run", note: "",
+                values: [Bench.of("exp-secret-engine", 8888.0, "0.1")],
+                facts: [{ name: "workload", value: "solo-prose" }]
+            }]
+        ))).status).toBe(201);
+        expect(ctx.answer(Request("POST", "/api/v1/records/development", makerAuth, makeDoc(
+            "qwen4-35b-a3b", "vllm", "1x-nvidia-rtx-4090", "NVIDIA GeForce RTX 4090", "2026-12-28", "q001", [{
+                item: { id: "solo-prose/solo", group: "solo-prose", title: "solo-prose/solo", unit: "tok/s", better: "higher" },
+                size: "quick", date: "2026-12-28", machine: "NVIDIA GeForce RTX 4090", build: "q001", source: "run", note: "",
+                values: [Bench.of("vllm", 7777.0, "0.9")],
+                facts: [{ name: "workload", value: "solo-prose" }]
+            }]
+        ))).status).toBe(201);
+        //    (d) Tiny value rounding to 0.00 must be skipped cleanly (use valid hex build so keepRecord preserves it).
+        expect(ctx.answer(Request("POST", "/api/v1/records/development", makerAuth, makeDoc(
+            "qwen4-35b-a3b", "vok", "1x-nvidia-rtx-4090", "NVIDIA GeForce RTX 4090", "2026-12-28", "dead001", [{
+                item: { id: "solo-prose/first", group: "solo-prose", title: "solo-prose/first", unit: "ms", better: "lower" },
+                size: "quick", date: "2026-12-28", machine: "NVIDIA GeForce RTX 4090", build: "dead001", source: "run", note: "",
+                values: [Bench.of("vok", 0.001, "0.6.5")],
+                facts: [{ name: "workload", value: "solo-prose" }]
+            }]
+        ))).status).toBe(201);
+
+        // Verify none of 9888, 9777, 8888, 7777, Unlisted engine, or dead001 appear as leader or row!
+        const beforeRival = ctx.answer(Request("GET", "/history?model=qwen4-35b-a3b&card=1x-nvidia-rtx-4090&workload=solo-prose", makerCookie, b""));
+        expect(beforeRival.status).toBe(200);
+        const beforeHtml = string(beforeRival.body);
+        expect(beforeHtml).toContain("426.7");
+        expect(beforeHtml).toContain("0.90×");
+        expect(beforeHtml).toContain("Qwen4-35B-A3B (2)");
+        expect(beforeHtml).not.toContain("Qwen4-35B-A3B (4)");
+        expect(beforeHtml).not.toContain("9888");
+        expect(beforeHtml).not.toContain("9777");
+        expect(beforeHtml).not.toContain("8888");
+        expect(beforeHtml).not.toContain("7777");
+        expect(beforeHtml).not.toContain("Unlisted engine");
+        expect(beforeHtml).not.toContain("dead001");
+
+        // 3. Newer private comparable rival BenchRun (Seppia 500.0 tok/s on 2026-12-29) becomes leader,
+        //    but NEVER replaces Vok (385.0) as Latest private, NEVER blanks Latest vs leader (385/500 = 0.77x),
+        //    and NEVER enters private commit rows!
+        void Store.submit(ctx.db, {
+            modelName: "Qwen4-35B-A3B", modelHfRepo: "", engineName: "Seppia", engineVersion: "0.9.5-priv",
+            quant: "FP8", kvFormat: "auto", draftMethod: "none", os: "Linux", osVersion: "", backend: "CUDA",
+            gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 4090", gpuArch: "sm_89",
+            gpuCount: 1, vramPerGpuMib: 24576, cpuModel: "", hostRamMib: 0, topology: "",
+            workload: "solo-prose", suiteVersion: "suite-v1", promptTokens: 64, cachedTokens: 0, outputTokens: 256,
+            contextLen: 32768, slots: 1, decodeSolo: 500.0, decodeAgg: 500.0, prefillTps: 2000.0, ttftMs: 70,
+            watts: 300, tokPerW: 1.0, exactPass: 1, vramUsedMib: 18000, ramUsedMib: 0,
+            command: "seppia serve Qwen4-35B-A3B", notes: "",
+            submitter: "@twenim", submitterId: "github:4211", submitterAvatar: "", sourceKind: "internal",
+            sourceLabel: "Private Rival", sourceUrl: "", attested: false,
+            measuredDay: "2026-12-29", verified: false, visibility: "private", track: "suite", conditions: ""
+        }, now + 1000, false);
+
+        const afterRival = ctx.answer(Request("GET", "/history?model=qwen4-35b-a3b&card=1x-nvidia-rtx-4090&workload=solo-prose", makerCookie, b""));
+        expect(afterRival.status).toBe(200);
+        const afterHtml = string(afterRival.body);
+        expect(afterHtml).toContain("385.0 tok/s");
+        expect(afterHtml).toContain("500.0 tok/s");
+        expect(afterHtml).toContain("0.77×");
+        expect(afterHtml).toContain("0.9.5-priv");
+        // Only 2 private Vok rows (not 3 including Seppia).
+        expect(afterHtml).toContain("data-k=\"h-0-");
+        expect(afterHtml).toContain("data-k=\"h-1-");
+        expect(afterHtml).not.toContain("data-k=\"h-2-");
+
+        // 4. Switching Model in the GET form (submitting stale card=4090 & workload=solo-prose) lands on the
+        //    new model's actual private card (5090) and workload (solo-code), NOT an empty count:0 view!
+        void Store.submit(ctx.db, {
+            modelName: "GPT-OSS-20B", modelHfRepo: "", engineName: "vLLM", engineVersion: "0.8.0",
+            quant: "FP8", kvFormat: "auto", draftMethod: "none", os: "Linux", osVersion: "", backend: "CUDA",
+            gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 4090", gpuArch: "sm_89",
+            gpuCount: 1, vramPerGpuMib: 24576, cpuModel: "", hostRamMib: 0, topology: "",
+            workload: "solo-prose", suiteVersion: "suite-v1", promptTokens: 64, cachedTokens: 0, outputTokens: 256,
+            contextLen: 32768, slots: 1, decodeSolo: 210.0, decodeAgg: 210.0, prefillTps: 1500.0, ttftMs: 55,
+            watts: 300, tokPerW: 1.0, exactPass: 1, vramUsedMib: 14000, ramUsedMib: 0,
+            command: "vllm serve gpt-oss-20b", notes: "",
+            submitter: "@vllm", submitterId: "github:88", submitterAvatar: "", sourceKind: "curated",
+            sourceLabel: "Public 4090", sourceUrl: "https://example.com/g4090", attested: false,
+            measuredDay: "2026-12-27", verified: true, track: "suite", conditions: ""
+        }, now, true);
+        expect(ctx.answer(Request("POST", "/api/v1/records/development", makerAuth, makeDoc(
+            "gpt-oss-20b", "vok", "1x-nvidia-rtx-5090", "NVIDIA GeForce RTX 5090", "2026-12-28", "ccc3333", [{
+                item: { id: "solo-code/solo", group: "solo-code", title: "solo-code/solo", unit: "tok/s", better: "higher" },
+                size: "quick", date: "2026-12-28", machine: "NVIDIA GeForce RTX 5090", build: "ccc3333", source: "run", note: "",
+                values: [Bench.of("vok", 612.5, "0.6.5")],
+                facts: [{ name: "workload", value: "solo-code" }]
+            }]
+        ))).status).toBe(201);
+
+        const switched = ctx.answer(Request("GET", "/history?model=gpt-oss-20b&card=1x-nvidia-rtx-4090&workload=solo-prose", makerCookie, b""));
+        expect(switched.status).toBe(200);
+        const switchedHtml = string(switched.body);
+        expect(switchedHtml).toContain("ccc3333");
+        expect(switchedHtml).toContain("612.5");
+        expect(switchedHtml).not.toContain("No private measurements for this selection");
+
+        // 5. BenchRun -> BenchRecord transition preserves prev / d_prev_pct for non-primary metric (first / TTFT) in /api/v1/log.
+        void Store.submit(ctx.db, {
+            modelName: "Qwen4-35B-A3B", modelHfRepo: "", engineName: "Vok", engineVersion: "run001",
+            quant: "NVFP4", kvFormat: "auto", draftMethod: "none", os: "Linux", osVersion: "", backend: "CUDA",
+            gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 4090", gpuArch: "sm_89",
+            gpuCount: 1, vramPerGpuMib: 24576, cpuModel: "", hostRamMib: 0, topology: "",
+            workload: "solo-conv", suiteVersion: "suite-v1", promptTokens: 64, cachedTokens: 0, outputTokens: 256,
+            contextLen: 32768, slots: 1, decodeSolo: 200.0, decodeAgg: 200.0, prefillTps: 1000.0, ttftMs: 100,
+            watts: 300, tokPerW: 1.0, exactPass: 1, vramUsedMib: 18000, ramUsedMib: 0,
+            command: "vok serve Qwen4-35B-A3B", notes: "",
+            submitter: "@twenim", submitterId: "github:4211", submitterAvatar: "", sourceKind: "internal",
+            sourceLabel: "Priv Run", sourceUrl: "", attested: false,
+            measuredDay: "2026-12-27", verified: false, visibility: "private", track: "suite", conditions: ""
+        }, now, false);
+        expect(ctx.answer(Request("POST", "/api/v1/records/development", makerAuth, makeDoc(
+            "qwen4-35b-a3b", "vok", "1x-nvidia-rtx-4090", "NVIDIA GeForce RTX 4090", "2026-12-28", "dee2222", [{
+                item: { id: "solo-conv/first", group: "solo-conv", title: "solo-conv/first", unit: "ms", better: "lower" },
+                size: "quick", date: "2026-12-28", machine: "NVIDIA GeForce RTX 4090", build: "dee2222", source: "run", note: "",
+                values: [Bench.of("vok", 80.0, "0.6.5")],
+                facts: [{ name: "workload", value: "solo-conv" }]
+            }]
+        ))).status).toBe(201);
+
+        const crossLog = JsonMod.parseBytes(ctx.answer(Request("GET", "/api/v1/log?suite=ai/endpoint&model=qwen4-35b-a3b&visibility=private", makerAuth, b"")).body)!.field("entries").list();
+        const convFirst = crossLog.find(e => e.field("item").text() === "solo-conv/first" && e.field("build").text() === "dee2222")!;
+        expect(convFirst.field("val").numberOr(0.0)).toBe(80.0);
+        expect(convFirst.field("prev").numberOr(0.0)).toBe(100.0);
+        expect(convFirst.field("d_prev_pct").numberOr(0.0)).toBe(20.0);
+
+        // 6. Multi-GPU fallback preserves gpuCount: 1x Custom-GPU-Z never compares against 8x Custom-GPU-Z.
+        void Store.submit(ctx.db, {
+            modelName: "Qwen4-35B-A3B", modelHfRepo: "", engineName: "Vok", engineVersion: "1gpu",
+            quant: "FP8", kvFormat: "auto", draftMethod: "none", os: "Linux", osVersion: "", backend: "CUDA",
+            gpuVendor: "Custom", gpuModel: "Custom-GPU-Z", gpuArch: "z1",
+            gpuCount: 1, vramPerGpuMib: 24576, cpuModel: "", hostRamMib: 0, topology: "",
+            workload: "solo-prose", suiteVersion: "suite-v1", promptTokens: 64, cachedTokens: 0, outputTokens: 256,
+            contextLen: 32768, slots: 1, decodeSolo: 100.0, decodeAgg: 100.0, prefillTps: 500.0, ttftMs: 50,
+            watts: 200, tokPerW: 1.0, exactPass: 1, vramUsedMib: 16000, ramUsedMib: 0,
+            command: "vok serve Qwen4-35B-A3B", notes: "",
+            submitter: "@twenim", submitterId: "github:4211", submitterAvatar: "", sourceKind: "internal",
+            sourceLabel: "1x Custom", sourceUrl: "", attested: false,
+            measuredDay: "2026-12-28", verified: false, visibility: "private", track: "suite", conditions: ""
+        }, now, false);
+        void Store.submit(ctx.db, {
+            modelName: "Qwen4-35B-A3B", modelHfRepo: "", engineName: "vLLM", engineVersion: "8gpu",
+            quant: "FP8", kvFormat: "auto", draftMethod: "none", os: "Linux", osVersion: "", backend: "CUDA",
+            gpuVendor: "Custom", gpuModel: "Custom-GPU-Z", gpuArch: "z1",
+            gpuCount: 8, vramPerGpuMib: 24576, cpuModel: "", hostRamMib: 0, topology: "",
+            workload: "solo-prose", suiteVersion: "suite-v1", promptTokens: 64, cachedTokens: 0, outputTokens: 256,
+            contextLen: 32768, slots: 1, decodeSolo: 900.0, decodeAgg: 900.0, prefillTps: 4000.0, ttftMs: 20,
+            watts: 1600, tokPerW: 1.0, exactPass: 1, vramUsedMib: 16000, ramUsedMib: 0,
+            command: "vllm serve Qwen4-35B-A3B", notes: "",
+            submitter: "@vllm", submitterId: "github:88", submitterAvatar: "", sourceKind: "curated",
+            sourceLabel: "8x Custom", sourceUrl: "https://example.com/8x", attested: false,
+            measuredDay: "2026-12-28", verified: true, track: "suite", conditions: ""
+        }, now, true);
+        const customLog = JsonMod.parseBytes(ctx.answer(Request("GET", "/api/v1/log?suite=ai/endpoint&machine=custom-gpu-z&visibility=private", makerAuth, b"")).body)!.field("entries").list();
+        const oneGpu = customLog.find(e => e.field("build").text() === "1gpu")!;
+        expect(oneGpu.field("best_comp").text()).toBe("");
+    } finally {
+        cleanupDb(dbPath);
+    }
+});

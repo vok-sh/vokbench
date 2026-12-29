@@ -1,0 +1,243 @@
+<!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<script>
+// Maker-only private benchmark history per model, card, and workload against the leading comparable engine.
+// Fail-closed: non-maker and signed-out visitors receive 404 with the standard not-found page and zero private data.
+import * as Http from "vok/http";
+import * as Model from "@vok/model/model";
+import * as Pages from "@vok/app/pages";
+import * as Table from "@vok/app/table";
+import * as Text from "vok/text";
+import * as Log from "../web/log.vok";
+import * as Visibility from "../web/visibility.vok";
+import {VIS_PRIVATE} from "../web/schema.vok";
+import {withRenderSlot} from "../web/api_util.vok";
+import * as BenchKit from "../components/BenchKit.vhtml";
+import * as EntityView from "../components/EntityView.vhtml";
+
+function loadHistory(context: Table.Context, request: Http.Request): Option<Log.ModelHistoryView> {
+    const viewer = Visibility.viewerOf(context, request);
+    if (!viewer.maker) {
+        Pages.notFound(context);
+        return undefined;
+    }
+    const q = Http.queryOf(request);
+    const query: Log.ModelHistoryQuery = {
+        model: q.get("model").trim(),
+        card: q.get("card").trim(),
+        workload: q.get("workload").trim(),
+        metric: q.get("metric").trim()
+    };
+    try {
+        return withRenderSlot<Option<Log.ModelHistoryView>>(context, (): Option<Log.ModelHistoryView> throws Model.Rejection => {
+            return Log.buildModelHistory(context, viewer, query);
+        }, undefined, true);
+    } catch (fault) {
+        context.meter.fault.store(fault);
+        return undefined;
+    }
+}
+
+function historyHref(model: string, card: string, workload: string, metric: string): string {
+    let parts: Vec<string> = [];
+    if (model !== "") { parts.push(`model=${Http.encode(model)}`); }
+    if (card !== "") { parts.push(`card=${Http.encode(card)}`); }
+    if (workload !== "") { parts.push(`workload=${Http.encode(workload)}`); }
+    if (metric !== "") { parts.push(`metric=${Http.encode(metric)}`); }
+    return parts.length === 0 ? "/history" : `/history?${parts.join("&")}`;
+}
+
+function metricTabs(v: Log.ModelHistoryView): Vec<BenchKit.Tab> {
+    return v.metrics.map((m): BenchKit.Tab => ({
+        key: m.key,
+        href: historyHref(v.model, v.card, v.workload, m.key),
+        label: m.label
+    }));
+}
+
+function fmtDelta(d?: f64): string {
+    if (d === undefined) { return "—"; }
+    return `${d! > 0.0 ? "+" : ""}${Text.fixed(d!, 1)}%`;
+}
+
+function fmtRatio(ratio?: f64, leaderName: string): string {
+    if (ratio === undefined || ratio! <= 0.0) { return "—"; }
+    return leaderName !== "" ? `${Text.fixed(ratio!, 2)}× ${leaderName}` : `${Text.fixed(ratio!, 2)}×`;
+}
+
+function tintForVsLeader(ratio?: f64): BenchKit.Tint {
+    if (ratio === undefined || ratio! <= 0.0) { return ""; }
+    return BenchKit.tintForRatio(1.0 / ratio!);
+}
+
+function joinParts(parts: Vec<string>): string {
+    return parts.filter(p => p !== "").join(" · ");
+}
+
+function latestSubtitle(v: Log.ModelHistoryView): string {
+    if (v.latest === undefined) { return "No private commits for this selection"; }
+    const l = v.latest!;
+    const ref = l.build !== "" ? l.build : l.date;
+    const delta = l.dPrevPct !== undefined ? `${fmtDelta(l.dPrevPct)} vs prev` : "";
+    return joinParts([l.engineName, ref, delta]);
+}
+
+function leaderSubtitle(v: Log.ModelHistoryView): string {
+    if (v.leader === undefined) { return "Requires known model, card, and comparable workload metric"; }
+    const l = v.leader!;
+    return joinParts([l.version, l.vis === VIS_PRIVATE ? "private" : "public catalog", l.date]);
+}
+
+function spanSubtitle(v: Log.ModelHistoryView): string {
+    if (v.firstDay !== "") { return v.firstDay === v.lastDay ? v.lastDay : `${v.firstDay} → ${v.lastDay}`; }
+    return joinParts([v.modelLabel, v.cardLabel]);
+}
+
+function historyCols(v: Log.ModelHistoryView): Vec<BenchKit.Col> {
+    return [
+        { key: "date", label: "Date" },
+        { key: "build", label: "Commit / Build", rowHeader: true },
+        { key: "engine", label: "Engine" },
+        { key: "val", label: v.metricLabel !== "" ? v.metricLabel : "Value", unit: v.unit !== "" ? `(${v.unit})` : undefined, num: true },
+        { key: "prev", label: "vs Prev", num: true },
+        { key: "leader", label: "vs Leader", num: true },
+        { key: "src", label: "Source", wide: true }
+    ];
+}
+
+function historyRows(v: Log.ModelHistoryView): Vec<BenchKit.Row> {
+    const leaderName = v.leader !== undefined ? v.leader!.engineName : "";
+    return v.rows.map((r, idx): BenchKit.Row => {
+        const badges: Vec<BenchKit.Badge> = r.vis === VIS_PRIVATE
+            ? [{ text: "Private", kind: "flagged" }]
+            : [{ text: "Public", kind: "verified" }];
+        const cells: Vec<BenchKit.Cell> = [
+            { text: r.date !== "" ? r.date : "—", mono: true, muted: true },
+            { text: r.build !== "" ? r.build : "—", mono: true, bold: idx === 0, href: r.runHref !== "" ? r.runHref : undefined },
+            { text: r.engineName, badges },
+            { text: Log.formatMetricValue(r.val, v.unit), num: true, mono: true, bold: idx === 0, tint: tintForVsLeader(r.vsLeader) },
+            { text: fmtDelta(r.dPrevPct), num: true, mono: true, muted: r.dPrevPct === undefined },
+            { text: fmtRatio(r.vsLeader, leaderName), num: true, mono: true, tint: tintForVsLeader(r.vsLeader) },
+            { text: r.runHref !== "" ? "Run →" : "Record", href: r.runHref !== "" ? r.runHref : undefined, muted: r.runHref === "", wide: true }
+        ];
+        return { id: `h-${idx}-${r.id}`, cells, current: idx === 0 };
+    });
+}
+
+function rivalCols(v: Log.ModelHistoryView): Vec<BenchKit.Col> {
+    return [
+        { key: "rank", label: "#" },
+        { key: "engine", label: "Comparable engine", rowHeader: true },
+        { key: "ver", label: "Version" },
+        { key: "val", label: v.metricLabel !== "" ? v.metricLabel : "Value", unit: v.unit !== "" ? `(${v.unit})` : undefined, num: true },
+        { key: "date", label: "Date", wide: true }
+    ];
+}
+
+function rivalRows(v: Log.ModelHistoryView): Vec<BenchKit.Row> {
+    const bestVal = v.leader !== undefined ? v.leader!.val : 0.0;
+    return v.rivals.map((rv, idx): BenchKit.Row => {
+        const slowdown = bestVal > 0.0 && rv.val > 0.0
+            ? (v.better === "lower" ? rv.val / bestVal : bestVal / rv.val)
+            : 0.0;
+        const badges: Vec<BenchKit.Badge> = rv.vis === VIS_PRIVATE
+            ? [{ text: "Private", kind: "flagged" }]
+            : [{ text: "Catalog", kind: "verified" }];
+        const cells: Vec<BenchKit.Cell> = [
+            { text: string(idx + 1), mono: true, bold: idx === 0 },
+            { text: rv.engineName, href: rv.runHref !== "" ? rv.runHref : undefined, bold: idx === 0, badges },
+            { text: rv.version !== "" ? rv.version : "—", mono: true, muted: true },
+            { text: Log.formatMetricValue(rv.val, v.unit), num: true, mono: true, bold: idx === 0, tint: BenchKit.tintForRatio(slowdown) },
+            { text: rv.date !== "" ? rv.date : "—", mono: true, muted: true, wide: true }
+        ];
+        return { id: `r-${idx}-${rv.engineSlug}`, cells };
+    });
+}
+
+const data = loadHistory(context, request);
+</script>
+
+<meta if={data !== undefined} name="robots" content="noindex"/>
+<title>{data !== undefined ? `Private History${data!.modelLabel !== "" ? ` · ${data!.modelLabel}` : ""} · VokBench` : "Page not found · VokBench"}</title>
+
+<template if={data === undefined}>{EntityView.notFoundSection("404 · Not Found", "Page not found", "The page you requested does not exist on VokBench.")}</template>
+
+<div if={data !== undefined} class="bench-hub">
+    <template const={v = data!}/>
+    {BenchKit.pageHead("Private benchmark history", "Development measurements over commits alongside the leading comparable engine.", "Maker-only")}
+
+    <form method="get" action="/history" class="lb-filters" aria-label="Select model, card, and workload">
+        <select name="model" aria-label="Model" data-send="">
+            <option each={m of v.models} value={m.key} selected={m.key === v.model}>{m.label + (m.count > 0 ? ` (${m.count})` : "")}</option>
+        </select>
+        <select name="card" aria-label="Card" data-send="">
+            <option each={c of v.cards} value={c.key} selected={c.key === v.card}>{c.label + (c.count > 0 ? ` (${c.count})` : "")}</option>
+        </select>
+        <select name="workload" aria-label="Workload" data-send="">
+            <option each={w of v.workloads} value={w.key} selected={w.key === v.workload}>{w.label + (w.count > 0 ? ` (${w.count})` : "")}</option>
+        </select>
+        <button type="submit" class="ui-button sm">Show</button>
+    </form>
+
+    <div if={v.metrics.length > 1} class="lb-matrix-head">
+        {BenchKit.switchBar(metricTabs(v), v.metric, "Workload metrics")}
+    </div>
+
+    <section class="ui-card b-section">
+        <div class="in">
+            <div class="b-detail-kpis">
+                <div class="b-dkpi">
+                    <span>Latest private</span>
+                    <strong>{v.latest !== undefined ? `${Log.formatMetricValue(v.latest!.val, v.unit)} ${v.unit}` : "—"}</strong>
+                    <span class="small muted">{latestSubtitle(v)}</span>
+                </div>
+                <div class="b-dkpi">
+                    <span>Leading comparable engine</span>
+                    <strong>
+                        <a if={v.leader !== undefined && v.leader!.runHref !== ""} href={v.leader!.runHref}>{`${v.leader!.engineName} · ${Log.formatMetricValue(v.leader!.val, v.unit)} ${v.unit}`}</a>
+                        <span if={v.leader !== undefined && v.leader!.runHref === ""}>{`${v.leader!.engineName} · ${Log.formatMetricValue(v.leader!.val, v.unit)} ${v.unit}`}</span>
+                        <span if={v.leader === undefined}>No comparable baseline</span>
+                    </strong>
+                    <span class="small muted">{leaderSubtitle(v)}</span>
+                </div>
+                <div class="b-dkpi">
+                    <span>Latest vs leader</span>
+                    <strong>{v.latest !== undefined && v.latest!.vsLeader !== undefined && v.latest!.vsLeader! > 0.0 ? `${Text.fixed(v.latest!.vsLeader!, 2)}×` : "—"}</strong>
+                    <span class="small muted">{v.latest !== undefined && v.latest!.vsLeader !== undefined && v.latest!.vsLeader! > 0.0 && v.leader !== undefined ? (v.latest!.vsLeader! >= 1.0 ? `ahead of ${v.leader!.engineName}` : `of ${v.leader!.engineName}`) : "Same model, card, workload, and metric"}</span>
+                </div>
+                <div class="b-dkpi">
+                    <span>Private measurements</span>
+                    <strong>{Text.grouped(v.rows.length)}</strong>
+                    <span class="small muted">{spanSubtitle(v)}</span>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <template if={v.chart !== undefined}>
+        <template const={c = v.chart!}/>
+        {BenchKit.lineChart(
+            c.width, c.height, c.left, c.right, c.top, c.bottom,
+            c.xAxis,
+            c.yAxis,
+            c.series,
+            "",
+            `${v.modelLabel} on ${v.cardLabel} (${v.workloadLabel} · ${v.metricLabel}) over commits`
+        )}
+    </template>
+
+    <section if={v.rows.length === 0} class="ui-card b-empty b-section">
+        <h3>No private measurements for this selection</h3>
+        <p class="hint">Run <code>vok bench run ai/endpoint -- --url URL --model-id {v.model !== "" ? v.model : "MODEL"}</code> to record private development runs here.</p>
+    </section>
+
+    <section if={v.rows.length > 0} class="b-section">
+        <h2>{`${v.modelLabel} · ${v.cardLabel} · ${v.workloadLabel} (${v.metricLabel})`}</h2>
+        {BenchKit.dataTable(historyCols(v), historyRows(v), "Private commit history")}
+    </section>
+
+    <section if={v.rivals.length > 0} class="b-section">
+        <h2>Comparable engines on this model, card, and workload</h2>
+        {BenchKit.dataTable(rivalCols(v), rivalRows(v), "Comparable engines")}
+    </section>
+</div>

@@ -1,0 +1,32 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Shared SVG line-chart view types consumed by `components/BenchKit.vhtml` and web builders (`web/log.vok`).
+
+export type ChartTick = { at: i64; text: string; };
+export type ChartAxis = { label: string; ticks: Vec<ChartTick>; };
+export type ChartPoint = { x: i64; y: i64; label: string; title: string; href?: string; frontier: bool; };
+export type ChartSeries = {
+    name: string;
+    setup: string;
+    slot: i64;
+    dashed: bool;
+    /** Optional legend note for dashed series (e.g. "not comparable", "cold run"). */
+    dashedNote?: string;
+    path: string;
+    points: Vec<ChartPoint>;
+    labelX: i64;
+    labelY: i64;
+};
+
+export type LineChart = {
+    width: i64;
+    height: i64;
+    left: i64;
+    right: i64;
+    top: i64;
+    bottom: i64;
+    xAxis: ChartAxis;
+    yAxis: ChartAxis;
+    series: Vec<ChartSeries>;
+};

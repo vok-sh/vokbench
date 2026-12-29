@@ -7,6 +7,8 @@
 // - Compact provenance & status badges (`badge`)
 // - Dense table with sortable headings, unit sublabels, ratio-tinted cells, inline bars, dividers, and expandable details (`dataTable`, `tintForRatio`)
 // - Responsive SVG line/scatter chart with axes, units, solid/dashed series, and optional Pareto frontier (`lineChart`)
+import {ChartTick, ChartAxis, ChartPoint, ChartSeries} from "../web/chart.vok";
+export {ChartTick, ChartAxis, ChartPoint, ChartSeries};
 
 export type Tab = { key: string; href: string; label: string; count?: string; };
 
@@ -61,17 +63,6 @@ export type Row = {
     detailCode?: string;
     detailHref?: string;
     detailLinkLabel?: string;
-};
-
-export type ChartTick = { at: i64; text: string; };
-export type ChartAxis = { label: string; ticks: Vec<ChartTick>; };
-export type ChartPoint = { x: i64; y: i64; label: string; title: string; href?: string; frontier: bool; };
-export type ChartSeries = {
-    name: string; setup: string; slot: i64; dashed: bool;
-    /** Optional legend note for dashed series (e.g. "not comparable", "cold run"). */
-    dashedNote?: string;
-    path: string; points: Vec<ChartPoint>;
-    labelX: i64; labelY: i64;
 };
 
 /** Maps a slowdown ratio (>= 1.0, where 1.0 is best) to a semantic cell tint class; returns "" for <=0 or NaN. */

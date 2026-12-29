@@ -528,6 +528,13 @@ export function isStandardRankTrack(t: string): bool {
     return t !== "custom";
 }
 
+/** True when R is an active HTTP serving run (`suite` or `serving`) without parity-restricting conditions. */
+export function isComparableServingRun(r: BenchRun): bool {
+    if (r.status === "removed" || r.status === "flagged") { return false; }
+    const tr = r.track !== "" ? r.track : "serving";
+    return isComparableTrack(tr) && !hasRestrictedCondition(r.conditions);
+}
+
 export function trackLabel(t: string): string {
     for (const tr of tracks()) { if (tr.id === t) { return tr.label; } }
     return "HTTP serving";
