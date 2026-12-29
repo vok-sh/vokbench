@@ -125,6 +125,12 @@ function suiteTakeaway(p: AreaPage): string {
 function setupParts(setup: string): Vec<string> {
     return setup.split("·").map(s => s.trim()).filter(s => s !== "");
 }
+function suiteDay(setup: string): string {
+    for (const part of setupParts(setup)) {
+        if (part.byteLength === 10 && part.byteAt(4) === 45 && part.byteAt(7) === 45) { return part; }
+    }
+    return "";
+}
 function summaryRows(p: AreaPage): Vec<BenchKit.Row> {
     return p.summaryRows.map((row, idx): BenchKit.Row => {
         let cells: Vec<BenchKit.Cell> = [
@@ -356,11 +362,19 @@ function lineTitle(row: ItemRow): string { return row.unit === "" ? row.title : 
                     </noscript>
                 </div>
             </div>
-            <div class="vb-meta-strip">
-                <span class="lb-src-txt lb-src-us">Measured by us</span>
-                <span if={p.machineLabel !== ""} class="vb-meta-chip">{p.machineLabel}</span>
-                <span if={p.versionNote !== ""} class="vb-meta-chip">{p.versionNote}</span>
-                <template each={part of setupParts(p.setup).slice(1)}><span class="vb-meta-chip">{part}</span></template>
+            <div class="vb-meta-row">
+                <details class="vb-suite-details">
+                    <summary>
+                        <span class="lb-src-txt lb-src-us">Measured by us</span>
+                        <span if={suiteDay(p.setup) !== ""} class="small muted mono">{"· " + suiteDay(p.setup)}</span>
+                        <span class="vb-suite-details-btn">Details</span>
+                    </summary>
+                    <div class="vb-meta-strip">
+                        <span if={p.machineLabel !== ""} class="vb-meta-chip">{p.machineLabel}</span>
+                        <span if={p.versionNote !== ""} class="vb-meta-chip">{p.versionNote}</span>
+                        <template each={part of setupParts(p.setup).slice(1)}><span class="vb-meta-chip">{part}</span></template>
+                    </div>
+                </details>
             </div>
             <div if={takeaway !== ""} class="vb-takeaway">
                 <strong>{takeaway}</strong>

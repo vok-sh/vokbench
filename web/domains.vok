@@ -87,10 +87,10 @@ export function domainSummaries(context: Table.Context, cat: Catalog.Catalog): V
 
     const db = Comparisons.databaseView(held, "clickbench", "");
     if (db !== undefined) {
-        const leadTxt = pairLeaderSummary(db!, "ClickBench (10M, 2 DBs)");
+        const leadTxt = pairLeaderSummary(db!, `ClickBench (10M, ${db!.summaryRows.length} DBs)`);
         const pg = Comparisons.databaseView(held, "pgbench", "");
         const tpch = Comparisons.databaseView(held, "tpch", "");
-        const second = pg !== undefined ? pairLeaderSummary(pg!, "OLTP (2 DBs)")
+        const second = pg !== undefined ? pairLeaderSummary(pg!, `OLTP (${pg!.summaryRows.length} DBs)`)
             : (tpch !== undefined ? pairLeaderSummary(tpch!, "TPC-H SF10") : "");
         out.push({
             key: "databases",
@@ -109,7 +109,7 @@ export function domainSummaries(context: Table.Context, cat: Catalog.Catalog): V
 
     const lang = Comparisons.languageView(held, "langarena", "", "");
     if (lang !== undefined) {
-        const leadTxt = pairLeaderSummary(lang!, "LangArena (4 langs, Vok ports)");
+        const leadTxt = pairLeaderSummary(lang!, `LangArena (${lang!.summaryRows.length} langs, Vok ports)`);
         const tasks = Comparisons.languageView(held, "tasks", "", "");
         const second = tasks !== undefined ? pairLeaderSummary(tasks!, "Tasks (100k concurrent)") : "";
         out.push({
@@ -131,7 +131,7 @@ export function domainSummaries(context: Table.Context, cat: Catalog.Catalog): V
     const webFw = Comparisons.webView(held, "frameworks");
     const webAny = webHttp ?? webFw;
     if (webAny !== undefined) {
-        const httpTxt = webHttp !== undefined ? pairLeaderSummary(webHttp!, "HTTP (3 servers, nginx no file cache)") : "";
+        const httpTxt = webHttp !== undefined ? pairLeaderSummary(webHttp!, `HTTP (${webHttp!.summaryRows.length} servers, nginx no file cache)`) : "";
         const fwTxt = webFw !== undefined ? pairLeaderSummary(webFw!, "Frameworks") : "";
         out.push({
             key: "web",

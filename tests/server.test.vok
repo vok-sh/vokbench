@@ -3024,6 +3024,18 @@ test("clearable filters without 308 redirects, one honest ranking with 2%/5% tie
         expect(metaCurrent).toBe(apiLatest);
         expect(llmHtml).toContain(`${Text.grouped(apiLatest)} current runs`);
         expect(pairHtml).toContain("engine rows");
+
+        // Near-concurrency 30-32 filter parity: users=32 includes rC30 (slots=30) and rC32 (slots=32) in both headline and table.
+        const u32Html = string(ctx.answer(Request("GET", "/llm?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-4080&users=32", [], b"")).body);
+        expect(u32Html).toContain(`data-k="${rC30.id}"`);
+        expect(u32Html).toContain(`data-k="${rC32.id}"`);
+        expect(u32Html).toContain("Many users (32 users)");
+        expect(u32Html).toContain("3,400");
+
+        // /submit links directly to /how-we-measure (not legacy /methodology).
+        const subHtml = string(ctx.answer(Request("GET", "/submit", [], b"")).body);
+        expect(subHtml).toContain('href="/how-we-measure"');
+        expect(subHtml).not.toContain('href="/methodology"');
     } finally {
         cleanupDb(dbPath);
     }

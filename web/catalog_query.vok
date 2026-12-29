@@ -27,7 +27,7 @@ import {slugify} from "./normalize.vok";
 
 export {fmtTpsX10, fmtTpsShort, fmtVram};
 
-import {rankingGroupOf} from "./computers.vok";
+import {concurrencyBucket, rankingGroupOf} from "./computers.vok";
 
 export type RunView = {
     run: BenchRun;
@@ -927,7 +927,7 @@ function filterRunsInternal(cat: Catalog, f: Filter, needSort: bool): Vec<RunVie
         if (!f.allVersions && ir.superseded) { continue; }
         if (f.verifiedOnly && r.status !== "verified") { continue; }
         if (f.exactOnly && r.exactPass <= 0) { continue; }
-        if (f.concurrency > 0 && r.slots !== f.concurrency) { continue; }
+        if (f.concurrency > 0 && concurrencyBucket(r.slots) !== concurrencyBucket(f.concurrency)) { continue; }
         if (scopeLo === "solo" && r.slots !== 1) { continue; }
         if (scopeLo === "batched" && r.slots <= 1) { continue; }
         const rTrack = ir.rTrack;

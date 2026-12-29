@@ -61,10 +61,13 @@ function verifyDesktop(b: mut Browser, shotDir: string, hasCompare: bool): void 
             b.require("document.body.innerText.includes('ClickBench — 10M rows, 43 queries')");
             b.require("document.body.innerText.includes('29 / 41')");
             b.require("!!document.querySelector('td.lb-tint-best')");
+            b.require("!!document.querySelector('details.vb-suite-details') && document.querySelector('details.vb-suite-details').open === false");
             if (shotDir !== "") {
                 Task.sleep(150);
                 try { sys.replaceFile(`${shotDir}/desk-db-clickbench.png`, b.screenshot()); } catch {}
             }
+            b.tap("details.vb-suite-details > summary");
+            b.until("document.querySelector('details.vb-suite-details').open === true", 5000);
         }
         if (path === "/databases/clickbench?mode=first" && shotDir !== "") {
             Task.sleep(120);
@@ -360,6 +363,12 @@ function auditMobileViewport(b: mut Browser, label: string, shotDir: string, has
         }
         if (label === "mob390" && j.field("smallTargets").list().length > 0) {
             issues.push(`${label} ${rt.path}: touch targets < 44px: ${JsonMod.encode(j.field("smallTargets"))}`);
+        }
+        if (label === "mob390" && rt.path === "/llm") {
+            const pillH = b.eval("(() => { const p = document.querySelector('.vb-pair-links'); return p ? Math.round(p.getBoundingClientRect().height) : 0; })()").valueOr(Json.number(0.0)).numberOr(0.0);
+            if (pillH > 64.0) {
+                issues.push(`${label} ${rt.path}: .vb-pair-links wrapped onto multiple rows (height=${pillH}px > 64px)`);
+            }
         }
         if (label === "mob390" && (rt.path === "/models/qwen4-35b-a3b")) {
             const fy = j.field("firstRowY").integerOr(-1);

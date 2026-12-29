@@ -199,7 +199,7 @@ const shownNotice = notice !== "" ? notice : initialNotice;
                 <div class="in">
                     <h3>Verification</h3>
                     <p class="hint">Every submission passes randomized arithmetic, JSON, and needle-in-a-haystack gates plus server wall-clock and token/speed coherence checks. Re-running the same config and engine version updates it in place.</p>
-                    <p class="small"><a href="/methodology">Full methodology &amp; ranking rules →</a></p>
+                    <p class="small"><a href="/how-we-measure">How we measure &amp; ranking rules →</a></p>
                 </div>
             </section>
         </aside>

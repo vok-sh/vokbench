@@ -16,7 +16,7 @@ import {
     catalogMeta, engineBaseName, entityFilter, entityHref, entityPage, filterRuns, filterRunsUnsorted, fmtTpsShort, fmtVram,
     gpuShortLabel, gpuSlug, loadCatalog
 } from "./catalog_query.vok";
-import {computerOf, effortOf, rankingGroupOf, sameComputer, sharedComputer} from "./computers.vok";
+import {computerOf, concurrencyBucket, effortOf, rankingGroupOf, sameComputer, sharedComputer} from "./computers.vok";
 import {
     Board, Boards, Measure, QuickPick, UnifiedTable,
     boards, better, levelViews, measureOf, topPairs, unifiedTable, valueOf, widestMultiPair, widestPair
@@ -218,7 +218,7 @@ function pairUserOptions(cat: Catalog, f: Filter): Vec<UserFacet> {
     let bySlots = new Map<i64, i64>();
     for (const v of matching) {
         if (v.gap !== "") { continue; }
-        const s = v.run.slots;
+        const s = concurrencyBucket(v.run.slots);
         if (s > 1) { manyCount += 1; }
         bySlots.set(s, (bySlots.get(s) ?? 0) + 1);
     }
@@ -226,14 +226,15 @@ function pairUserOptions(cat: Catalog, f: Filter): Vec<UserFacet> {
     if (manyCount > 0 || f.scope === "batched") {
         out.push({ key: "many", label: "Many users (all)", count: manyCount });
     }
+    const selBucket = f.concurrency > 0 ? concurrencyBucket(f.concurrency) : 0;
     let slots = [...bySlots.keys()].toSorted((a, b) => a < b);
-    if (f.concurrency > 0 && !slots.includes(f.concurrency)) {
-        slots.push(f.concurrency);
+    if (selBucket > 0 && !slots.includes(selBucket)) {
+        slots.push(selBucket);
         slots.sort((a, b) => a < b);
     }
     for (const c of slots) {
         const cnt = bySlots.get(c) ?? 0;
-        if (cnt > 0 || c === f.concurrency) {
+        if (cnt > 0 || c === selBucket) {
             out.push({ key: `${c}`, label: c === 1 ? "1 user" : `${c} users`, count: cnt });
         }
     }
@@ -405,8 +406,9 @@ export function buildHeadline(cat: Catalog, f: Filter, allowFeatured: bool): Opt
     const pairBoards = boards(cat, pairF, pairLatest, pairAll);
 
     // Keep the scaling charts across all user counts, and use the selected count for the many-user card.
-    const manyBoards = f.concurrency > 1
-        ? pairBoards.boards.filter(b => b.measure === "all" && b.users === f.concurrency)
+    const targetUsers = f.concurrency > 1 ? concurrencyBucket(f.concurrency) : 0;
+    const manyBoards = targetUsers > 1
+        ? pairBoards.boards.filter(b => b.measure === "all" && b.users === targetUsers)
         : pairBoards.boards;
     let manyCandidates = manyBoards.filter(b => b.measure === "all" && b.users > 1 && b.users <= 64 && b.workloadId === `parallel-${b.users}x`);
     if (manyCandidates.length === 0) {

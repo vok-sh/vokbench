@@ -83,14 +83,15 @@ vokbench/
 │   ├── _layout.vhtml      # Shared VokBench chrome & navigation wrapper
 │   ├── _error.vhtml       # Custom 500 error page
 │   ├── 404.vhtml          # Custom 404 page
-│   ├── index.vhtml        # The LLM leaderboard (/)
+│   ├── index.vhtml        # Four-area overview and featured LLM snapshot (/)
+│   ├── llm.vhtml          # The LLM leaderboard, scaling curves, Pareto & GPU matrix (/llm)
 │   ├── databases/         # Database benchmarks (/databases/{clickbench,tpch,ssb,olap,records,kv,search,pgbench})
 │   ├── languages/         # Language & runtime benchmarks (/languages/{langarena,tasks})
 │   ├── web/               # Web server & framework benchmarks (/web/{http,frameworks})
-│   ├── compare/           # Legacy comparison routes (308 redirects to area pages)
-│   ├── llm.vhtml          # Redirects 308 to /
-│   ├── advisor.vok        # Legacy advisor route: redirects 308 to /
-│   ├── methodology.vhtml  # Methodology, formulas, and REST API (/methodology)
+│   ├── compare/           # Side-by-side LLM compare (/compare) and legacy 301 redirects to area pages
+│   ├── advisor.vok        # Legacy advisor route: redirects 301 to /llm
+│   ├── how-we-measure.vhtml # Glossary, ranking rules, formulas, and REST API (/how-we-measure)
+│   ├── methodology.vhtml  # Legacy route: redirects 301 to /how-we-measure
 │   ├── (entities)/        # Entity index & detail pages (/models, /engines, /gpus, /users)
 │   ├── runs/[id].vhtml    # Run detail, flagging & moderation (/runs/{id})
 │   ├── submit/            # Authenticated CLI token management (/submit)

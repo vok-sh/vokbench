@@ -154,17 +154,6 @@ function hasDetail(r: Row): bool {
     </header>
 </template>
 
-<template fn="subnav(tabs: Vec<Tab>, active: string, label: string)" export>
-    <div class="gb-subnav-wrap lb-inline-subnav">
-        <nav class="gb-subnav" aria-label={label}>
-            <a each={t of tabs} class={active === t.key ? "gb-sublink active" : "gb-sublink"} aria-current={active === t.key ? "page" : "false"} href={t.href} rel={t.href.includes("?") ? "nofollow" : ""} data-keep-scroll="">
-                <span>{t.label}</span>
-                <span if={(t.count ?? "") !== ""} class="lb-tab-count">{t.count!}</span>
-            </a>
-        </nav>
-    </div>
-</template>
-
 <template fn="switchBar(tabs: Vec<Tab>, active: string, label: string)" export>
     <div class="lb-metric-tabs" role="group" aria-label={label}>
         <a each={t of tabs} class={active === t.key ? "lb-mtab active" : "lb-mtab"} aria-current={active === t.key ? "page" : "false"} href={t.href} rel={t.href.includes("?") ? "nofollow" : ""} data-keep-scroll="">{t.label}</a>
