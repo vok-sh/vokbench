@@ -72,7 +72,7 @@ export function domainSummaries(context: Table.Context, cat: Catalog.Catalog): V
         href: "/",
         suitesCount: `${Text.grouped(meta.totalRuns)} runs`,
         scope: `${Text.grouped(meta.models.length)} models · ${Text.grouped(meta.gpus.length)} GPUs · ${Text.grouped(meta.engines.length)} engines`,
-        headline: `${Text.grouped(meta.attestedRuns + meta.verifiedRuns)} attested/verified · solo, batched & prefill`,
+        headline: `${Text.grouped(meta.verifiedRuns)} verified · solo, batched & prefill`,
         latestDay: llmDay,
         subLinks: [
             { key: "leaderboard", href: "/", title: "Leaderboard" },

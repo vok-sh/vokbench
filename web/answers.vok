@@ -548,7 +548,8 @@ function chart(title: string, engines: Map<string, Map<i64, RunView>>, counts: V
         const dots = [...own.values()].filter(v => value(v) > 0).map((v): Dot => ({ x: x(v.run.slots), y: y(f64(value(v)) / 10.0), users: v.run.slots, value: value(v), view: v })).toSorted((a, b) => a.users < b.users);
         if (dots.length === 0) { continue; }
         const run = dots[0].view.run;
-        lines.push({ engine: dots[0].view.engine.name, setup: [run.engineVersion, run.quant, specDecodingLabel(run.draftMethod) !== "none" ? specDecodingLabel(run.draftMethod) : "", effortWords(run, effort)].filter(word => word !== "").join(", "), gap: apart(dots[0].view.run, computer), slot: COLORED.indexOf(slug) + 1, path: dots.map((d, i) => `${i === 0 ? "M" : "L"}${d.x} ${d.y}`).join(" "), dots, labelX: dots[dots.length - 1].x + 10, labelY: dots[dots.length - 1].y });
+        const cleanQuant = run.quant.trim().toLowerCase() === "unknown" ? "" : run.quant.trim();
+        lines.push({ engine: dots[0].view.engine.name, setup: [displayEngineVersion(run.engineVersion), cleanQuant, specDecodingLabel(run.draftMethod) !== "none" ? specDecodingLabel(run.draftMethod) : "", effortWords(run, effort)].filter(word => word !== "").join(", "), gap: apart(dots[0].view.run, computer), slot: COLORED.indexOf(slug) + 1, path: dots.map((d, i) => `${i === 0 ? "M" : "L"}${d.x} ${d.y}`).join(" "), dots, labelX: dots[dots.length - 1].x + 10, labelY: dots[dots.length - 1].y });
     }
     lines.sort((a: Line, b: Line): bool => a.dots.length !== b.dots.length ? a.dots.length > b.dots.length : a.engine < b.engine);
     lines = lines.slice(0, MOST_LINES).toSorted((a, b) => a.labelY < b.labelY);

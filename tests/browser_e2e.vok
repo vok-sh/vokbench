@@ -115,6 +115,9 @@ function verifyDesktop(b: mut Browser, shotDir: string, hasCompare: bool): void 
         if (path === "/compare") {
             b.require("document.body.innerText.includes('Side-by-side comparison')");
         }
+        if (path === "/?view=pareto") {
+            b.require("[...document.querySelectorAll('svg title')].every(t => !/\\bunknown\\b/i.test(t.textContent || ''))");
+        }
         if (path === "/runs/cur-fs-q38fn-pro6000-c64") {
             b.require("!!document.querySelector('a[href=\"/api/v1/runs/cur-fs-q38fn-pro6000-c64\"]')");
             b.require("!!document.querySelector('a[href=\"/api/v1/runs/cur-fs-q38fn-pro6000-c64/document\"]')");
@@ -428,6 +431,10 @@ function verifyMobile(b: mut Browser, label: string, shotDir: string, hasCompare
         b.require("document.querySelector('#gb-mobile-menu a[href=\"/submit\"]').getBoundingClientRect().right <= window.innerWidth + 1");
         b.require("!!document.querySelector('#gb-mobile-menu a[href=\"https://vok.sh\"]')");
         b.tap(".gb-menu-close");
+        // Verify expanded mobile filter Copy link button meets 44x44px touch target.
+        b.tap(".lb-filter-summary");
+        b.until("document.querySelector('.lb-filter-fold').open === true", 5000);
+        b.require("(() => { const el = document.querySelector('.lb-copy-url'); if (!el) return false; const r = el.getBoundingClientRect(); return r.width >= 43.5 && r.height >= 43.5; })()");
     }
 }
 

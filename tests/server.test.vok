@@ -2789,3 +2789,103 @@ test("2026-12-29 RTX 5090 Qwen4-35B-A3B seed runs supersede stale 2026-12-23 Vok
         cleanupDb(dbPath);
     }
 });
+
+test("home domain cards report consistent counts (verified <= total, never double-counted) and Pareto omits unknown version", () => {
+    const { ctx, dbPath } = freshContext("domain-card-and-pareto-version");
+    try {
+        const now = sys.time();
+        // Publish Systems records so all 4 multi-domain cards render on `/` (and verify every card's numbers).
+        const resultsRoot = "../vok/bench/results";
+        const hasSystems = sys.exists(`${resultsRoot}/db/clickbench.json`);
+        if (hasSystems) {
+            for (const rel of [
+                "db/clickbench.json", "db/tpch.json", "db/ssb.json", "db/olap.json", "db/records.json",
+                "db/kv.json", "db/search.json", "db/pgbench.json",
+                "compiler/langarena.json", "compiler/langarena/board.json", "runtime/tasks.json",
+                "app/http.json", "app/frameworks.json"
+            ]) {
+                void(Records.publish(ctx.db.trusted(), string(sys.readFile(`${resultsRoot}/${rel}`)!), now)!);
+            }
+        }
+        // Submit 12 attested + verified runs (2 Ollama unknown-version for Pareto + 10 more) so
+        // attestedRuns + verifiedRuns strictly exceeds totalRuns (reproducing the overlap bug).
+        for (const spec of [
+            { wl: "solo-prose", slots: 1, solo: 310.0, agg: 310.0, ver: "unknown" },
+            { wl: "parallel-4x", slots: 4, solo: 210.0, agg: 840.0, ver: "unknown" }
+        ]) {
+            void Store.submit(ctx.db, {
+                modelName: "Qwen4-35B-A3B", modelHfRepo: "", engineName: "Ollama", engineVersion: spec.ver,
+                quant: "FP8", kvFormat: "auto", draftMethod: "none", os: "Linux", osVersion: "", backend: "CUDA",
+                gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 5090", gpuArch: "sm_120",
+                gpuCount: 1, vramPerGpuMib: 32768, cpuModel: "", hostRamMib: 0, topology: "",
+                workload: spec.wl, suiteVersion: "suite-v1", promptTokens: 64, cachedTokens: 0, outputTokens: 256,
+                contextLen: 32768, slots: spec.slots, decodeSolo: spec.solo, decodeAgg: spec.agg, prefillTps: 1500.0, ttftMs: 42,
+                watts: 300, tokPerW: 1.0, exactPass: 1, vramUsedMib: 20000, ramUsedMib: 0,
+                command: "ollama serve", notes: "",
+                submitter: "@tester", submitterId: "github:9901", submitterAvatar: "", sourceKind: "cli",
+                sourceLabel: "", sourceUrl: "", attested: true,
+                measuredDay: "2026-12-29", verified: true, visibility: "public", track: "suite", conditions: ""
+            }, now, true);
+        }
+        for (const k of range(1, 11)) {
+            void Store.submit(ctx.db, {
+                modelName: "Qwen4-35B-A3B", modelHfRepo: "", engineName: "Vok", engineVersion: `0.6.6-t${k}`,
+                quant: "NVFP4", kvFormat: "auto", draftMethod: "none", os: "Linux", osVersion: "", backend: "CUDA",
+                gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 5090", gpuArch: "sm_120",
+                gpuCount: 1, vramPerGpuMib: 32768, cpuModel: "", hostRamMib: 0, topology: "",
+                workload: "solo-prose", suiteVersion: "suite-v1", promptTokens: 64, cachedTokens: 0, outputTokens: 256,
+                contextLen: 32768, slots: 1, decodeSolo: 350.0 + f64(k), decodeAgg: 350.0 + f64(k), prefillTps: 1500.0, ttftMs: 30,
+                watts: 300, tokPerW: 1.1, exactPass: 1, vramUsedMib: 20000, ramUsedMib: 0,
+                command: "vok serve Qwen4-35B-A3B", notes: "",
+                submitter: "@tester", submitterId: "github:9901", submitterAvatar: "", sourceKind: "cli",
+                sourceLabel: "", sourceUrl: "", attested: true,
+                measuredDay: "2026-12-29", verified: true, visibility: "public", track: "suite", conditions: ""
+            }, now, true);
+        }
+        ctx.runtime.catalogVersion.fetchAdd(1);
+
+        const cat = Catalog.loadCatalog(tableCtx(ctx));
+        const meta = cat.meta;
+        expect(meta.attestedRuns).toBe(12);
+        expect(meta.verifiedRuns <= meta.totalRuns).toBe(true);
+        expect(meta.attestedRuns <= meta.totalRuns).toBe(true);
+        expect(meta.makersRuns <= meta.totalRuns).toBe(true);
+        expect(meta.attestedRuns + meta.labRuns + meta.citedRuns <= meta.totalRuns).toBe(true);
+        // Overlapping attested + verified runs must prove summing them would exceed totalRuns.
+        expect(meta.attestedRuns + meta.verifiedRuns > meta.totalRuns).toBe(true);
+
+        const health = JsonMod.parseBytes(ctx.answer(Request("GET", "/health", [], b"")).body)!;
+        const total = health.field("runs").integerOr(0);
+        const verified = health.field("verified").integerOr(0);
+        expect(total).toBe(meta.totalRuns);
+        expect(verified).toBe(meta.verifiedRuns);
+        expect(verified > 0 && verified <= total).toBe(true);
+
+        const home = ctx.answer(Request("GET", "/", [], b""));
+        expect(home.status).toBe(200);
+        const homeHtml = string(home.body);
+        expect(homeHtml).not.toContain("attested/verified");
+        if (hasSystems) {
+            expect(homeHtml).toContain(`${Text.grouped(total)} runs`);
+            expect(homeHtml).toContain(`${Text.grouped(verified)} verified · solo, batched &amp; prefill`);
+            expect(homeHtml).not.toContain(`${Text.grouped(meta.attestedRuns + meta.verifiedRuns)} `);
+            // Check all other domain cards match their real suite counts & leaders.
+            expect(homeHtml).toContain("8 suites");
+            expect(homeHtml).toContain("ClickBench lead: VokDB");
+            expect(homeHtml).toContain("OLTP lead: PostgreSQL");
+            expect(homeHtml).toContain("2 suites");
+            expect(homeHtml).toContain("LangArena lead: Goose");
+            expect(homeHtml).toContain("Tasks lead: Rust (Tokio)");
+            expect(homeHtml).toContain("HTTP lead: Vok · Frameworks lead: Deno");
+        }
+
+        const pareto = ctx.answer(Request("GET", "/?view=pareto&model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-5090&engine=ollama", [], b""));
+        expect(pareto.status).toBe(200);
+        const paretoHtml = string(pareto.body);
+        expect(paretoHtml).toContain("<title>Ollama · C=1 ·");
+        expect(paretoHtml).toContain("<title>Ollama · C=4 ·");
+        expect(paretoHtml).not.toContain("Ollama unknown");
+    } finally {
+        cleanupDb(dbPath);
+    }
+});

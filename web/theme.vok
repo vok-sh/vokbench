@@ -1105,7 +1105,9 @@ code, pre, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-
   .lb-f-actions { grid-column: 1 / -1; display: flex; gap: 8px; margin-left: 0; }
   .lb-more-wrap { position: static; flex: 1 1 auto; }
   .lb-filters .lb-more-btn { width: 100%; height: 44px; min-height: 44px; padding: 0 10px; justify-content: center; }
-  .lb-copy-url, .lb-f-actions > a { display: none; }
+  .ui-button.lb-copy-url { min-width: 44px; height: 44px; min-height: 44px; flex-shrink: 0; }
+  .ui-button.lb-copy-url:has(svg) { width: 44px; min-width: 44px; height: 44px; padding: 0; }
+  .lb-f-actions > a.ui-button { display: none; }
   .lb-filters select, .lb-filters input[type="search"] { font-size: 16px; height: 44px; min-height: 44px; }
   .lb-more-panel {
     position: static; width: 100%; margin-top: 8px; box-shadow: none;

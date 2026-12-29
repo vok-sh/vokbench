@@ -320,12 +320,14 @@ function pickVal(v: Option<RunView>, many: bool): string {
 }
 function paretoDotTitle(engine: string, d: ParetoDot): string {
     const r = d.view.run;
+    const ver = displayEngineVersion(r.engineVersion);
+    const name = ver !== "" ? `${engine} ${ver}` : engine;
     const ttft = r.ttftMs > 0 ? ` · TTFT: ${Text.grouped(r.ttftMs)} ms` : "";
     const fr = d.frontier ? " · Pareto frontier" : "";
     const rate = d.slots > 1
         ? `Decode: ${fmtTpsShort(d.soloX10)} tok/s/req · Throughput: ${fmtTpsShort(d.aggX10)} tok/s`
         : `Decode: ${fmtTpsShort(d.soloX10)} tok/s (C=1 ${workloadShort(r.workload)})`;
-    return `${engine} ${r.engineVersion} · C=${d.slots} · ${rate}${ttft}${fr}`;
+    return `${name} · C=${d.slots} · ${rate}${ttft}${fr}`;
 }
 function moreFiltersCount(f: Filter, lock: string): i64 {
     let n: i64 = 0;
@@ -375,7 +377,7 @@ function rowDetailMeta(v: RunView, cols: TableCols): string {
     const r = v.run;
     let parts: Vec<string> = [];
     const shownVer = displayEngineVersion(r.engineVersion);
-    if (r.engineVersion !== "" && shownVer !== r.engineVersion) { parts.push(`Version: ${r.engineVersion}`); }
+    if (r.engineVersion !== "" && r.engineVersion.trim().toLowerCase() !== "unknown" && shownVer !== r.engineVersion) { parts.push(`Version: ${r.engineVersion}`); }
     if (!cols.showAgg && r.slots > 1 && r.decodeAggX10 > 0) { parts.push(`Throughput: ${fmtTpsShort(r.decodeAggX10)} tok/s`); }
     if (!cols.showTtft && r.ttftMs > 0) { parts.push(`TTFT: ${Text.grouped(r.ttftMs)} ms`); }
     if (!cols.showPrefill && r.prefillX10 > 0) { parts.push(`Prefill: ${fmtTpsShort(r.prefillX10)} tok/s`); }
@@ -453,7 +455,7 @@ function rowMatchesFamily(row: UnifiedRow, family: FamilyKind): bool {
                     <span class="lb-phone-unit">{hero.unit}</span>
                 </span>
                 <details class="lb-exp">
-                    <summary aria-label={"Details for " + v.engine.name + (r.engineVersion !== "" ? " " + r.engineVersion : "")} title="Command, version, and metrics">▸</summary>
+                    <summary aria-label={"Details for " + v.engine.name + (verLabel !== "" ? " " + verLabel : "")} title="Command, version, and metrics">▸</summary>
                     <div class="lb-drawer">
                         <div if={v.gap !== ""} class="lb-drawer-gap">{v.gap}</div>
                         <div if={rowDetailMeta(v, cols) !== ""} class="lb-drawer-meta">{rowDetailMeta(v, cols)}</div>
