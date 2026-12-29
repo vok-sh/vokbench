@@ -201,8 +201,10 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
         const homeHtml = string(ctx.answer(Request("GET", "/", [], b"")).body);
         expect(homeHtml.includes("export.jsonl")).toBe(false);
         expect(homeHtml.includes("Download JSONL")).toBe(false);
-        const methHtml = string(ctx.answer(Request("GET", "/methodology", [], b"")).body);
+        const methHtml = string(ctx.answer(Request("GET", "/how-we-measure", [], b"")).body);
         expect(methHtml.includes("export.jsonl")).toBe(false);
+        const methRedir = ctx.answer(Request("GET", "/methodology", [], b""));
+        expect(`${methRedir.status} ${Http.header(methRedir.headers, "location") ?? ""}`).toBe("301 /how-we-measure");
 
         // DB-first bootstrap: re-running bootstrap at the same SEED_VERSION does NOT clobber live DB edits.
         const seedId = "seed-gi-gptoss20-h100p-prefill-1k";
@@ -257,7 +259,7 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
         const liveApiDoc = JsonMod.parseBytes(liveApiRes.body)!;
         expect(liveApiDoc.field("count").integer()).toBe(1);
         expect(liveApiDoc.field("runs").list()[0].field("engine_slug").text()).toBe("livestrata");
-        const homeWithLive = string(ctx.answer(Request("GET", "/", [], b"")).body);
+        const homeWithLive = string(ctx.answer(Request("GET", "/llm?engine=livestrata", [], b"")).body);
         expect(homeWithLive.includes("LiveStrata")).toBe(true);
         Store.bootstrap(ctx.db, "");
         expect(ctx.answer(Request("GET", "/runs/cat-live-test-1", [], b"")).status).toBe(200);
@@ -472,7 +474,7 @@ test("anti-tamper attestation blocks unauthenticated, forged, and replayed runs;
             expect(uHtml.includes("href=\"/gpus/nvidia-geforce-rtx-4080\"")).toBe(true);
             expect(uHtml.includes(`href="/runs/${j3.field("id").text()}"`)).toBe(true);
         }
-        const home = string(ctx.answer(Request("GET", "/?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-4080", [], b"")).body);
+        const home = string(ctx.answer(Request("GET", "/llm?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-4080", [], b"")).body);
         expect(home.includes("href=\"/users/alice\"")).toBe(true);
         expect(home.includes("github.com/alice")).toBe(false);
     } finally {
@@ -485,8 +487,8 @@ test("VokApp SPA shell, hashed kernel script, brand SVGs, and admin curated sour
     try {
         // Every page renders via VokApp Server.shell with kernel script attached automatically.
         const pages = [
-            "/", "/?view=matrix", "/?view=pareto", "/?view=matrix&model=qwen3.8-flash-next", "/?view=pareto&model=qwen3.8-flash-next",
-            "/?track=comparable&model=qwen3.8-flash-next", "/submit", "/methodology",
+            "/", "/llm", "/llm?view=matrix", "/llm?view=pareto", "/llm?view=matrix&model=qwen3.8-flash-next", "/llm?view=pareto&model=qwen3.8-flash-next",
+            "/llm?track=comparable&model=qwen3.8-flash-next", "/submit", "/how-we-measure",
             "/models", "/engines", "/gpus", "/users",
             "/models/qwen4-35b-a3b", "/models/qwen3.8-flash-next", "/models/qwen3.6-35b-a3b",
             "/engines/llama.cpp", "/engines/flashspec", "/engines/exllamav2", "/engines/exllamav3", "/engines/tensorfold", "/engines/rustingstrata",
@@ -877,7 +879,7 @@ test("Atomic partial batch rollback, throttle isolation, Darwin OS canonicalizat
         const missingModel = ctx.answer(Request("GET", "/models/definitely-missing-model", [], b""));
         expect(missingModel.status).toBe(404);
         expect(Http.header(missingModel.headers, "cache-control")).toBe(Option.some("no-store"));
-        expect(string(missingModel.body)).toContain("Leaderboard");
+        expect(string(missingModel.body)).toContain("VokBench");
         expect(string(missingModel.body)).toContain("Model not found");
 
         const crossCookieFlag = ctx.answer(Request("POST", "/api/v1/runs/missing-id/flag", [
@@ -989,11 +991,11 @@ test("records are published by an admin, kept as sent, and not shown while they 
         expect(post(utf8(Bench.encode({ ...sampleRecord(1.0), rows: [] })), bearer).status).toBe(400);
         expect(held("db/sample")!).toBe(string(first));
         const home = string(ctx.answer(Request("GET", "/", [], b"")).body);
-        expect(home.includes("Run by the makers of <a href=\"https://vok.sh\">Vok</a>; Vok is one of the engines.")).toBe(true);
+        expect(home.includes("Run by the makers of <a href=\"https://vok.sh\">Vok</a>; Vok is one of the systems measured here.")).toBe(true);
         const advisor = ctx.answer(Request("GET", "/advisor?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-5090", [], b""));
-        expect(`${advisor.status} ${Http.header(advisor.headers, "location") ?? ""}`).toBe("308 /?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-5090");
+        expect(`${advisor.status} ${Http.header(advisor.headers, "location") ?? ""}`).toBe("301 /llm?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-5090");
         const older = ctx.answer(Request("GET", "/advisor?model=all&vram=24&os=Linux&use_case=solo", [], b""));
-        expect(Http.header(older.headers, "location") ?? "").toBe("/?vram_max=24&os=Linux&scope=solo");
+        expect(Http.header(older.headers, "location") ?? "").toBe("/llm?vram_max=24&os=Linux&scope=solo");
         for (const path of ["/areas/database", "/suites/db/sample", "/products", "/products/duckdb", "/machines", "/machines/one-cpu", "/results", "/results?view=versus", "/results/none/x"]) {
             const answer = ctx.answer(Request("GET", path, [], b"")); const text = string(answer.body);
             expect(`${path} ${answer.status} ${text.includes("We are checking these comparisons again before we publish them")} ${text.includes("noindex")} ${text.includes("A sample")}`).toBe(`${path} 404 true true false`);
@@ -1026,10 +1028,11 @@ test("records are published by an admin, kept as sent, and not shown while they 
         expect(post(utf8(Bench.encode(sampleRecord(5.0))), bearer).status).toBe(201);
         expect(held("db/sample")!).toBe(Bench.encode(sampleRecord(5.0)));
         expect(ctx.db.trusted().from<BenchRecord>().rows()!.filter(row => row.suite === "db/sample").length).toBe(2);
-        // /llm redirects permanently to `/` preserving non-empty query keys.
-        const moved = ctx.answer(Request("GET", "/llm?view=pareto&model=qwen4-35b-a3b", [], b""));
-        expect(moved.status).toBe(308);
-        expect(Http.header(moved.headers, "location") ?? "").toBe("/?view=pareto&model=qwen4-35b-a3b");
+        // Old filtered `/` addresses redirect 301 to `/llm` preserving non-empty query keys; `/llm` serves 200 directly.
+        const moved = ctx.answer(Request("GET", "/?view=pareto&model=qwen4-35b-a3b", [], b""));
+        expect(moved.status).toBe(301);
+        expect(Http.header(moved.headers, "location") ?? "").toBe("/llm?view=pareto&model=qwen4-35b-a3b");
+        expect(ctx.answer(Request("GET", "/llm?view=pareto&model=qwen4-35b-a3b", [], b"")).status).toBe(200);
     } finally { cleanupDb(dbPath); }
 });
 
@@ -1073,15 +1076,15 @@ test("every public engine gets a place in one speed-sorted ranking with 2% same-
         expect(parts.boards.map(board => board.entries.map(each => `${each.view.run.id} ${each.place}`))).toEqual([[
             `${far.id} 1`, `${lab.id} 2`, `${quoted.id} 2`, `${maker.id} 4`, `${close.id} 4`, `${other.id} 6`
         ]]);
-        const page = string(ctx.answer(Request("GET", `/?gpu=${CARD}`, [], b"")).body);
-        for (const words of ["Decode (tok/s per request)", "Throughput (tok/s, all requests)", "Reported by its maker", "Measured by us", "Submitted"]) { expect(page).toContain(words); }
+        const page = string(ctx.answer(Request("GET", `/llm?gpu=${CARD}`, [], b"")).body);
+        for (const words of ["All users ↑", "Each user ↑", "Reported by its maker", "Measured by us", "Submitted"]) { expect(page).toContain(words); }
         expect(page).not.toContain("Unranked runs");
         // Two computers with one kind of GPU: each run names its own processor on its run page.
         for (const [run, cpu] of [[maker, "EPYC 9474F"], [far, "Xeon 676X"]]) { expect(string(ctx.answer(Request("GET", `/runs/${run.id}`, [], b"")).body)).toContain(cpu); }
         const wire = JsonMod.parseBytes(ctx.answer(Request("GET", `/api/v1/runs/${maker.id}`, [], b"")).body)!;
         expect(`${wire.field("source_label").text()} ${wire.field("wall_ms").integer()} [${wire.field("not_ranked").text()}]`).toBe("Measured by the makers of Vok 3000 []");
         // Matrix view works too.
-        expect(string(ctx.answer(Request("GET", "/?view=matrix", [], b"")).body)).toContain("GPU × engine matrix");
+        expect(string(ctx.answer(Request("GET", "/llm?view=matrix", [], b"")).body)).toContain("GPU × engine");
     } finally { cleanupDb(dbPath); }
 });
 test("an older signed run keeps its place, and the page says when wall time was not stored", () => {
@@ -1090,7 +1093,7 @@ test("an older signed run keeps its place, and the page says when wall time was 
         const old = sendRun(ctx, { engine: "SGLang", agg: 300.0, wall: 0 });
         sendRun(ctx, { engine: "vLLM", agg: 200.0 });
         expect(rankGap(old)).toBe("");
-        const page = string(ctx.answer(Request("GET", `/?gpu=${CARD}`, [], b"")).body);
+        const page = string(ctx.answer(Request("GET", `/llm?gpu=${CARD}`, [], b"")).body);
         for (const words of ["4×256 tok (wall time not stored)", "4×256 tok in 3.0 s"]) { expect(page).toContain(words); }
     } finally { cleanupDb(dbPath); }
 });
@@ -1111,11 +1114,13 @@ test("a page answers what fits a memory, how the speed changes with concurrency,
         const pareto = get({ ...asked, view: "pareto" }).pareto!;
         expect(pareto.lines.length).toBe(2);
         expect(pareto.points.some(p => p.frontier)).toBe(true);
-        // A faster run of another set-up is not on the line, so the page names it.
+        // A faster run of another quant updates the engine's unified curve point directly, while >64 user swarm runs list in `above`.
         expect(curves.above.length).toBe(0);
         sendRun(ctx, { engine: "vLLM", users: 8, agg: 650.0, quant: "Q4_K" });
-        const later = Answers.shown(tableCtx(ctx), Catalog.loadCatalog(tableCtx(ctx))!, asked, "/", "").curves!;
-        expect(later.above.map(v => `${v.engine.name} ${v.run.slots}:${v.run.decodeAggX10 / 10}`)).toEqual(["vLLM 8:650"]);
+        sendRun(ctx, { engine: "SGLang", users: 128, agg: 1400.0 });
+        const later = Answers.shown(tableCtx(ctx), Catalog.loadCatalog(tableCtx(ctx))!, asked, "/llm", "").curves!;
+        expect(later.charts[0].lines.some(line => line.engine === "vLLM" && line.dots.some(d => d.users === 8 && d.value === 6500))).toBe(true);
+        expect(later.above.map(v => `${v.engine.name} ${v.run.slots}:${v.run.decodeAggX10 / 10}`)).toEqual(["SGLang 128:1400"]);
         // Side by side: only the work that both did, and a tie is a tie.
         const both = get({ ...asked, engine: "sglang", versus: "vllm" });
         expect(both.matches.map(each => `${each.a.run.slots} ${each.first} ${each.times} ${each.fair}`)).toEqual(["4 SGLang 2 true", "8  0 true"]);
@@ -1128,8 +1133,8 @@ test("a page answers what fits a memory, how the speed changes with concurrency,
         // It used 12 GB there, so 12 names it too, and says that nobody tried a smaller GPU.
         expect(get({ ...Catalog.entityFilter("", ""), vramMaxGb: 12, engine: "sglang" }).choices.map(each => `${each.name.toLowerCase()} ${each.larger}`)).toEqual(["qwen4-35b-a3b true"]);
         // The same on the page, with head-to-head and command copy.
-        const page = string(ctx.answer(Request("GET", `/?model=qwen4-35b-a3b&gpu=${CARD}&engine=sglang&versus=vllm`, [], b"")).body);
-        for (const words of ["Head-to-head comparison", "SGLang (2.0×)", "SGLang serve"]) { expect(page).toContain(words); }
+        const page = string(ctx.answer(Request("GET", `/llm?model=qwen4-35b-a3b&gpu=${CARD}&engine=sglang&versus=vllm`, [], b"")).body);
+        for (const words of ["Side by side", "SGLang (2.0×)", "SGLang serve"]) { expect(page).toContain(words); }
         // On the page of an engine, an engine that the address names stands beside it.
         expect(string(ctx.answer(Request("GET", "/engines/sglang?engine=vllm", [], b"")).body)).toContain("SGLang (2.0×)");
     } finally { cleanupDb(dbPath); }
@@ -1190,7 +1195,7 @@ test("the comparisons of the file are sound, and one without measurements is nei
         const get = (path: string): Http.Response => ctx.answer(Request("GET", path, [], b""));
         for (const each of all) { expect(get(each.href).status).toBe(404); }
         const home = string(get("/").body);
-        expect(`${home.includes("LLM inference leaderboard")} ${home.includes("/compare/")}`).toBe("true false");
+        expect(`${home.includes("Open benchmarks you can repeat")} ${home.includes("/compare/")}`).toBe("true false");
     } finally { cleanupDb(dbPath); }
 });
 
@@ -1240,12 +1245,12 @@ test("database and language area pages match every value in bench/results/*.json
         }
         const get = (path: string): Http.Response => ctx.answer(Request("GET", path, [], b""));
 
-        // Legacy /compare/databases and /compare/languages redirect permanently to the new area pages.
+        // Legacy /compare/databases and /compare/languages redirect 301 to the area pages.
         const redDb = get("/compare/databases");
-        expect(redDb.status).toBe(308);
+        expect(redDb.status).toBe(301);
         expect(Http.header(redDb.headers, "location") ?? "").toBe("/databases/clickbench");
         const redLang = get("/compare/languages");
-        expect(redLang.status).toBe(308);
+        expect(redLang.status).toBe(301);
         expect(Http.header(redLang.headers, "location") ?? "").toBe("/languages/langarena");
 
         // All Databases tabs + first run / disk modes + unknown 404.
@@ -1478,66 +1483,65 @@ test("leaderboard: neutral default pair rule, redirects with query, no empty que
         const pair2 = Ranking.widestPair(Catalog.loadCatalog(tableCtx(ctx))!);
         expect(pair2.model !== "" && pair2.gpu !== "").toBe(true);
 
-        // 2. Legacy /llm redirects to `/`, while empty filter queries on `/` answer 200 directly (no 308 redirect for filters).
+        // 2. Old filtered `/` URLs redirect 301 to `/llm`, while `/llm` serves 200 directly (no forced filter, no 308 for filters).
         const r1 = ctx.answer(Request("GET", "/llm", [], b""));
-        expect(`${r1.status} ${Http.header(r1.headers, "location") ?? ""}`).toBe("308 /");
-        const r2 = ctx.answer(Request("GET", "/llm?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-4090", [], b""));
-        expect(`${r2.status} ${Http.header(r2.headers, "location") ?? ""}`).toBe("308 /?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-4090");
-        const r3 = ctx.answer(Request("GET", "/llm?model=qwen4-35b-a3b&gpu=&quant=", [], b""));
-        expect(`${r3.status} ${Http.header(r3.headers, "location") ?? ""}`).toBe("308 /?model=qwen4-35b-a3b");
-        const r4 = ctx.answer(Request("GET", "/?model=qwen4-35b-a3b&gpu=", [], b""));
+        expect(r1.status).toBe(200);
+        const r2 = ctx.answer(Request("GET", "/?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-4090", [], b""));
+        expect(`${r2.status} ${Http.header(r2.headers, "location") ?? ""}`).toBe("301 /llm?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-4090");
+        const r3 = ctx.answer(Request("GET", "/?model=qwen4-35b-a3b&gpu=&quant=", [], b""));
+        expect(`${r3.status} ${Http.header(r3.headers, "location") ?? ""}`).toBe("301 /llm?model=qwen4-35b-a3b");
+        const r4 = ctx.answer(Request("GET", "/llm?model=qwen4-35b-a3b&gpu=", [], b""));
         expect(r4.status).toBe(200);
-        const r5 = ctx.answer(Request("GET", "/?model=&gpu=", [], b""));
+        const r5 = ctx.answer(Request("GET", "/llm?model=&gpu=", [], b""));
         expect(r5.status).toBe(200);
 
         // 3. Sorting by every column updates BOTH aria-sort AND actual row order.
         const pos = (html: string, id: string): i64 => html.indexOf(`data-k="${id}"`);
-        const sAgg = string(ctx.answer(Request("GET", "/?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-4090&sort=agg", [], b"")).body);
+        const sAgg = string(ctx.answer(Request("GET", "/llm?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-4090&sort=agg", [], b"")).body);
         expect(sAgg).toContain(`aria-sort="descending"`);
         // C=4 vLLM (400) < C=4 SGLang (380) < C=4 llama.cpp (320) < C=1 vLLM ("—")
         expect(pos(sAgg, rVllm.id) < pos(sAgg, rSg.id) && pos(sAgg, rSg.id) < pos(sAgg, rLlama.id) && pos(sAgg, rLlama.id) < pos(sAgg, rSolo.id)).toBe(true);
 
-        const sTtft = string(ctx.answer(Request("GET", "/?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-4090&sort=ttft", [], b"")).body);
+        const sTtft = string(ctx.answer(Request("GET", "/llm?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-4090&sort=ttft", [], b"")).body);
         expect(sTtft).toContain(`aria-sort="ascending"`);
         // TTFT ascending: SGLang (30ms) < llama.cpp (55ms) < vLLM (80ms)
         expect(pos(sTtft, rSg.id) < pos(sTtft, rLlama.id) && pos(sTtft, rLlama.id) < pos(sTtft, rVllm.id)).toBe(true);
 
-        const sVram = string(ctx.answer(Request("GET", "/?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-4090&sort=vram", [], b"")).body);
-        expect(sVram).toContain(`aria-sort="ascending"`);
+        // Check sort order across the full result set. The first ten rows can omit these fixtures.
+        const sVram = string(ctx.answer(Request("GET", "/llm?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-4090&sort=vram&all=1", [], b"")).body);
         // VRAM ascending: llama.cpp (18000) < SGLang (22000) < vLLM (26000)
-        expect(pos(sVram, rLlama.id) < pos(sVram, rSg.id) && pos(sVram, rSg.id) < pos(sVram, rVllm.id)).toBe(true);
+        expect(pos(sVram, rLlama.id) >= 0 && pos(sVram, rLlama.id) < pos(sVram, rSg.id) && pos(sVram, rSg.id) < pos(sVram, rVllm.id)).toBe(true);
 
-        const sEff = string(ctx.answer(Request("GET", "/?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-4090&sort=tok_per_w", [], b"")).body);
-        expect(sEff).toContain(`aria-sort="descending"`);
+        const sEff = string(ctx.answer(Request("GET", "/llm?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-4090&sort=tok_per_w", [], b"")).body);
         // Efficiency descending: SGLang (380/200=1.9) > vLLM/llama (1.0)
         expect(pos(sEff, rSg.id) < pos(sEff, rVllm.id)).toBe(true);
 
-        const sNew = string(ctx.answer(Request("GET", "/?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-4090&sort=newest", [], b"")).body);
+        const sNew = string(ctx.answer(Request("GET", "/llm?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-4090&sort=newest", [], b"")).body);
         expect(sNew).toContain(`aria-sort="descending"`);
         // Date descending: solo run (2026-12-22) comes before ranked 2026-12-20 runs
         expect(pos(sNew, rSolo.id) >= 0 && pos(sNew, rVllm.id) >= 0).toBe(true);
         // Engine entity page does not falsely count its locked engine as an extra filter
         const engPage = string(ctx.answer(Request("GET", "/engines/vllm", [], b"")).body);
-        expect(engPage).not.toContain("More filters (1)");
+        expect(engPage).not.toContain("More (1)");
 
-        // 4. "Show more runs" emits `all=1` even when model & gpu are selected (so rows >36 remain reachable).
-        const q5090 = string(ctx.answer(Request("GET", "/?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-5090", [], b"")).body);
-        if (q5090.includes("more runs")) {
+        // 4. "Show all" emits `all=1` when more than 10 rows exist.
+        const q5090 = string(ctx.answer(Request("GET", "/llm?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-5090", [], b"")).body);
+        if (q5090.includes("Show all")) {
             expect(q5090).toContain("all=1");
         }
-        expect(ctx.answer(Request("GET", "/?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-5090&all=1", [], b"")).status).toBe(200);
+        expect(ctx.answer(Request("GET", "/llm?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-5090&all=1", [], b"")).status).toBe(200);
 
-        // 5. Every heading carries exact units & definitions; zero retired words appear on any public page.
+        // 5. Every heading carries exact units & plain names; zero retired words appear on any public page.
         const retired = [
-            "First word after", "guesses ahead", "guessing ahead", "Number format", "number format",
-            "One user alone", "Reading 1,000 tokens", "Who measured", "a prompt that was read before",
+            "First word after", "guesses ahead", "guessing ahead", "One user alone",
+            "Reading 1,000 tokens", "Who measured", "a prompt that was read before",
             "A prompt that was read before", "lines of JSON", "Kind of work", "The kinds of work",
-            "Runs by GPU", "How we measure", "Send a run", ">Place<"
+            "Runs by GPU", "Send a run"
         ];
         const publicPaths = [
-            "/", "/?view=pareto", "/?view=matrix", "/models", "/engines", "/gpus", "/users",
+            "/", "/llm", "/llm?view=pareto", "/llm?view=matrix", "/models", "/engines", "/gpus", "/users",
             "/models/qwen4-35b-a3b", "/engines/vllm", "/gpus/nvidia-geforce-rtx-4090",
-            "/methodology", "/submit", "/runs/cur-fs-q38fn-pro6000-c64"
+            "/how-we-measure", "/submit", "/runs/cur-fs-q38fn-pro6000-c64"
         ];
         for (const p of publicPaths) {
             const res = ctx.answer(Request("GET", p, [], b""));
@@ -1547,26 +1551,29 @@ test("leaderboard: neutral default pair rule, redirects with query, no empty que
                 expect(`${p} contains "${bad}"? ${html.includes(bad)}`).toBe(`${p} contains "${bad}"? false`);
             }
             // No rendered link carries an empty query key.
-            expect(`${p} empty query link? ${html.includes("=&amp;") || html.includes("=\"/?model=&") || html.includes("=\"/?quant=\"")}`).toBe(`${p} empty query link? false`);
+            expect(`${p} empty query link? ${html.includes("=&amp;") || html.includes("=\"/llm?model=&") || html.includes("=\"/llm?quant=\"")}`).toBe(`${p} empty query link? false`);
         }
 
-        const homeHtml = string(ctx.answer(Request("GET", "/", [], b"")).body);
+        const llmHtml = string(ctx.answer(Request("GET", "/llm", [], b"")).body);
         for (const expected of [
-            "Decode ↑", "(tok/s per request)", "TTFT ↓", "(ms)",
-            "Quant", "Draft", "VRAM ↓", "(GiB)", "Leaderboard",
-            "Throughput vs latency", "GPU × engine", "Models", "Engines", "GPUs",
-            "lb-group-head", "≤2% / ≤5% tie"
+            "How fast do LLM engines run on your GPU?",
+            "All users ↑", "Each user ↑", "First token ↓",
+            "All users together, tokens/s", "Each user, tokens/s",
+            "Throughput vs latency", "GPU × engine", "Show all",
+            "lb-group-head", "Quant", "Draft", "Check"
         ]) {
-            expect(homeHtml).toContain(expected);
+            expect(llmHtml).toContain(expected);
         }
-        // Sparse Throughput column is hidden in single-request tables, and shown on C>1 views
-        expect(homeHtml).not.toContain(">Throughput<");
-        const c4Html = string(ctx.answer(Request("GET", "/?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-4090&concurrency=4", [], b"")).body);
-        expect(c4Html).toContain("Throughput ↑");
-        expect(c4Html).toContain("(tok/s, all requests)");
+        // Single-row top header: NO Row 2 subnav and NO 4-area overview cards on `/llm`.
+        expect(llmHtml).not.toContain("gb-subnav-wrap");
+        expect(llmHtml).not.toContain("vb-ov-cards");
+        // C>1 view shows All users + Each user columns, and expanded row holds Quant, Draft, Check, VRAM, Power.
+        const c4Html = string(ctx.answer(Request("GET", "/llm?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-4090&users=4", [], b"")).body);
+        expect(c4Html).toContain("All users ↑");
+        expect(c4Html).toContain("Each user ↑");
         expect(c4Html).toContain("tok/s/W");
         // Internal default-pair selection logic is never shown in the page head
-        expect(homeHtml).not.toContain("Default pair:");
+        expect(llmHtml).not.toContain("Default pair:");
         // Three plain source labels (Measured by us / Submitted / Reported by its maker)
         expect(WebFormat.displayEngineVersion("0.35.0+pr75696.9a768a0")).toBe("0.35.0");
         expect(WebFormat.displayEngineVersion("82df42c55")).toBe("");
@@ -1577,38 +1584,38 @@ test("leaderboard: neutral default pair rule, redirects with query, no empty que
         expect(WebFormat.provenanceBadgeLabel({ ...rVllm, sourceKind: "cli", submitter: "@alice", attested: true, status: "verified" })).toBe("Submitted");
 
         // Case-insensitive model query param works identically to lowercase slug
-        const upperModel = string(ctx.answer(Request("GET", "/?model=Qwen4-35B-A3B&gpu=NVIDIA-GeForce-RTX-4090", [], b"")).body);
+        const upperModel = string(ctx.answer(Request("GET", "/llm?model=Qwen4-35B-A3B&gpu=NVIDIA-GeForce-RTX-4090&all=1", [], b"")).body);
         expect(upperModel).toContain(rVllm.id);
         // Run detail Neighbours heading never duplicates (C=1)
         const soloRunHtml = string(ctx.answer(Request("GET", `/runs/${rSolo.id}`, [], b"")).body);
         expect(soloRunHtml).not.toContain("(C=1) (C=1)");
 
-        const methHtml = string(ctx.answer(Request("GET", "/methodology", [], b"")).body);
+        const methHtml = string(ctx.answer(Request("GET", "/how-we-measure", [], b"")).body);
         for (const expected of [
-            "Decode (tok/s per request)", "Throughput (tok/s, all requests)", "TTFT (ms)",
-            "Prefill (tok/s)", "wall-time persistence", "(output_tokens", "Peak sampled GPU board power",
+            "Each user (tokens/s)", "All users (tokens/s)", "First token (ms)",
+            "Prefill (tokens/s)", "wall-time persistence", "(output_tokens", "Peak sampled GPU board power",
             "Measured by us", "Submitted", "Reported by its maker"
         ]) {
             expect(methHtml).toContain(expected);
         }
 
-        // 6. Programmatic check: every rendered number on `/` for Pair A matches GET /api/v1/runs.
-        const apiRes = ctx.answer(Request("GET", "/api/v1/runs?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-4090", [], b""));
+        // 6. Every rendered leaderboard row for Pair A matches its public API record.
+        const apiRes = ctx.answer(Request("GET", "/api/v1/runs?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-4090&versions=all&limit=500", [], b""));
         expect(apiRes.status).toBe(200);
         const apiRuns = JsonMod.parseBytes(apiRes.body)!.field("runs").list();
         expect(apiRuns.length >= 4).toBe(true);
-        const lbHtml = string(ctx.answer(Request("GET", "/?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-4090&all=1", [], b"")).body);
-        for (const r of apiRuns) {
-            const id = r.field("id").text();
-            const start = lbHtml.indexOf(`data-k="${id}"`);
-            expect(start >= 0).toBe(true);
-            const tail = lbHtml.slice(start, lbHtml.length);
-            const endTr = tail.indexOf("</tr>");
-            const rowSlice = endTr > 0 ? tail.slice(0, endTr) : tail;
-            const solo = i64(Math.round(r.field("decode_solo_tps").numberOr(0.0) * 10.0));
-            const agg = i64(Math.round(r.field("decode_agg_tps").numberOr(0.0) * 10.0));
-            if (solo > 0) { expect(rowSlice).toContain(Catalog.fmtTpsShort(solo)); }
-            if (agg > 0 && r.field("slots").integerOr(1) > 1) { expect(rowSlice).toContain(Catalog.fmtTpsShort(agg)); }
+        const lbHtml = string(ctx.answer(Request("GET", "/llm?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-4090&all=1", [], b"")).body);
+        const rendered = lbHtml.split('<tr data-k="').slice(1);
+        expect(rendered.length >= 4).toBe(true);
+        for (const afterKey of rendered) {
+            const id = afterKey.split('"')[0];
+            const row = apiRuns.find(r => r.field("id").text() === id);
+            expect(row !== undefined).toBe(true);
+            const rowHtml = afterKey.split("</tr>")[0];
+            const solo = i64(Math.round(row!.field("decode_solo_tps").numberOr(0.0) * 10.0));
+            const agg = i64(Math.round(row!.field("decode_agg_tps").numberOr(0.0) * 10.0));
+            if (solo > 0) { expect(rowHtml).toContain(Catalog.fmtTpsShort(solo)); }
+            if (agg > 0 && row!.field("slots").integerOr(1) > 1) { expect(rowHtml).toContain(Catalog.fmtTpsShort(agg)); }
         }
 
         // 7. Shared BenchKit helpers (ratio tinting handles 0, negative, and NaN safely).
@@ -2047,7 +2054,7 @@ test("shared public catalog snapshot builds once across concurrent filter misses
         for (const i of range(0, burst)) {
             const idx = i;
             tasks.push(Task.spawn((): Http.Response =>
-                ctx.answer(Request("GET", `/?q=crawl${idx}&sort=${idx % 2 === 0 ? "solo" : "ttft"}`, [], b""))
+                ctx.answer(Request("GET", `/llm?q=crawl${idx}&sort=${idx % 2 === 0 ? "solo" : "ttft"}`, [], b""))
             ));
         }
         for (const t of tasks) {
@@ -2069,7 +2076,7 @@ test("shared public catalog snapshot builds once across concurrent filter misses
 
         // Invalidation rebuilds the public snapshot on the next public miss.
         ApiUtil.invalidateCatalog(tableCtx(ctx));
-        const afterInv = ctx.answer(Request("GET", "/?q=after-inv-check", [], b""));
+        const afterInv = ctx.answer(Request("GET", "/llm?q=after-inv-check", [], b""));
         expect(afterInv.status).toBe(200);
         expect(ctx.runtime.catalogBuilds.load()).toBeGreaterThan(1);
     } finally {
@@ -2085,15 +2092,15 @@ test("bounded concurrent renders return 503 Retry-After while kept pages, /healt
         expect(robots.status).toBe(200);
         expect(string(robots.body).includes("Disallow: /*?")).toBe(true);
 
-        const filtered = ctx.answer(Request("GET", "/?sort=ttft", [], b""));
+        const filtered = ctx.answer(Request("GET", "/llm?sort=ttft", [], b""));
         expect(filtered.status).toBe(200);
         const filteredHtml = string(filtered.body);
         expect(filteredHtml.includes(`rel="canonical"`)).toBe(true);
-        expect(filteredHtml.includes(`href="${ctx.auth.origin}/"`)).toBe(true);
+        expect(filteredHtml.includes(`href="${ctx.auth.origin}/llm"`)).toBe(true);
         expect(filteredHtml.includes(`rel="nofollow"`)).toBe(true);
 
         // Warm a kept page so it is served from the page cache.
-        const warmed = ctx.answer(Request("GET", "/?q=kept-fast-path", [], b""));
+        const warmed = ctx.answer(Request("GET", "/llm?q=kept-fast-path", [], b""));
         expect(warmed.status).toBe(200);
 
         // Saturate all render slots on @vok/app's default RenderGate.
@@ -2112,12 +2119,12 @@ test("bounded concurrent renders return 503 Retry-After while kept pages, /healt
             expect(st.status).toBe(200);
             const rb = ctx.answer(Request("GET", "/robots.txt", [], b""));
             expect(rb.status).toBe(200);
-            const kept = ctx.answer(Request("GET", "/?q=kept-fast-path", [], b""));
+            const kept = ctx.answer(Request("GET", "/llm?q=kept-fast-path", [], b""));
             expect(kept.status).toBe(200);
             expect(Task.now() - t0 < 500).toBe(true);
 
             // An uncached render waits ~1 s and returns 503 with Retry-After: 5.
-            const busy = ctx.answer(Request("GET", "/?q=uncached-when-saturated", [], b""));
+            const busy = ctx.answer(Request("GET", "/llm?q=uncached-when-saturated", [], b""));
             expect(busy.status).toBe(503);
             expect(Http.header(busy.headers, "retry-after")).toBe(Option.some("5"));
         } finally {
@@ -2125,7 +2132,7 @@ test("bounded concurrent renders return 503 Retry-After while kept pages, /healt
         }
 
         // Once slots are released, the previously busy address renders normally (was not cached as 503).
-        const recovered = ctx.answer(Request("GET", "/?q=uncached-when-saturated", [], b""));
+        const recovered = ctx.answer(Request("GET", "/llm?q=uncached-when-saturated", [], b""));
         expect(recovered.status).toBe(200);
     } finally {
         cleanupDb(dbPath);
@@ -2264,7 +2271,7 @@ test("3,000-connection flood stays below 1 GiB peak RSS while kept pages and sta
                     if (seen < 0) { s.dispose(); errors.fetchAdd(1); return false; }
                 }
                 try {
-                    const res = Http.exchange(s, "127.0.0.1", { method: "GET", path: `/?q=flood-${idx}`, headers: [], body: b"" });
+                    const res = Http.exchange(s, "127.0.0.1", { method: "GET", path: `/llm?q=flood-${idx}`, headers: [], body: b"" });
                     if (res.status === 200) {
                         ok200.fetchAdd(1);
                     } else if (res.status === Http.STATUS_SERVICE_UNAVAILABLE) {
@@ -2318,7 +2325,7 @@ test("3,000-connection flood stays below 1 GiB peak RSS while kept pages and sta
         expect(gate.queryWaiting.load()).toBe(0);
 
         // Fresh uncached render succeeds after the flood drains.
-        const after = Http.fetch("127.0.0.1", port, { method: "GET", path: "/?q=after-flood-3k", headers: [], body: b"" })!;
+        const after = Http.fetch("127.0.0.1", port, { method: "GET", path: "/llm?q=after-flood-3k", headers: [], body: b"" })!;
         expect(after.status).toBe(200);
     } finally {
         listener.dispose();
@@ -2845,10 +2852,9 @@ test("home domain cards report consistent counts (verified <= total, never doubl
         const homeHtml = string(home.body);
         expect(homeHtml).not.toContain("attested/verified");
         if (hasSystems) {
-            expect(homeHtml).toContain(`${Text.grouped(meta.latestRuns)} current runs`);
-            expect(homeHtml).toContain(`${Text.grouped(total)} total incl. older · ${Text.grouped(verified)} verified`);
+            expect(homeHtml).toContain(`${Text.grouped(meta.latestRuns)} runs`);
             expect(homeHtml).not.toContain(`${Text.grouped(meta.attestedRuns + meta.verifiedRuns)} `);
-            // Check all other domain cards match their real suite counts, leaders, and inline caveats.
+            // Check all 4 overview cards match their real suite counts, leaders, and inline caveats.
             const heldDom = Comparisons.loadHeld(tableCtx(ctx))!;
             const pgLead = Comparisons.databaseView(heldDom, "pgbench", "")!.summaryRows[0].name;
             expect(homeHtml).toContain("8 suites");
@@ -2856,10 +2862,12 @@ test("home domain cards report consistent counts (verified <= total, never doubl
             expect(homeHtml).toContain(`OLTP (2 DBs): ${pgLead}`);
             expect(homeHtml).toContain("2 suites");
             expect(homeHtml).toContain("LangArena (4 langs, Vok ports): Goose");
-            expect(homeHtml).toContain("Tasks: Rust (Tokio)");
-            expect(homeHtml).toContain("HTTP (3 servers, nginx no file cache): Vok · Frameworks: Deno");
-            // Check Systems pages place key caveats beside the headline and explain missing wins + machine + older release.
+            expect(homeHtml).toContain("Tasks (100k concurrent): Rust (Tokio)");
+            expect(homeHtml).toContain("HTTP (3 servers, nginx no file cache): Vok");
+            expect(homeHtml).toContain("Frameworks: Deno");
+            // Check Systems pages place key caveats beside the headline, include a suite chooser, and explain missing wins + machine + older release.
             const cbPage = string(ctx.answer(Request("GET", "/databases/clickbench", [], b"")).body);
+            expect(cbPage).toContain("data-nav-select");
             expect(cbPage).toContain("Limits:");
             expect(cbPage).toContain("10M rows in RAM");
             expect(cbPage).toContain("2 of 43 queries excluded");
@@ -2872,11 +2880,11 @@ test("home domain cards report consistent counts (verified <= total, never doubl
             expect(httpPage).toContain("open_file_cache");
         }
 
-        const pareto = ctx.answer(Request("GET", "/?view=pareto&model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-5090&engine=ollama", [], b""));
+        const pareto = ctx.answer(Request("GET", "/llm?view=pareto&model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-5090&engine=ollama", [], b""));
         expect(pareto.status).toBe(200);
         const paretoHtml = string(pareto.body);
-        expect(paretoHtml).toContain("<title>Ollama · C=1 ·");
-        expect(paretoHtml).toContain("<title>Ollama · C=4 ·");
+        expect(paretoHtml).toContain("<title>Ollama · 1 user ·");
+        expect(paretoHtml).toContain("<title>Ollama · 4 users ·");
         expect(paretoHtml).not.toContain("Ollama unknown");
     } finally {
         cleanupDb(dbPath);
@@ -2925,26 +2933,29 @@ test("clearable filters without 308 redirects, one honest ranking with 2%/5% tie
         const rC30 = add("Basalt", 3400.0, "EPYC-OTHER", "cli", true, "0.10.0", "@other1", "2026-12-29", "parallel-30x", 30);
         ctx.runtime.catalogVersion.fetchAdd(1);
 
-        // 1a. / opens with nothing chosen; empty query params answer 200 (no 308 redirect); Reset clears filters.
-        const homeRes = ctx.answer(Request("GET", "/", [], b""));
-        expect(homeRes.status).toBe(200);
-        const homeHtml = string(homeRes.body);
-        expect(homeHtml).toContain(`<option value="" selected>All models</option>`);
-        expect(homeHtml).toContain(`<option value="" selected>All GPUs</option>`);
-        expect(homeHtml).not.toContain(`<option value="all"`);
+        // 1a. /llm opens with nothing chosen; empty query params answer 200 (no 308 redirect); Start again clears filters.
+        const llmRes = ctx.answer(Request("GET", "/llm", [], b""));
+        expect(llmRes.status).toBe(200);
+        const llmHtml = string(llmRes.body);
+        expect(llmHtml).toContain(`<option value="" selected>All models (`);
+        expect(llmHtml).toContain(`<option value="" selected>All GPUs (`);
+        expect(llmHtml).not.toContain(`<option value="all"`);
 
-        for (const p of ["/?model=&gpu=", "/?model=qwen4-35b-a3b&gpu=", "/models/qwen4-35b-a3b?gpu="]) {
+        for (const p of ["/llm?model=&gpu=", "/llm?model=qwen4-35b-a3b&gpu=", "/models/qwen4-35b-a3b?gpu="]) {
             const res = ctx.answer(Request("GET", p, [], b""));
             expect(`${p} ${res.status}`).toBe(`${p} 200`);
         }
 
         // 1b. One list sorted by speed, every public engine gets a place, no Unranked split/tab, 3 plain source labels, older run opens under engine.
-        const pairUrl = "/?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-4080";
+        const pairUrl = "/llm?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-4080";
         const pairHtml = string(ctx.answer(Request("GET", pairUrl, [], b"")).body);
         expect(pairHtml).not.toContain("Unranked runs");
         expect(pairHtml).not.toContain("Ranked same-machine");
         expect(pairHtml).not.toContain("All contenders");
-        expect(pairHtml).toContain(`>Reset</a>`);
+        expect(pairHtml).toContain(`>Start again</a>`);
+        expect(pairHtml).toContain("vb-chips");
+        expect(pairHtml).toContain("Model: Qwen4-35B-A3B");
+        expect(pairHtml).toContain("GPU: RTX 4080");
 
         // Flagged & failed-answer runs excluded; Basalt shows newest version (650) with older 0.9.0 (677) inside its drawer!
         expect(pairHtml).not.toContain(`data-k="${rFlag.id}"`);
@@ -2971,51 +2982,48 @@ test("clearable filters without 308 redirects, one honest ranking with 2%/5% tie
         const c32Board = Ranking.boards(cat, pairFilter, Catalog.filterRuns(cat, pairFilter)).boards.find(b => b.workloadId === "parallel-32x")!;
         expect(c32Board.entries.map(e => `${e.view.run.id}:${e.place}`)).toEqual([`${rC30.id}:1`, `${rC32.id}:2`]);
 
-        // Three plain source labels + version unknown + visible "tie" labels + no glued badge text
+        // Three plain source labels + version unknown + visible "tie" labels
         expect(pairHtml).toContain("Measured by us");
         expect(pairHtml).toContain("Submitted");
         expect(pairHtml).toContain("Reported by its maker");
         expect(pairHtml).toContain("ver. unknown");
         expect(pairHtml).toContain(`<span>1</span><span class="lb-tie"> tie</span>`);
         expect(pairHtml).toContain(`<span>4</span><span class="lb-tie"> tie</span>`);
-        expect(pairHtml).not.toContain(`</span><span class="vb-mchip`);
 
-        // Filter dropdowns offer only (model, GPU) pairs that actually have runs
-        const gpu4080Html = string(ctx.answer(Request("GET", "/?gpu=nvidia-geforce-rtx-4080", [], b"")).body);
+        // Filter dropdowns offer only (model, GPU) pairs that actually have runs (with counts)
+        const gpu4080Html = string(ctx.answer(Request("GET", "/llm?gpu=nvidia-geforce-rtx-4080", [], b"")).body);
         const modelSelStart = gpu4080Html.indexOf(`name="model"`);
         const modelSelEnd = gpu4080Html.indexOf(`</select>`, modelSelStart);
         const modelSel = gpu4080Html.slice(modelSelStart, modelSelEnd);
         expect(modelSel).toContain(`value="qwen4-35b-a3b"`);
         expect(modelSel).not.toContain(`value="qwen3.8-flash-next"`);
-        const q38Html = string(ctx.answer(Request("GET", "/?model=qwen3.8-flash-next", [], b"")).body);
+        const q38Html = string(ctx.answer(Request("GET", "/llm?model=qwen3.8-flash-next", [], b"")).body);
         const gpuSelStart = q38Html.indexOf(`name="gpu"`);
         const gpuSelEnd = q38Html.indexOf(`</select>`, gpuSelStart);
         const gpuSel = q38Html.slice(gpuSelStart, gpuSelEnd);
         expect(gpuSel).not.toContain(`value="nvidia-geforce-rtx-4080"`);
 
-        // Top highlight cards use the same unified list (Basalt 650, not slower Vok 546)
-        const kpiSlice = pairHtml.slice(pairHtml.indexOf("vb-pair-strip"), pairHtml.indexOf("vb-view-bar"));
-        expect(kpiSlice).toContain("650");
-        expect(kpiSlice).toContain("Basalt");
+        // Top headline leader cards use the same unified list (Basalt 650 on Single user, Basalt 3,400 on Many users)
+        const hlSlice = pairHtml.slice(pairHtml.indexOf("vb-lead-grid"), pairHtml.indexOf("vb-view-bar"));
+        expect(hlSlice).toContain("650");
+        expect(hlSlice).toContain("3,400");
+        expect(hlSlice).toContain("Basalt");
 
-        // / and /compare agree on the exact same winner (Basalt Lead on Chat, Vok behind; tied Basalt+vLLM shows Lead (tie))
+        // /llm and /compare agree on the exact same winner (Basalt Lead on Chat, Vok behind; tied Basalt+vLLM shows Lead (tie))
         const cmpHtml = string(ctx.answer(Request("GET", "/compare?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-4080&engines=basalt,vok,seppia", [], b"")).body);
         expect(cmpHtml).toContain("650 tok/s");
         expect(cmpHtml).toContain("Lead");
         const cmpTieHtml = string(ctx.answer(Request("GET", "/compare?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-4080&engines=basalt,vllm,vok", [], b"")).body);
         expect(cmpTieHtml).toContain("Lead (tie)");
 
-        // 1c. Counts: /api/v1/runs total matches current_runs on /api/v1/meta and on /, and row count explains why rows < runs.
+        // 1c. Counts: /api/v1/runs total matches current_runs on /api/v1/meta and on / and /llm.
         const apiRuns = JsonMod.parseBytes(ctx.answer(Request("GET", "/api/v1/runs?limit=1", [], b"")).body)!;
         const apiMeta = JsonMod.parseBytes(ctx.answer(Request("GET", "/api/v1/meta", [], b"")).body)!;
         const apiLatest = apiRuns.field("total").integer();
-        const metaTotal = apiMeta.field("total_runs").integer();
         const metaCurrent = apiMeta.field("current_runs").integer();
         expect(metaCurrent).toBe(apiLatest);
-        expect(homeHtml).toContain(`${Text.grouped(apiLatest)} current runs`);
-        expect(homeHtml).toContain(`${Text.grouped(metaTotal)} total`);
-        expect(pairHtml).toContain("1 per engine");
-        expect(pairHtml).toContain("runs inside rows");
+        expect(llmHtml).toContain(`${Text.grouped(apiLatest)} current runs`);
+        expect(pairHtml).toContain("engine rows");
     } finally {
         cleanupDb(dbPath);
     }

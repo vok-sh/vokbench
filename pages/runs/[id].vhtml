@@ -187,9 +187,9 @@ const hasHostHw = r !== undefined && (r!.cpuModel !== "" || r!.hostRamMib > 0);
 <template if={v === undefined}>{EntityView.notFoundSection("404 · Not Found", "Benchmark run not found", "This benchmark run does not exist or has been removed.")}</template>
 <div if={v !== undefined} class="bench-hub">
     <nav class="b-crumbs" aria-label="Breadcrumb">
-        <a href="/">LLM</a>{" / "}
-        <a href={modelHref(v!)}>{v!.model.name}</a>{" / "}
-        <a href={engineHref(v!)}>{v!.engine.name}</a>{" / "}
+        <a href="/llm">LLM</a>{" › "}
+        <a href={modelHref(v!)}>{v!.model.name}</a>{" › "}
+        <a href={engineHref(v!)}>{v!.engine.name}</a>{" › "}
         <a href={gpuHref(v!)}>{Catalog.gpuShortLabel(v!.hw)}</a>
     </nav>
 
@@ -212,7 +212,7 @@ const hasHostHw = r !== undefined && (r!.cpuModel !== "" || r!.hostRamMib > 0);
                     <p class="b-lede">{runSubtitle(v!)}</p>
                 </div>
                 <div class="b-hero-actions">
-                    <a class="ui-button pri" href={"/?model=" + Http.encode(v!.model.slug) + "&gpu=" + Http.encode(Catalog.gpuSlug(v!.hw.gpuModel))} rel="nofollow">Compare on this GPU</a>
+                    <a class="ui-button pri" href={"/llm?model=" + Http.encode(v!.model.slug) + "&gpu=" + Http.encode(Catalog.gpuSlug(v!.hw.gpuModel))} rel="nofollow">Compare on this GPU</a>
                     <a class="ui-button" href={revsHref(v!)} rel="nofollow">All versions</a>
                     <a class="ui-button" href={"/api/v1/runs/" + Http.encode(r!.id)} data-hard="">Raw JSON</a>
                 </div>

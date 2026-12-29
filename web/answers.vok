@@ -18,10 +18,10 @@ import {
 } from "./catalog_query.vok";
 import {computerOf, effortOf, rankingGroupOf, sameComputer, sharedComputer} from "./computers.vok";
 import {
-    Boards, Measure, QuickPick, UnifiedTable,
-    boards, better, levelViews, measureOf, topPairs, unifiedTable, valueOf, widestPair
+    Board, Boards, Measure, QuickPick, UnifiedTable,
+    boards, better, levelViews, measureOf, topPairs, unifiedTable, valueOf, widestMultiPair, widestPair
 } from "./ranking.vok";
-import {displayEngineVersion, filterHref} from "./format.vok";
+import {displayEngineVersion, filterHref, provenanceBadgeLabel, runHref} from "./format.vok";
 
 /** One model of a GPU, or one GPU of a model: the fastest run for single-request and concurrent workloads. */
 export type Choice = {
@@ -104,10 +104,41 @@ export type Match = {
     a: RunView; b: RunView; first: string; times: f64; fair: bool; gaps: Vec<string>;
 };
 
+export type UserFacet = { key: string; label: string; count: i64; };
+
+/** Headline leader summary for Many Users or Single User (shared by `/` overview and `/llm`). */
+export type LeaderSummary = {
+    heading: string;
+    engine: string;
+    version: string;
+    value: string;
+    unit: string;
+    perUser: string;
+    margin: string;
+    vokNote: string;
+    source: string;
+    runHref: string;
+    tied: bool;
+};
+
+/** Featured or selected (model, GPU) headline: many-users leader, single-user leader (equal prominence), and 1–64 user scaling curves. */
+export type LlmHeadline = {
+    modelSlug: string;
+    modelName: string;
+    gpuSlug: string;
+    gpuLabel: string;
+    isFeatured: bool;
+    many: Option<LeaderSummary>;
+    solo: Option<LeaderSummary>;
+    curves: Option<Curves>;
+    pareto: Option<ParetoChart>;
+};
+
 export type Shown = {
     rows: i64;
     boards: Boards;
     table: UnifiedTable;
+    headline: Option<LlmHeadline>;
     pareto: Option<ParetoChart>;
     matrix: Option<MatrixView>;
     choices: Vec<Choice>;
@@ -115,8 +146,9 @@ export type Shown = {
     curves: Option<Curves>;
     matches: Vec<Match>;
     quickPicks: Vec<QuickPick>;
-    modelOptions: Vec<BenchModel>;
+    modelOptions: Vec<Facet>;
     gpuOptions: Vec<Facet>;
+    userOptions: Vec<UserFacet>;
     link: string;
 };
 
@@ -137,28 +169,289 @@ export const P_BOTTOM: i64 = 342;
 const MOST_LINES = 8;
 const COLORED = ["vok", "vllm", "sglang", "llama.cpp", "strata", "basalt", "exllamav3", "tensorfold"];
 
-/** Models that actually have at least one eligible run on the active GPU (always keeps an explicit URL model). */
-function pairModelOptions(cat: Catalog, gpuKey: string, selectedModel: string): Vec<BenchModel> {
-    if (gpuKey === "") { return cat.meta.models; }
-    let allowed = new Set<string>();
-    for (const ix of cat.indexed) {
-        if (ix.view.gap === "" && ix.gpuSlug === gpuKey) {
-            allowed.add(ix.view.model.slug);
+/** Models that actually have at least one eligible run under the active GPU/filters, with count beside each. */
+function pairModelOptions(cat: Catalog, f: Filter): Vec<Facet> {
+    const baseF: Filter = { ...f, model: "" };
+    const matching = filterRunsUnsorted(cat, baseF);
+    let counts = new Map<string, i64>();
+    for (const v of matching) {
+        if (v.gap !== "") { continue; }
+        counts.set(v.model.slug, (counts.get(v.model.slug) ?? 0) + 1);
+    }
+    let out: Vec<Facet> = [];
+    for (const m of cat.meta.models) {
+        const cnt = counts.get(m.slug) ?? 0;
+        if (cnt > 0 || (f.model !== "" && m.slug === f.model)) {
+            out.push({ kind: "model", key: m.slug, label: m.name, count: cnt });
         }
     }
-    return cat.meta.models.filter(m => allowed.has(m.slug) || (selectedModel !== "" && m.slug === selectedModel));
+    out.sort((a, b) => a.count !== b.count ? a.count > b.count : a.label < b.label);
+    return out;
 }
 
-/** GPUs that actually have at least one eligible run for the active model (always keeps an explicit URL GPU). */
-function pairGpuOptions(cat: Catalog, modelSlug: string, selectedGpu: string): Vec<Facet> {
-    if (modelSlug === "") { return cat.meta.gpus; }
-    let allowed = new Set<string>();
-    for (const ix of cat.indexed) {
-        if (ix.view.gap === "" && ix.view.model.slug === modelSlug) {
-            allowed.add(ix.gpuSlug);
+/** GPUs that actually have at least one eligible run under the active model/filters, with count beside each. */
+function pairGpuOptions(cat: Catalog, f: Filter): Vec<Facet> {
+    const baseF: Filter = { ...f, gpu: "" };
+    const matching = filterRunsUnsorted(cat, baseF);
+    let counts = new Map<string, i64>();
+    for (const v of matching) {
+        if (v.gap !== "") { continue; }
+        const gs = gpuSlug(v.hw.gpuModel);
+        counts.set(gs, (counts.get(gs) ?? 0) + 1);
+    }
+    let out: Vec<Facet> = [];
+    for (const g of cat.meta.gpus) {
+        const cnt = counts.get(g.key) ?? 0;
+        if (cnt > 0 || (f.gpu !== "" && g.key === f.gpu)) {
+            out.push({ kind: "gpu", key: g.key, label: g.label, count: cnt });
         }
     }
-    return cat.meta.gpus.filter(g => allowed.has(g.key) || (selectedGpu !== "" && g.key === selectedGpu));
+    out.sort((a, b) => a.count !== b.count ? a.count > b.count : a.label < b.label);
+    return out;
+}
+
+/** User-count choices that actually have results under the current Model/GPU/other filters, with count beside each. */
+function pairUserOptions(cat: Catalog, f: Filter): Vec<UserFacet> {
+    const baseF: Filter = { ...f, concurrency: 0, scope: "" };
+    const matching = filterRunsUnsorted(cat, baseF);
+    let manyCount: i64 = 0;
+    let bySlots = new Map<i64, i64>();
+    for (const v of matching) {
+        if (v.gap !== "") { continue; }
+        const s = v.run.slots;
+        if (s > 1) { manyCount += 1; }
+        bySlots.set(s, (bySlots.get(s) ?? 0) + 1);
+    }
+    let out: Vec<UserFacet> = [];
+    if (manyCount > 0 || f.scope === "batched") {
+        out.push({ key: "many", label: "Many users (all)", count: manyCount });
+    }
+    let slots = [...bySlots.keys()].toSorted((a, b) => a < b);
+    if (f.concurrency > 0 && !slots.includes(f.concurrency)) {
+        slots.push(f.concurrency);
+        slots.sort((a, b) => a < b);
+    }
+    for (const c of slots) {
+        const cnt = bySlots.get(c) ?? 0;
+        if (cnt > 0 || c === f.concurrency) {
+            out.push({ key: `${c}`, label: c === 1 ? "1 user" : `${c} users`, count: cnt });
+        }
+    }
+    return out;
+}
+
+function pctDiff(higher: i64, lower: i64): i64 {
+    if (lower <= 0 || higher <= lower) { return 0; }
+    return i64(Math.round(f64(higher - lower) * 100.0 / f64(lower)));
+}
+
+function summarizeLeader(b: Board, heading: string): Option<LeaderSummary> {
+    if (b.entries.length === 0) { return undefined; }
+    const lead = b.entries[0];
+    const r = lead.view.run;
+    const leadVal = valueOf(lead.view, b.measure);
+    if (leadVal <= 0) { return undefined; }
+    let marginParts: Vec<string> = [];
+    for (const i of range(1, Math.minI64(3, b.entries.length))) {
+        const other = b.entries[i];
+        const ov = valueOf(other.view, b.measure);
+        if (ov <= 0) { continue; }
+        if (other.place === lead.place) {
+            marginParts.push(`tie with ${other.view.engine.name} (${fmtTpsShort(ov)})`);
+        } else {
+            const pct = pctDiff(leadVal, ov);
+            marginParts.push(pct > 0 ? `+${pct}% vs ${other.view.engine.name} (${fmtTpsShort(ov)})` : `ahead of ${other.view.engine.name} (${fmtTpsShort(ov)})`);
+        }
+    }
+    let vokNote = "";
+    if (lead.view.engine.slug !== "vok") {
+        const vokEntry = b.entries.find(e => e.view.engine.slug === "vok");
+        if (vokEntry !== undefined) {
+            const vv = valueOf(vokEntry!.view, b.measure);
+            if (vv > 0) {
+                vokNote = `Vok: ${fmtTpsShort(vv)} tok/s (#${vokEntry!.place}${vokEntry!.tied ? " tie" : ""})`;
+            }
+        }
+    }
+    return {
+        heading,
+        engine: lead.view.engine.name,
+        version: displayEngineVersion(r.engineVersion),
+        value: fmtTpsShort(leadVal),
+        unit: "tok/s",
+        perUser: b.users > 1 && r.decodeSoloX10 > 0 ? `${fmtTpsShort(r.decodeSoloX10)} tok/s each` : "",
+        margin: marginParts.join(" · "),
+        vokNote,
+        source: provenanceBadgeLabel(r),
+        runHref: runHref(r),
+        tied: lead.tied
+    };
+}
+
+/** Builds scaling curves across users 1..64 directly from the unified boards so curves always match the table. */
+function scalingCurvesFromBoards(computed: Boards, allRows: Vec<RunView>): Option<Curves> {
+    const soloPrefs = ["solo-conv", "solo-prose", "solo-code", "solo-json"];
+    let soloBoard: Option<Board> = undefined;
+    let soloBestEng: i64 = -1;
+    for (const wl of soloPrefs) {
+        const b = computed.boards.find(each => each.measure === "one" && each.workloadId === wl);
+        if (b !== undefined && b!.entries.length > soloBestEng) {
+            soloBoard = b;
+            soloBestEng = b!.entries.length;
+        }
+    }
+    let multiBoards = computed.boards.filter(b =>
+        b.measure === "all" && b.users > 1 && b.users <= 64 && b.workloadId === `parallel-${b.users}x`
+    );
+    if (multiBoards.length === 0) { return undefined; }
+
+    let plottedRuns: Vec<RunView> = [];
+    let engMap = new Map<string, Map<i64, RunView>>();
+    const addBoard = (b: Board, slotsKey: i64): void => {
+        for (const e of b.entries) {
+            const v = e.view;
+            if (slotsKey === 1 && v.run.decodeSoloX10 <= 0) { continue; }
+            if (slotsKey > 1 && v.run.decodeAggX10 <= 0) { continue; }
+            let own = engMap.get(v.engine.slug) ?? new Map<i64, RunView>();
+            if (!own.has(slotsKey)) {
+                own.set(slotsKey, v);
+                plottedRuns.push(v);
+            }
+            engMap.set(v.engine.slug, own);
+        }
+    };
+    if (soloBoard !== undefined) { addBoard(soloBoard!, 1); }
+    for (const b of multiBoards) { addBoard(b, b.users); }
+
+    // Keep engines that have at least 1 multi-user point (or at least 2 points total) so the curves compare scaling cleanly.
+    let engines = new Map<string, Map<i64, RunView>>();
+    for (const [slug, own] of engMap.entries()) {
+        const hasMulti = [...own.keys()].some(k => k > 1);
+        if (hasMulti && own.size() >= 1) { engines.set(slug, own); }
+    }
+    if (engines.size() === 0) { return undefined; }
+
+    const counts = [...new Set<i64>([...engines.values()].flatMap(own => [...own.keys()]))].toSorted((a, b) => a < b);
+    if (counts.length < 2) { return undefined; }
+
+    const computer = sharedComputer(plottedRuns.map(v => v.run));
+    const effort = plottedRuns.some(v => effortOf(v.run) !== "");
+    const totalVal = (v: RunView): i64 => v.run.slots > 1 ? v.run.decodeAggX10 : v.run.decodeSoloX10;
+    const eachVal = (v: RunView): i64 => v.run.decodeSoloX10;
+    const together = chart("All users together, tokens/s", engines, counts, computer, effort, totalVal);
+    const each = chart("Each user, tokens/s", engines, counts, computer, effort, eachVal);
+
+    // Record high-concurrency (>64 users) swarm runs cleanly below the chart.
+    let highByEng = new Map<string, RunView>();
+    for (const v of allRows) {
+        if (v.gap !== "" || v.run.slots <= 64 || v.run.decodeAggX10 <= 0) { continue; }
+        const prev = highByEng.get(v.engine.slug);
+        if (prev === undefined || v.run.decodeAggX10 > prev!.run.decodeAggX10) {
+            highByEng.set(v.engine.slug, v);
+        }
+    }
+    const highRuns = [...highByEng.values()].toSorted((a, b) => a.run.decodeAggX10 > b.run.decodeAggX10);
+    return {
+        charts: [together, each].filter(c => c.lines.length > 0),
+        names: together.lines,
+        above: highRuns,
+        computer,
+        unranked: []
+    };
+}
+
+/** Computes the headline Many-Users + Single-User leaders and 1–64 user scaling curves for a (model, GPU) pair.
+ * When no model or GPU is specified and FEATURED is true, showcases the best-covered multi-user pair without locking URL filters. */
+export function buildHeadline(cat: Catalog, f: Filter, allowFeatured: bool): Option<LlmHeadline> {
+    let modelSlug = f.model;
+    let gpuKey = f.gpu;
+    let isFeatured = false;
+    if (modelSlug === "" && gpuKey === "") {
+        if (!allowFeatured) { return undefined; }
+        const best = widestMultiPair(cat);
+        modelSlug = best.model;
+        gpuKey = best.gpu;
+        isFeatured = true;
+    } else if (modelSlug === "" || gpuKey === "") {
+        // Pick the best-covered partner for the one chosen dimension.
+        const matching = filterRunsUnsorted(cat, { ...f, workload: "", concurrency: 0, scope: "" });
+        let counts = new Map<string, i64>();
+        let multiCounts = new Map<string, i64>();
+        for (const v of matching) {
+            if (v.gap !== "") { continue; }
+            const k = modelSlug === "" ? v.model.slug : gpuSlug(v.hw.gpuModel);
+            counts.set(k, (counts.get(k) ?? 0) + 1);
+            if (v.run.slots > 1) { multiCounts.set(k, (multiCounts.get(k) ?? 0) + 1); }
+        }
+        let bestKey = "";
+        let bestMulti: i64 = -1;
+        let bestAll: i64 = -1;
+        for (const [k, cnt] of counts.entries()) {
+            const mc = multiCounts.get(k) ?? 0;
+            if (mc !== bestMulti ? mc > bestMulti : cnt > bestAll) {
+                bestKey = k; bestMulti = mc; bestAll = cnt;
+            }
+        }
+        if (bestKey === "") { return undefined; }
+        if (modelSlug === "") { modelSlug = bestKey; } else { gpuKey = bestKey; }
+        isFeatured = true;
+    }
+    if (modelSlug === "" || gpuKey === "") { return undefined; }
+
+    const pairF: Filter = { ...f, model: modelSlug, gpu: gpuKey, workload: "", concurrency: 0, scope: "", sort: "", allVersions: false };
+    const pairLatest = filterRuns(cat, pairF);
+    const pairAll = filterRunsUnsorted(cat, { ...pairF, allVersions: true });
+    if (pairLatest.length === 0) { return undefined; }
+    const pairBoards = boards(cat, pairF, pairLatest, pairAll);
+
+    // Keep the scaling charts across all user counts, and use the selected count for the many-user card.
+    const manyBoards = f.concurrency > 1
+        ? pairBoards.boards.filter(b => b.measure === "all" && b.users === f.concurrency)
+        : pairBoards.boards;
+    let manyCandidates = manyBoards.filter(b => b.measure === "all" && b.users > 1 && b.users <= 64 && b.workloadId === `parallel-${b.users}x`);
+    if (manyCandidates.length === 0) {
+        manyCandidates = manyBoards.filter(b => b.measure === "all" && b.users > 1);
+    }
+    manyCandidates.sort((a, b) => {
+        const aMulti = a.entries.length > 1;
+        const bMulti = b.entries.length > 1;
+        if (aMulti !== bMulti) { return aMulti; }
+        if (a.entries.length !== b.entries.length) { return a.entries.length > b.entries.length; }
+        if (a.users !== b.users) { return a.users > b.users; }
+        return a.lead > b.lead;
+    });
+    const manyBoard: Option<Board> = manyCandidates.length > 0 ? manyCandidates[0] : undefined;
+
+    // Pick the headline single-user board: prefer Chat (solo-conv), then Prose, then Code, then JSON.
+    const soloPrefs = ["solo-conv", "solo-prose", "solo-code", "solo-json"];
+    let soloBoard: Option<Board> = undefined;
+    for (const wl of soloPrefs) {
+        const found = pairBoards.boards.find(b => b.measure === "one" && b.workloadId === wl);
+        if (found !== undefined) { soloBoard = found; break; }
+    }
+    if (soloBoard === undefined) {
+        soloBoard = pairBoards.boards.find(b => b.measure === "one");
+    }
+
+    const many = manyBoard !== undefined ? summarizeLeader(manyBoard!, `Many users (${manyBoard!.users} users)`) : undefined;
+    const soloLabel = soloBoard !== undefined ? `Single user (${workloadShort(soloBoard!.workloadId)})` : "Single user";
+    const solo = soloBoard !== undefined ? summarizeLeader(soloBoard!, soloLabel) : undefined;
+    const mMeta = cat.models.get(modelSlug);
+    const gpuFacet = cat.meta.gpus.find(g => g.key === gpuKey);
+    const rawGpuLbl = gpuFacet !== undefined ? gpuFacet!.label : gpuKey;
+    const gpuLabel = rawGpuLbl.replace("NVIDIA GeForce ", "").replace("NVIDIA ", "").replace(" Blackwell Server Edition", "");
+
+    return {
+        modelSlug,
+        modelName: mMeta !== undefined ? mMeta!.name : modelSlug,
+        gpuSlug: gpuKey,
+        gpuLabel,
+        isFeatured,
+        many,
+        solo,
+        curves: scalingCurvesFromBoards(pairBoards, pairAll),
+        pareto: f.view === "pareto" ? paretoChart(pairLatest) : undefined
+    };
 }
 
 /** Computes everything the page at BASE shows of CAT for F. */
@@ -169,19 +462,23 @@ export function shown(context: Table.Context, cat: Catalog, f: Filter, base: str
     const table = unifiedTable(cat, f, rows, computedBoards);
     const by = f.model === "" ? "model" : f.gpu === "" ? "gpu" : "";
     const showChoices = f.view === "" && by !== "" && f.vramMaxGb > 0;
+    const allowFeatured = lock === "" && f.vramMaxGb === 0 && f.os === "" && f.backend === "" && f.engine === "" && f.q === "";
+    const headline = lock === "" || f.view === "pareto" ? buildHeadline(cat, f, allowFeatured) : undefined;
     return {
         rows: rows.length,
         boards: computedBoards,
         table,
-        pareto: f.view === "pareto" ? paretoChart(rows) : undefined,
+        headline,
+        pareto: f.view === "pareto" ? (headline !== undefined && headline!.pareto !== undefined ? headline!.pareto : paretoChart(rows)) : undefined,
         matrix: f.view === "matrix" ? matrixView(cat, f) : undefined,
         choices: showChoices ? [...choices(rows, by, f, base, lock), ...(by === "model" && f.vramMaxGb > 0 ? fitting(cat, f, rows, base, lock) : [])] : [],
         by,
-        curves: f.model !== "" && f.gpu !== "" ? curves(rows) : undefined,
+        curves: headline !== undefined ? headline!.curves : (f.model !== "" && f.gpu !== "" ? curves(rows) : undefined),
         matches: f.engine !== "" && f.versus !== "" ? matches(computedBoards, f.engine, f.versus) : [],
-        quickPicks: lock === "" ? topPairs(cat, 5) : [],
-        modelOptions: pairModelOptions(cat, f.gpu, f.model),
-        gpuOptions: pairGpuOptions(cat, f.model, f.gpu),
+        quickPicks: lock === "" ? topPairs(cat, 4) : [],
+        modelOptions: pairModelOptions(cat, f),
+        gpuOptions: pairGpuOptions(cat, f),
+        userOptions: pairUserOptions(cat, f),
         link: `${context.origin ?? ""}${filterHref({ f, base, lock })}`
     };
 }
@@ -548,13 +845,39 @@ function chart(title: string, engines: Map<string, Map<i64, RunView>>, counts: V
         if (dots.length === 0) { continue; }
         const run = dots[0].view.run;
         const cleanQuant = run.quant.trim().toLowerCase() === "unknown" ? "" : run.quant.trim();
-        lines.push({ engine: dots[0].view.engine.name, setup: [displayEngineVersion(run.engineVersion), cleanQuant, specDecodingLabel(run.draftMethod) !== "none" ? specDecodingLabel(run.draftMethod) : "", effortWords(run, effort)].filter(word => word !== "").join(", "), gap: "", slot: COLORED.indexOf(slug) + 1, path: dots.map((d, i) => `${i === 0 ? "M" : "L"}${d.x} ${d.y}`).join(" "), dots, labelX: dots[dots.length - 1].x + 10, labelY: dots[dots.length - 1].y });
+        const isOtherHost = computer !== "" && dots.every(d => computerOf(d.view.run) !== computer);
+        lines.push({
+            engine: dots[0].view.engine.name,
+            setup: [displayEngineVersion(run.engineVersion), cleanQuant, specDecodingLabel(run.draftMethod) !== "none" ? specDecodingLabel(run.draftMethod) : "", effortWords(run, effort)].filter(word => word !== "").join(", "),
+            gap: isOtherHost ? "another computer" : "",
+            slot: COLORED.indexOf(slug) + 1,
+            path: dots.map((d, i) => `${i === 0 ? "M" : "L"}${d.x} ${d.y}`).join(" "),
+            dots, labelX: dots[dots.length - 1].x + 10, labelY: dots[dots.length - 1].y
+        });
     }
-    void(computer);
     lines.sort((a: Line, b: Line): bool => a.dots.length !== b.dots.length ? a.dots.length > b.dots.length : a.engine < b.engine);
     lines = lines.slice(0, MOST_LINES).toSorted((a, b) => a.labelY < b.labelY);
+    const minY = TOP + 10;
+    const maxY = BOTTOM - 6;
+    for (const i of range(0, lines.length)) {
+        if (lines[i].labelY < minY) { lines[i].labelY = minY; }
+        if (lines[i].labelY > maxY) { lines[i].labelY = maxY; }
+    }
     for (const i of range(1, lines.length)) {
-        for (const j of range(0, i)) { if (Math.absI64(lines[i].labelX - lines[j].labelX) < 70 && lines[i].labelY < lines[j].labelY + 14) { lines[i].labelY = lines[j].labelY + 14; } }
+        for (const j of range(0, i)) {
+            if (Math.absI64(lines[i].labelX - lines[j].labelX) < 70 && lines[i].labelY < lines[j].labelY + 14) {
+                lines[i].labelY = lines[j].labelY + 14;
+            }
+        }
+    }
+    // Keep end-of-line labels above the X-axis ticks by nudging crowded bottom labels upward.
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+        if (lines[i].labelY > maxY) { lines[i].labelY = maxY; }
+        for (let j = i - 1; j >= 0; j -= 1) {
+            if (Math.absI64(lines[i].labelX - lines[j].labelX) < 70 && lines[j].labelY > lines[i].labelY - 14) {
+                lines[j].labelY = Math.maxI64(minY, lines[i].labelY - 14);
+            }
+        }
     }
     let up: Vec<Tick> = [];
     for (const i of range(0, 5)) { const v = top * f64(i) / 4.0; up.push({ at: y(v), text: i === 0 ? "0" : fmtTpsShort(i64(Math.round(v * 10.0))) }); }
@@ -773,7 +1096,7 @@ export function buildMultiCompare(cat: Catalog, rawModel: string, rawGpu: string
     const gpuFacet = cat.meta.gpus.find(g => g.key === gpuKey);
     return {
         meta: cat.meta,
-        gpuOptions: pairGpuOptions(cat, modelSlug, gpuKey),
+        gpuOptions: pairGpuOptions(cat, { ...entityFilter("", ""), model: modelSlug, gpu: gpuKey }),
         modelSlug,
         modelName: mMeta !== undefined ? mMeta!.name : modelSlug,
         gpuSlug: gpuKey,

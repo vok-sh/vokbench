@@ -133,7 +133,7 @@ function normalizeUserFilter(raw: string): string {
 type FilterWireQuery = {
     q: string; model: string; engine: string; versus: string; gpu: string;
     multi: i64; vram_min: i64; vram_max: i64;
-    os: string; backend: string; quant: string; draft: string; workload: string; concurrency: i64;
+    os: string; backend: string; quant: string; draft: string; workload: string; concurrency: i64; users: string;
     source: string; user: string;
     verified: string; exact: string; versions: string;
     scope: string; track: string; engine_kind: string; sort: string; view: string; all: string;
@@ -143,7 +143,7 @@ type FilterWireQuery = {
 /** Whether Q has a filter of the LLM runs, of today or of an older page (`best`, `view`). */
 export function hasFilter(q: Http.Params): bool {
     const names = [
-        "q", "model", "engine", "versus", "gpu", "multi", "vram_min", "vram_max", "os", "backend", "quant", "draft", "workload", "concurrency", "source", "user",
+        "q", "model", "engine", "versus", "gpu", "multi", "vram_min", "vram_max", "os", "backend", "quant", "draft", "workload", "concurrency", "users", "source", "user",
         "verified", "exact", "versions", "scope", "track", "best", "engine_kind", "sort", "view", "all"
     ];
     return names.some(name => hasQueryKey(q, name));
@@ -153,14 +153,24 @@ export function filterFromQuery(q: Http.Params, db: Data.Db): Filter {
     const raw = Pages.queried<FilterWireQuery>(q, {
         q: "", model: "", engine: "", versus: "", gpu: "",
         multi: 0, vram_min: 0, vram_max: 0,
-        os: "", backend: "", quant: "", draft: "", workload: "", concurrency: 0,
+        os: "", backend: "", quant: "", draft: "", workload: "", concurrency: 0, users: "",
         source: "", user: "",
         verified: "", exact: "", versions: "",
         scope: "", track: "", engine_kind: "", sort: "", view: "", all: "",
         visibility: ""
     });
     const verRaw = raw.versions.trim().toLowerCase();
-    const scopeRaw = raw.scope.trim().toLowerCase();
+    const usersRaw = raw.users.trim().toLowerCase();
+    let scopeRaw = raw.scope.trim().toLowerCase();
+    let concurrency = raw.concurrency > 0 ? raw.concurrency : 0;
+    if (usersRaw !== "") {
+        if (usersRaw === "many" || usersRaw === "batched") { scopeRaw = "batched"; concurrency = 0; }
+        else if (usersRaw === "solo") { scopeRaw = "solo"; concurrency = 0; }
+        else {
+            const parsedUsers = Text.parseI64(usersRaw).valueOr(0);
+            if (parsedUsers > 0) { concurrency = parsedUsers; scopeRaw = ""; }
+        }
+    }
     const trackRaw = raw.track.trim().toLowerCase();
     const ekRaw = raw.engine_kind.trim().toLowerCase();
     const viewRaw = raw.view.trim().toLowerCase();
@@ -191,7 +201,7 @@ export function filterFromQuery(q: Http.Params, db: Data.Db): Filter {
         quant: raw.quant.trim(),
         draft: raw.draft.trim().toLowerCase(),
         workload: raw.workload.trim(),
-        concurrency: raw.concurrency > 0 ? raw.concurrency : 0,
+        concurrency,
         source: raw.source.trim(),
         user: normalizeUserFilter(raw.user),
         verifiedOnly: verStr === "1" || verStr === "true",

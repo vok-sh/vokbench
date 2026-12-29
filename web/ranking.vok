@@ -359,7 +359,14 @@ function sortUnifiedIndices(list: Vec<UnifiedRow>, sort: string): Vec<i64> {
     return idx;
 }
 
-/** Builds ONE unified table from computed boards. Every eligible engine stands in its group in speed order with a place. */
+function measurePriority(m: Measure): i64 {
+    if (m === "all") { return 0; }
+    if (m === "one") { return 1; }
+    if (m === "read") { return 2; }
+    return 3;
+}
+
+/** Builds ONE unified table from computed boards. Many-users (concurrent) groups lead by default, ordered by total tok/s. */
 export function unifiedTable(cat: Catalog, f: Filter, rows: Vec<RunView>, computed: Boards): UnifiedTable {
     void(cat);
     void(rows);
@@ -375,10 +382,24 @@ export function unifiedTable(cat: Catalog, f: Filter, rows: Vec<RunView>, comput
         bOrder.push(i);
     }
     bOrder.sort((ai, bi) => {
+        const ba = allBoards[ai];
+        const bb = allBoards[bi];
+        const ma = measurePriority(ba.measure);
+        const mb = measurePriority(bb.measure);
+        if (ma !== mb) { return ma < mb; }
+        if (ba.measure === "all") {
+            const aMulti = ba.whole > 1;
+            const bMulti = bb.whole > 1;
+            if (aMulti !== bMulti) { return aMulti; }
+            if (ba.whole !== bb.whole) { return ba.whole > bb.whole; }
+            if (ba.users !== bb.users) { return ba.users > bb.users; }
+            if (ba.lead !== bb.lead) { return ba.lead > bb.lead; }
+            return ba.key < bb.key;
+        }
         if (bWlIdx[ai] !== bWlIdx[bi]) { return bWlIdx[ai] < bWlIdx[bi]; }
-        if (allBoards[ai].users !== allBoards[bi].users) { return allBoards[ai].users < allBoards[bi].users; }
-        if (allBoards[ai].whole !== allBoards[bi].whole) { return allBoards[ai].whole > allBoards[bi].whole; }
-        return allBoards[ai].key < allBoards[bi].key;
+        if (ba.users !== bb.users) { return ba.users < bb.users; }
+        if (ba.whole !== bb.whole) { return ba.whole > bb.whole; }
+        return ba.key < bb.key;
     });
 
     for (const bi of bOrder) {
@@ -452,7 +473,56 @@ export function unifiedTable(cat: Catalog, f: Filter, rows: Vec<RunView>, comput
 }
 
 const WIDEST_CACHE = lazyCache<Pair>(1048576);
+const WIDEST_MULTI_CACHE = lazyCache<Pair>(1048576);
 const TOP_PAIRS_CACHE = lazyCache<Vec<QuickPick>>(1048576);
+
+type Coverage = { pair: Pair; day: string; groups: Map<string, Set<string>>; };
+
+/** Features the single-GPU pair with the most head-to-head comparisons at 2–64 users. */
+export function widestMultiPair(cat: Catalog): Pair {
+    const keyStr = `${cat.snapshotId}`;
+    if (cat.isPublicSnapshot) {
+        const hit = openCache(WIDEST_MULTI_CACHE).get(keyStr, cat.snapshotId, Task.now());
+        if (hit !== undefined) { return hit!; }
+    }
+    const store: Option<Cache.Store<Pair>> = cat.isPublicSnapshot ? openCache(WIDEST_MULTI_CACHE) : undefined;
+    const gen = store !== undefined ? store!.generation() : 0;
+    let covered = new Map<string, Coverage>();
+    for (const ir of cat.indexed) {
+        const v = ir.view;
+        const r = v.run;
+        if (v.gap !== "" || ir.superseded || v.hw.gpuCount !== 1 || r.slots > 64 || measureOf(v) !== "all" || r.decodeAggX10 <= 0) { continue; }
+        const key = `${r.modelSlug}|${ir.gpuSlug}`;
+        let coverage: Coverage = covered.get(key) ?? { pair: { model: r.modelSlug, gpu: ir.gpuSlug }, day: "", groups: new Map() };
+        const group = rankingGroupOf(r, ir.gpuSlug, v.hw.gpuCount);
+        let engines = coverage.groups.get(group) ?? new Set<string>();
+        engines.add(r.engineSlug);
+        coverage.groups.set(group, engines);
+        if (r.measuredDay > coverage.day) { coverage.day = r.measuredDay; }
+        covered.set(key, coverage);
+    }
+    let best: Pair = { model: "", gpu: "" };
+    let bestKey = "";
+    let bestDay = "";
+    let bestComparisons: i64 = 0;
+    for (const [key, item] of covered.entries()) {
+        let comparisons: i64 = 0;
+        for (const engines of item.groups.values()) {
+            const n = engines.size();
+            comparisons += n * (n - 1) / 2;
+        }
+        if (comparisons === 0) { continue; }
+        const betterThan = comparisons !== bestComparisons ? comparisons > bestComparisons
+            : item.day !== bestDay ? item.day > bestDay : key < bestKey;
+        if (betterThan) { best = item.pair; bestComparisons = comparisons; bestDay = item.day; bestKey = key; }
+    }
+    if (best.model === "") { best = widestPair(cat); }
+    if (store !== undefined) {
+        const now = Task.now();
+        store!.put(Cache.Entry<Pair>(keyStr, ["rank"], now + SNAPSHOT_TTL_MS, cat.snapshotId, 256, best), now, gen);
+    }
+    return best;
+}
 
 /** Most-measured single-GPU (model, GPU) pair (used as initial selection on `/compare` and `view=matrix`, never forced on `/`). */
 export function widestPair(cat: Catalog): Pair {

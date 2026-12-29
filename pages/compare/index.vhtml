@@ -63,14 +63,17 @@ const data = loadCompare(context, request);
 
 <div if={data !== undefined} class="bench-hub">
     <template const={cmp = data!.cmp}/>
+    <nav class="b-crumbs" aria-label="Breadcrumb">
+        <a href="/llm">LLM</a>{" › "}<span>Compare</span>
+    </nav>
     <header class="lb-head">
         <div class="lb-head-row">
             <div>
-                <h1>Side-by-side comparison</h1>
-                <p class="lb-disclosure">Compare up to four LLM inference engines across every shared workload on one model and GPU, or jump into Databases, Languages, and Web head-to-head suites.</p>
+                <h1>Compare LLM engines</h1>
+                <p class="lb-disclosure">Compare up to four LLM inference engines side by side across every shared workload on one model and GPU.</p>
             </div>
             <div class="lb-head-actions">
-                <a class="ui-button sm" href={`/?model=${Http.encode(cmp.modelSlug)}&gpu=${Http.encode(cmp.gpuSlug)}`} rel="nofollow">Full leaderboard</a>
+                <a class="ui-button sm" href={`/llm?model=${Http.encode(cmp.modelSlug)}&gpu=${Http.encode(cmp.gpuSlug)}`} rel="nofollow">Back to LLM</a>
                 <button type="button" class="ui-button sm lb-copy-url" data-copy-url="" aria-label="Copy comparison link" title="Copy link">Copy link</button>
             </div>
         </div>
@@ -151,20 +154,6 @@ const data = loadCompare(context, request);
                     </tr>
                 </tbody>
             </table>
-        </div>
-    </section>
-
-    <section if={data!.domains.length > 0} class="b-section">
-        <h2>Systems &amp; runtime comparisons</h2>
-        <div class="vb-domain-grid">
-            <a each={d of data!.domains} class="vb-domain-card" href={d.href}>
-                <div class="vb-domain-top">
-                    <strong>{d.title}</strong>
-                    <span class="vb-domain-count mono">{d.suitesCount}</span>
-                </div>
-                <div class="vb-domain-lead">{d.headline}</div>
-                <div class="vb-domain-meta">{d.scope + (d.latestDay !== "" ? " · " + d.latestDay : "")}</div>
-            </a>
         </div>
     </section>
 </div>

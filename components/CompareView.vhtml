@@ -17,8 +17,78 @@ function asTint(tone: string): BenchKit.Tint {
     if (tone === "worse") { return "worse"; }
     return "";
 }
-function areaTabs(p: AreaPage): Vec<BenchKit.Tab> {
-    return p.tabs.map((t): BenchKit.Tab => ({ key: t.slug, href: t.href, label: t.title }));
+function areaDisplayName(area: string): string {
+    if (area === "databases") { return "Databases"; }
+    if (area === "languages") { return "Languages"; }
+    if (area === "web") { return "Web"; }
+    return area;
+}
+function areaQuestion(area: string): string {
+    if (area === "databases") { return "How fast are embedded and analytical databases?"; }
+    if (area === "languages") { return "How fast do compiled and scripting languages run?"; }
+    if (area === "web") { return "How fast are HTTP servers and web frameworks?"; }
+    return "";
+}
+type BarItem = { name: string; version: string; valueText: string; pct: i64; isBest: bool; };
+function summaryBars(p: AreaPage): Vec<BarItem> {
+    if (p.summaryRows.length < 2 || p.summaryHeads.length === 0) { return []; }
+    const head0 = p.summaryHeads[0];
+    const higherBetter = head0.includes("req/s") || head0.includes("tps") || head0.includes("ops/s") || head0.includes("Wins");
+    let rawVals: Vec<f64> = [];
+    for (const row of p.summaryRows) {
+        const txt = row.cells.length > 0 ? row.cells[0].text : "";
+        const num = parseLeadingNumber(txt);
+        rawVals.push(num);
+    }
+    let bestVal = 0.0;
+    for (const v of rawVals) {
+        if (v <= 0.0) { continue; }
+        if (bestVal === 0.0 || (higherBetter ? v > bestVal : v < bestVal)) { bestVal = v; }
+    }
+    if (bestVal <= 0.0) { return []; }
+    let out: Vec<BarItem> = [];
+    for (const [i, row] of p.summaryRows.entries()) {
+        const v = rawVals[i];
+        const txt = row.cells.length > 0 ? row.cells[0].text : "";
+        if (v <= 0.0 || txt === "" || txt === "not ranked") { continue; }
+        const ratio = higherBetter ? (v / bestVal) : (bestVal / v);
+        const pct = Math.maxI64(6, Math.minI64(100, i64(Math.round(ratio * 100.0))));
+        out.push({ name: row.name, version: row.version, valueText: txt, pct, isBest: i === 0 });
+    }
+    return out;
+}
+function parseLeadingNumber(raw: string): f64 {
+    let buf = "";
+    let seenDot = false;
+    for (const i of range(0, raw.byteLength)) {
+        const b = raw.byteAt(i);
+        if (b >= 48 && b <= 57) { buf = `${buf}${raw.byteSlice(i, i + 1)}`; }
+        else if (b === 44) { continue; } // comma
+        else if (b === 46 && !seenDot) { seenDot = true; buf = `${buf}.`; }
+        else if (buf !== "") { break; }
+    }
+    if (buf === "") { return 0.0; }
+    let mult = 1.0;
+    if (raw.includes("K") || raw.includes("k")) { mult = 1000.0; }
+    else if (raw.includes("M")) { mult = 1000000.0; }
+    const parts = buf.split(".");
+    const whole = parseI64Digits(parts[0]);
+    let frac = 0.0;
+    if (parts.length > 1 && parts[1] !== "") {
+        const fInt = parseI64Digits(parts[1]);
+        let div = 1.0;
+        for (const _ of range(0, parts[1].byteLength)) { div = div * 10.0; }
+        frac = f64(fInt) / div;
+    }
+    return (f64(whole) + frac) * mult;
+}
+function parseI64Digits(s: string): i64 {
+    let n: i64 = 0;
+    for (const i of range(0, s.byteLength)) {
+        const b = s.byteAt(i);
+        if (b >= 48 && b <= 57) { n = n * 10 + i64(b - 48); }
+    }
+    return n;
 }
 function switchTabs(p: AreaPage): Vec<BenchKit.Tab> {
     return p.switches.map((s): BenchKit.Tab => ({ key: s.label, href: s.href, label: s.label }));
@@ -261,35 +331,63 @@ function lineTitle(row: ItemRow): string { return row.unit === "" ? row.title : 
 
 <template fn="areaPage(p: AreaPage)" export>
     <template const={takeaway = suiteTakeaway(p)}/>
+    <template const={bars = summaryBars(p)}/>
     <div class="bench-hub">
+        <nav class="b-crumbs" aria-label="Breadcrumb">
+            <a href="/">Overview</a>{" › "}<span>{areaDisplayName(p.area)}</span>
+        </nav>
         <header class="lb-head vb-suite-head">
             <div class="lb-head-row">
                 <div>
                     <h1>{p.title}</h1>
-                    <div class="vb-meta-strip">
-                        <span class="b-pill b-src-internal">Measured by us</span>{" "}
-                        <span if={p.machineLabel !== ""} class="vb-meta-chip">{p.machineLabel}</span>{" "}
-                        <span if={p.versionNote !== ""} class="vb-meta-chip">{p.versionNote}</span>{" "}
-                        <template each={part of setupParts(p.setup).slice(1)}><span class="vb-meta-chip">{part}</span>{" "}</template>
-                    </div>
+                    <p if={areaQuestion(p.area) !== ""} class="lb-disclosure">{areaQuestion(p.area)}</p>
                 </div>
-                <div class="lb-head-actions">
-                    <a class="ui-button sm" href="/methodology#comparisons">Methodology</a>
-                    <a class="ui-button sm" href="/submit#systems">Submit / Run</a>
+                <div if={p.tabs.length > 1} class="vb-suite-picker">
+                    <label class="vb-suite-label">
+                        <span>Suite</span>
+                        <select data-nav-select="" aria-label={areaDisplayName(p.area) + " benchmark suite"}>
+                            <option each={t of p.tabs} value={t.href} selected={t.slug === p.slug}>{t.title}</option>
+                        </select>
+                    </label>
+                    <noscript>
+                        <nav class="vb-suite-noscript" aria-label="Benchmark suites">
+                            <a each={t of p.tabs} href={t.href}>{t.title}</a>
+                        </nav>
+                    </noscript>
                 </div>
+            </div>
+            <div class="vb-meta-strip">
+                <span class="lb-src-txt lb-src-us">Measured by us</span>
+                <span if={p.machineLabel !== ""} class="vb-meta-chip">{p.machineLabel}</span>
+                <span if={p.versionNote !== ""} class="vb-meta-chip">{p.versionNote}</span>
+                <template each={part of setupParts(p.setup).slice(1)}><span class="vb-meta-chip">{part}</span></template>
             </div>
             <div if={takeaway !== ""} class="vb-takeaway">
                 <strong>{takeaway}</strong>
                 <span if={p.headlineLimit !== ""} class="vb-takeaway-limit">{" Limits: " + p.headlineLimit}</span>
             </div>
-            <details if={p.command !== ""} class="vb-repro-top">
-                <summary class="ui-button sm">Reproduce command</summary>
-                <div class="vb-repro-panel">
-                    <p if={p.repeatNote !== ""} class="hint">{p.repeatNote}</p>
-                    <div class="lb-drawer-cmd"><code class="mono">{p.command}</code><button type="button" class="ui-button sm lb-copy-inline" data-copy-prev="">Copy</button></div>
-                </div>
-            </details>
         </header>
+
+        <section if={bars.length >= 2} class="vb-area-chart ui-card" aria-label={p.title + " summary chart"}>
+            <div class="in">
+                <div class="vb-area-chart-head">
+                    <h2>{p.summaryHeads.length > 0 ? p.summaryHeads[0] : "Headline comparison"}</h2>
+                    <span class="small muted">Longer bar = faster</span>
+                </div>
+                <div class="vb-hbar-list">
+                    <div each={b of bars} class="vb-hbar-row">
+                        <div class="vb-hbar-lbl">
+                            <strong class={b.isBest ? "lb-best" : ""}>{b.name}</strong>
+                            <span if={b.version !== ""} class="mono small muted">{b.version}</span>
+                        </div>
+                        <div class="vb-hbar-track" aria-hidden="true">
+                            <i class={b.isBest ? "vb-hbar-fill best" : "vb-hbar-fill"} style={`--fill: ${b.pct}%`}></i>
+                        </div>
+                        <span class={b.isBest ? "vb-hbar-val mono lb-best" : "vb-hbar-val mono"}>{b.valueText}</span>
+                    </div>
+                </div>
+            </div>
+        </section>
 
         <div if={p.switches.length > 0 || p.expandAllHref !== ""} class="lb-matrix-head">
             <template if={p.switches.length > 0}>{BenchKit.switchBar(switchTabs(p), activeSwitchKey(p), p.switchLabel)}</template>
@@ -338,13 +436,13 @@ function lineTitle(row: ItemRow): string { return row.unit === "" ? row.title : 
         </section>
 
         <section class="c-part">
-            <h2>Methodology &amp; caveats</h2>
+            <h2>How we measured &amp; caveats</h2>
             <ul><li each={note of p.notes}>{note}</li></ul>
-            <p class="hint"><a href="/methodology">Full methodology &amp; ranking rules →</a></p>
+            <p class="hint"><a href="/how-we-measure#comparisons">How we measure →</a>{" · "}<a href="/submit#systems">Submit a run →</a></p>
             <details if={p.command !== ""} class="c-command">
                 <summary>Repeat command</summary>
                 <p if={p.repeatNote !== ""} class="hint">{p.repeatNote}</p>
-                <pre class="ui-code c-code"><code>{p.command}</code></pre>
+                <div class="lb-drawer-cmd"><code class="mono">{p.command}</code><button type="button" class="ui-button sm lb-copy-inline" data-copy-prev="">Copy</button></div>
             </details>
         </section>
 

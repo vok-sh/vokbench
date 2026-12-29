@@ -6,81 +6,21 @@ import {entityHref} from "../web/catalog_query.vok";
 import {NavLink} from "../web/comparisons.vok";
 
 prop activeNav: string;
-prop activeSub: string;
-prop reqPath: string;
 prop user: Option<User>;
 prop isAdmin: bool;
 prop isMaker: bool;
-/** Published comparison areas from Comparisons.menu (Languages, Databases, Web). */
-prop compared: Vec<NavLink>;
-/** Domain-level sub-navigation links for Row 2 on Databases, Languages, Web, and future areas. */
-prop domainSubs: Vec<NavLink>;
 
-/** Level 1 primary domain links driven by one list: AI & LLM first, then every published domain, plus Compare. */
-function areaLinks(compared: Vec<NavLink>): Vec<NavLink> {
-    let links: Vec<NavLink> = [{ key: "llm", href: "/", title: "AI & LLM" }];
-    for (const c of compared) {
-        if (c.key !== "llm") { links.push(c); }
-    }
-    links.push({ key: "compare", href: "/compare", title: "Compare" });
-    return links;
-}
-
-function queryVal(path: string, name: string): string {
-    const qStart = path.indexOf("?");
-    if (qStart < 0) { return ""; }
-    const rawQ = path.byteSlice(qStart + 1, path.byteLength);
-    for (const pair of rawQ.split("&")) {
-        const eq = pair.indexOf("=");
-        if (eq <= 0) { continue; }
-        if (pair.byteSlice(0, eq) === name) { return pair.byteSlice(eq + 1, pair.byteLength); }
-    }
-    return "";
-}
-
-/** Preserves model/gpu/quant/draft query context when switching between Leaderboard, Throughput vs latency, and GPU × engine. */
-function llmSubHref(reqPath: string, view: string): string {
-    const model = queryVal(reqPath, "model");
-    const gpu = queryVal(reqPath, "gpu");
-    const quant = queryVal(reqPath, "quant");
-    const draft = queryVal(reqPath, "draft");
-    let parts: Vec<string> = [];
-    if (view !== "") { parts.push(`view=${view}`); }
-    if (model !== "" && model !== "all") { parts.push(`model=${model}`); }
-    if (view !== "matrix" && gpu !== "" && gpu !== "all") { parts.push(`gpu=${gpu}`); }
-    if (quant !== "") { parts.push(`quant=${quant}`); }
-    if (draft !== "") { parts.push(`draft=${draft}`); }
-    return parts.length === 0 ? "/" : `/?${parts.join("&")}`;
-}
-
-/** Level 2 navigation links shown on LLM pages. */
-function llmSubLinks(reqPath: string): Vec<NavLink> {
+/** Four benchmark areas, always in one calm top row. */
+function areaLinks(): Vec<NavLink> {
     return [
-        { key: "leaderboard", href: llmSubHref(reqPath, ""), title: "Leaderboard" },
-        { key: "pareto", href: llmSubHref(reqPath, "pareto"), title: "Throughput vs latency" },
-        { key: "matrix", href: llmSubHref(reqPath, "matrix"), title: "GPU × engine" },
-        { key: "models", href: "/models", title: "Models" },
-        { key: "engines", href: "/engines", title: "Engines" },
-        { key: "gpus", href: "/gpus", title: "GPUs" },
-        { key: "users", href: "/users", title: "Contributors" }
+        { key: "llm", href: "/llm", title: "LLM" },
+        { key: "databases", href: "/databases", title: "Databases" },
+        { key: "languages", href: "/languages", title: "Languages" },
+        { key: "web", href: "/web", title: "Web" }
     ];
 }
 
-function row2Links(activeNav: string, reqPath: string, domainSubs: Vec<NavLink>): Vec<NavLink> {
-    if (activeNav === "llm") { return llmSubLinks(reqPath); }
-    return domainSubs;
-}
-
-function row2AriaLabel(activeNav: string): string {
-    if (activeNav === "llm") { return "AI and LLM benchmark views"; }
-    if (activeNav === "databases") { return "Database benchmark suites"; }
-    if (activeNav === "languages") { return "Language and runtime benchmark suites"; }
-    if (activeNav === "web") { return "Web server and framework suites"; }
-    return "Domain views";
-}
-
 function navClass(active: string, name: string): string { return active === name ? "gb-link active" : "gb-link"; }
-function subClass(active: string, name: string): string { return active === name ? "gb-sublink active" : "gb-sublink"; }
 
 function formatStars(n: i64): string {
     if (n >= 10000) { return `${n / 1000}k`; }
@@ -93,70 +33,35 @@ function formatStars(n: i64): string {
 
 export function activeNavForPath(path: string): string {
     const clean = path.split("?")[0];
-    if (clean === "/compare") { return "compare"; }
-    if (clean.startsWith("/compare/")) { return clean.withoutPrefix("/compare/").split("/")[0]; }
-    if (clean.startsWith("/databases")) { return "databases"; }
-    if (clean.startsWith("/languages")) { return "languages"; }
-    if (clean.startsWith("/web")) { return "web"; }
-    if (clean.startsWith("/methodology")) { return "methodology"; }
+    if (clean === "/") { return "overview"; }
+    if (clean.startsWith("/databases") || clean === "/compare/databases") { return "databases"; }
+    if (clean.startsWith("/languages") || clean === "/compare/languages") { return "languages"; }
+    if (clean.startsWith("/web") || clean === "/compare/web") { return "web"; }
+    if (clean.startsWith("/how-we-measure") || clean.startsWith("/methodology")) { return "how-we-measure"; }
     if (clean.startsWith("/submit") || clean.startsWith("/auth/")) { return "submit"; }
     if (clean.startsWith("/history")) { return "history"; }
     if (clean.startsWith("/moderate")) { return "moderate"; }
-    if (clean === "/" || ["/llm", "/runs", "/models", "/engines", "/gpus", "/users"].some(start => clean.startsWith(start))) { return "llm"; }
-    const seg = clean.withoutPrefix("/").split("/")[0];
-    return seg;
-}
-
-export function activeSubForPath(path: string): string {
-    const clean = path.split("?")[0];
-    if (clean.startsWith("/models")) { return "models"; }
-    if (clean.startsWith("/engines")) { return "engines"; }
-    if (clean.startsWith("/gpus")) { return "gpus"; }
     if (clean.startsWith("/users")) { return "users"; }
-    if (clean.startsWith("/runs")) { return "leaderboard"; }
-    if (clean === "/databases") { return "clickbench"; }
-    if (clean.startsWith("/databases/")) { return clean.withoutPrefix("/databases/").split("/")[0]; }
-    if (clean === "/languages") { return "langarena"; }
-    if (clean.startsWith("/languages/")) { return clean.withoutPrefix("/languages/").split("/")[0]; }
-    if (clean === "/web") { return "http"; }
-    if (clean.startsWith("/web/")) { return clean.withoutPrefix("/web/").split("/")[0]; }
-    if (clean === "/" || clean === "/llm") {
-        const v = queryVal(path, "view");
-        if (v === "pareto") { return "pareto"; }
-        if (v === "matrix") { return "matrix"; }
-        return "leaderboard";
-    }
-    return "";
+    if (["/llm", "/runs", "/models", "/engines", "/gpus", "/compare"].some(start => clean.startsWith(start))) { return "llm"; }
+    return clean.withoutPrefix("/").split("/")[0];
 }
 </script>
 
     <header class="gb-nav">
         <div class="gb-nav-in">
             <div class="gb-nav-top">
-                <a class="gb-brand" href="/" aria-label="VokBench Home">
+                <a class="gb-brand" href="/" aria-label="VokBench Overview">
                     <img class="gb-logo-img gb-logo-light" src="/assets/logo-light.svg" alt="VokBench" width="136" height="20"/>
                     <img class="gb-logo-img gb-logo-dark" src="/assets/logo-dark.svg" alt="VokBench" width="136" height="20"/>
                 </a>
                 <nav class="gb-links" aria-label="Primary navigation">
-                    <a each={link of areaLinks(compared)} class={navClass(activeNav, link.key)} aria-current={activeNav === link.key ? "page" : "false"} href={link.href}>{link.title}</a>
+                    <a each={link of areaLinks()} class={navClass(activeNav, link.key)} aria-current={activeNav === link.key ? "page" : "false"} href={link.href}>{link.title}</a>
                 </nav>
                 <div class="gb-nav-right">
-                    <a class={navClass(activeNav, "submit") + " gb-util-link"} aria-current={activeNav === "submit" ? "page" : "false"} href="/submit">Submit</a>
-                    <a class={navClass(activeNav, "methodology") + " gb-util-link"} aria-current={activeNav === "methodology" ? "page" : "false"} href="/methodology">Methodology</a>
+                    <a class={navClass(activeNav, "how-we-measure") + " gb-util-link"} aria-current={activeNav === "how-we-measure" ? "page" : "false"} href="/how-we-measure">How we measure</a>
+                    <a class={navClass(activeNav, "submit") + " gb-util-link"} aria-current={activeNav === "submit" ? "page" : "false"} href="/submit">Submit a run</a>
                     <a if={isMaker} class={navClass(activeNav, "history") + " gb-util-link"} aria-current={activeNav === "history" ? "page" : "false"} href="/history">History</a>
                     <a if={isAdmin} class={navClass(activeNav, "moderate") + " gb-util-link"} aria-current={activeNav === "moderate" ? "page" : "false"} href="/moderate">Moderate</a>
-                    <a class="gb-star-badge" href="https://github.com/vok-sh/vokbench" target="_blank" rel="noopener" aria-label="Star vok-sh/vokbench on GitHub" title="Star vok-sh/vokbench on GitHub">
-                        <span class="gb-star-main">
-                            <svg class="gb-gh-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
-                            <svg class="gb-star-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 .25a.75.75 0 01.673.418l1.882 3.815 4.21.612a.75.75 0 01.416 1.279l-3.046 2.97.719 4.192a.75.75 0 01-1.088.791L8 12.347l-3.766 1.98a.75.75 0 01-1.088-.79l.72-4.194L.818 6.374a.75.75 0 01.416-1.28l4.21-.611L7.327.668A8.013 8.013 0 018 .25z"/></svg>
-                            <span class="gb-hide-xxs">GitHub</span>
-                        </span>
-                        <span if={repoStars() >= 100} class="gb-star-count">{formatStars(repoStars())}</span>
-                    </a>
-                    <button type="button" class="gb-theme-btn" data-theme-toggle="" aria-label="Toggle light or dark theme">
-                        <span class="t-dark">Dark</span>
-                        <span class="t-light">Light</span>
-                    </button>
                     <div if={user !== undefined} class="gb-user-chip">
                         <img if={user!.avatarUrl !== ""} class="gb-avatar" src={user!.avatarUrl} alt={user!.login} width="20" height="20"/>
                         <a href={entityHref("user", user!.login)} title="Your contributor page">{"@" + user!.login}</a>
@@ -179,28 +84,17 @@ export function activeSubForPath(path: string): string {
                     <button type="button" class="gb-menu-close" popovertarget="gb-mobile-menu" popovertargetaction="hide" aria-label="Close menu">✕</button>
                 </div>
                 <nav class="gb-drawer-links" aria-label="Mobile navigation">
-                    <a each={link of areaLinks(compared)} class={navClass(activeNav, link.key)} href={link.href}>{link.title}</a>
-                    <a class={navClass(activeNav, "submit")} href="/submit">Submit</a>
-                    <a class={navClass(activeNav, "methodology")} href="/methodology">Methodology</a>
+                    <a class={navClass(activeNav, "overview")} href="/">Overview</a>
+                    <a each={link of areaLinks()} class={navClass(activeNav, link.key)} href={link.href}>{link.title}</a>
+                    <a class={navClass(activeNav, "how-we-measure")} href="/how-we-measure">How we measure</a>
+                    <a class={navClass(activeNav, "submit")} href="/submit">Submit a run</a>
                     <a if={isMaker} class={navClass(activeNav, "history")} href="/history">History</a>
                     <a if={isAdmin} class={navClass(activeNav, "moderate")} href="/moderate">Moderate</a>
                 </nav>
                 <div class="gb-drawer-ext">
-                    <a href="/models">Models</a>
-                    <a href="/engines">Engines</a>
-                    <a href="/gpus">GPUs</a>
-                    <a href="/users">Contributors</a>
                     <a href="https://vok.sh" target="_blank" rel="noopener">vok.sh ↗</a>
-                    <a href="https://github.com/vok-sh/vok" target="_blank" rel="noopener">github.com/vok-sh/vok ↗</a>
-                    <a href="https://github.com/vok-sh/vokbench" target="_blank" rel="noopener">github.com/vok-sh/vokbench ↗</a>
                 </div>
             </div>
-        </div>
-        <template const={subItems = row2Links(activeNav, reqPath, domainSubs)}/>
-        <div if={subItems.length > 0} class="gb-subnav-wrap">
-            <nav class="gb-subnav" aria-label={row2AriaLabel(activeNav)}>
-                <a each={link of subItems} class={subClass(activeSub, link.key)} aria-current={activeSub === link.key ? "page" : "false"} href={link.href} rel={link.href.includes("?") ? "nofollow" : ""}>{link.title}</a>
-            </nav>
         </div>
     </header>
     <main class="gb-main" data-nav="">
@@ -209,15 +103,24 @@ export function activeSubForPath(path: string): string {
     <bench-analytics></bench-analytics>
     <footer class="gb-footer">
         <div class="gb-footer-in">
-            <p class="gb-footer-copy"><strong>VokBench</strong> · Open multi-domain benchmark archive (Apache-2.0), maintained by the makers of <a href="https://vok.sh">Vok</a>; Vok is measured alongside peer systems on identical rules.</p>
+            <p class="gb-footer-copy"><strong>VokBench</strong> · Open benchmark archive (Apache-2.0), run by the makers of <a href="https://vok.sh">Vok</a>; Vok is measured alongside peer systems on identical rules.</p>
             <div class="gb-footer-links">
-                <a href="/compare">Compare</a>
-                <a href="/methodology#api">API</a>
-                <a href="/methodology">Methodology</a>
                 <a href="/users">Contributors</a>
+                <a href="/how-we-measure">How we measure</a>
+                <a href="/how-we-measure#api">API</a>
+                <a class="gb-star-badge" href="https://github.com/vok-sh/vokbench" target="_blank" rel="noopener" aria-label="Star vok-sh/vokbench on GitHub" title="Star vok-sh/vokbench on GitHub">
+                    <span class="gb-star-main">
+                        <svg class="gb-gh-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+                        <span>GitHub</span>
+                    </span>
+                    <span if={repoStars() >= 100} class="gb-star-count">{formatStars(repoStars())}</span>
+                </a>
                 <a href="https://vok.sh" target="_blank" rel="noopener">vok.sh ↗</a>
                 <a href="https://github.com/vok-sh/vok" target="_blank" rel="noopener">github.com/vok-sh/vok ↗</a>
-                <a href="https://github.com/vok-sh/vokbench" target="_blank" rel="noopener">github.com/vok-sh/vokbench</a>
+                <button type="button" class="gb-theme-btn" data-theme-toggle="" aria-label="Toggle light or dark theme">
+                    <span class="t-dark">Dark</span>
+                    <span class="t-light">Light</span>
+                </button>
             </div>
         </div>
     </footer>

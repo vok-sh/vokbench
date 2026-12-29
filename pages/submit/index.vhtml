@@ -62,16 +62,19 @@ const tokens = activeTokens(engTbl.context, user, pid);
 const shownNotice = notice !== "" ? notice : initialNotice;
 </script>
 
-<title>Submit · VokBench</title>
+<title>Submit a run · VokBench</title>
 <div class="bench-hub">
+    <nav class="b-crumbs" aria-label="Breadcrumb">
+        <a href="/">Overview</a>{" › "}<span>Submit a run</span>
+    </nav>
     <section class="b-hero">
         <div class="b-hero-top">
             <div>
-                <h1>Submit a benchmark run</h1>
+                <h1>Submit a run</h1>
                 <p class="b-lede">No manual number entry. <code>vok bench</code> measures your OpenAI-compatible LLM server or systems suite, verifies dynamic correctness gates, and submits signed telemetry under your GitHub handle.</p>
             </div>
             <div class="b-hero-actions">
-                <a class="ui-button sm" href="/methodology">Methodology</a>
+                <a class="ui-button sm" href="/how-we-measure">How we measure</a>
                 <a class="ui-button sm" href="#systems">Systems suites</a>
                 <a if={user !== undefined} class="ui-button sm" href={Catalog.entityHref("user", user!.login)}>My runs</a>
             </div>

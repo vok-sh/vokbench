@@ -148,10 +148,51 @@ class BenchAnalytics extends HTMLElement {
           }
         });
       };
+      // Navigate when a suite chooser <select data-nav-select> changes.
       document.addEventListener("change", (e) => {
         const el = e.target;
+        if (el && el.hasAttribute && el.hasAttribute("data-nav-select") && el.value) {
+          window.location.assign(el.value);
+          return;
+        }
+        if (el && el.hasAttribute && el.hasAttribute("data-compare-eng")) {
+          syncCompareBar();
+          return;
+        }
         if (el && el.hasAttribute && el.hasAttribute("data-send") && el.form) stripEmpty(el.form);
       }, true);
+      const syncCompareBar = () => {
+        const checked = [...document.querySelectorAll("input.lb-cmp-chk:checked")];
+        const engines = [];
+        let model = "";
+        let gpu = "";
+        for (const ch of checked) {
+          const eng = ch.getAttribute("data-compare-eng") || "";
+          if (eng && !engines.includes(eng) && engines.length < 4) { engines.push(eng); }
+          if (!model) { model = ch.getAttribute("data-compare-model") || ""; }
+          if (!gpu) { gpu = ch.getAttribute("data-compare-gpu") || ""; }
+        }
+        for (const btn of document.querySelectorAll("[data-compare-go]")) {
+          if (engines.length >= 2) {
+            btn.hidden = false;
+            btn.textContent = "Compare (" + engines.length + ")";
+            const q = new URLSearchParams();
+            if (model) q.set("model", model);
+            if (gpu) q.set("gpu", gpu);
+            q.set("engines", engines.join(","));
+            btn.setAttribute("data-compare-href", "/compare?" + q.toString());
+          } else {
+            btn.hidden = true;
+          }
+        }
+      };
+      document.addEventListener("click", (e) => {
+        const cmpBtn = e.target && e.target.closest ? e.target.closest("[data-compare-go]") : null;
+        if (cmpBtn) {
+          const href = cmpBtn.getAttribute("data-compare-href");
+          if (href) window.location.assign(href);
+        }
+      });
       document.addEventListener("submit", (e) => {
         const form = e.target;
         if (form && form.classList && form.classList.contains("lb-filters")) stripEmpty(form);

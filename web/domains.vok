@@ -1,22 +1,24 @@
 // SPDX-FileCopyrightText: 2026 Giz Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// Central domain-agnostic registry for VokBench's multi-domain benchmark institution.
-// Powers the unified two-tier navigation, home multi-domain hub strip, and /compare directory
-// so new fields (Storage, Agents, Media, SDK, etc.) plug in cleanly in one place.
+// Central domain registry for the `/` Overview page cards (LLM, Databases, Languages, Web).
+// Each card states the question, the live leader, the number, by how much, and also where Vok is not first.
 import * as Text from "vok/text";
 import * as Table from "@vok/app/table";
 import * as Catalog from "./catalog_query.vok";
+import * as Answers from "./answers.vok";
 import * as Comparisons from "./comparisons.vok";
 
 export type DomainSummary = {
     key: string;
     title: string;
     shortTitle: string;
+    question: string;
     href: string;
     suitesCount: string;
     scope: string;
     headline: string;
+    secondLine: string;
     latestDay: string;
     subLinks: Vec<Comparisons.NavLink>;
 };
@@ -29,56 +31,55 @@ function latestCatalogDay(cat: Catalog.Catalog): string {
     return best;
 }
 
-/** Builds domain-specific sub-navigation links for Row 2 of the unified institutional header. */
-export function subLinksForArea(
-    activeNav: string, reqPath: string, llmSubLinks: Vec<Comparisons.NavLink>, held: Comparisons.Held
-): Vec<Comparisons.NavLink> {
-    if (activeNav === "llm") { return llmSubLinks; }
-    if (activeNav === "databases") {
-        const db = Comparisons.databaseView(held, "clickbench", "");
-        if (db !== undefined) {
-            return db!.tabs.map((t): Comparisons.NavLink => ({ key: t.slug, href: t.href, title: t.title }));
+function pairLeaderSummary(p: Comparisons.AreaPage, prefix: string): string {
+    if (p.summaryRows.length === 0) { return ""; }
+    const lead = p.summaryRows[0];
+    const leadVal = lead.cells.length > 0 ? lead.cells[0].text : "";
+    if (leadVal === "") { return ""; }
+    if (p.summaryRows.length > 1) {
+        const next = p.summaryRows[1];
+        const nextVal = next.cells.length > 0 ? next.cells[0].text : "";
+        if (nextVal !== "" && nextVal !== "not ranked") {
+            return `${prefix}: ${lead.name} ${leadVal} (vs ${next.name} ${nextVal})`;
         }
-        return [];
     }
-    if (activeNav === "languages") {
-        const lang = Comparisons.languageView(held, "langarena", "", "");
-        if (lang !== undefined) {
-            return lang!.tabs.map((t): Comparisons.NavLink => ({ key: t.slug, href: t.href, title: t.title }));
-        }
-        return [];
-    }
-    if (activeNav === "web") {
-        const w = Comparisons.webView(held, "");
-        if (w !== undefined) {
-            return w!.tabs.map((t): Comparisons.NavLink => ({ key: t.slug, href: t.href, title: t.title }));
-        }
-        return [];
-    }
-    void(reqPath);
-    return [];
+    return `${prefix}: ${lead.name} ${leadVal}`;
 }
 
-/** Neutral, live-computed domain cards for the multi-domain overview strip on `/` and `/compare`.
- * Always surfaces the actual measured leader for each domain — whether Vok or a peer system. */
+/** Neutral, live-computed overview cards shown ONLY on `/`.
+ * Always states the question, leader, number, margin, and explicitly shows where Vok is not first. */
 export function domainSummaries(context: Table.Context, cat: Catalog.Catalog): Vec<DomainSummary> {
     let out: Vec<DomainSummary> = [];
     const meta = cat.meta;
     const llmDay = latestCatalogDay(cat);
+    const hl = Answers.buildHeadline(cat, Catalog.entityFilter("", ""), true);
+    let llmLead = `${Text.grouped(meta.latestRuns)} current runs across ${Text.grouped(meta.engines.length)} engines`;
+    let llmSecond = "";
+    if (hl !== undefined) {
+        const pairTag = `${hl!.modelName} · ${hl!.gpuLabel}`;
+        if (hl!.many !== undefined) {
+            const m = hl!.many!;
+            const margin = m.margin !== "" ? ` (${m.margin.split(" · ")[0]})` : "";
+            llmLead = `${m.heading}, ${pairTag}: ${m.engine} ${m.value} ${m.unit}${margin}`;
+        }
+        if (hl!.solo !== undefined) {
+            const s = hl!.solo!;
+            const vokTail = s.vokNote !== "" ? ` · ${s.vokNote}` : (s.margin !== "" ? ` (${s.margin.split(" · ")[0]})` : "");
+            llmSecond = `${s.heading}: ${s.engine} ${s.value} ${s.unit}${vokTail}`;
+        }
+    }
     out.push({
         key: "llm",
-        title: "AI & LLM Inference",
-        shortTitle: "AI & LLM",
-        href: "/",
-        suitesCount: `${Text.grouped(meta.latestRuns)} current runs`,
+        title: "LLM",
+        shortTitle: "LLM",
+        question: "How fast do LLM engines run on your GPU?",
+        href: "/llm",
+        suitesCount: `${Text.grouped(meta.latestRuns)} runs`,
         scope: `${Text.grouped(meta.models.length)} models · ${Text.grouped(meta.gpus.length)} GPUs · ${Text.grouped(meta.engines.length)} engines`,
-        headline: `${Text.grouped(meta.totalRuns)} total incl. older · ${Text.grouped(meta.verifiedRuns)} verified`,
+        headline: llmLead,
+        secondLine: llmSecond,
         latestDay: llmDay,
-        subLinks: [
-            { key: "leaderboard", href: "/", title: "Leaderboard" },
-            { key: "pareto", href: "/?view=pareto", title: "Throughput vs latency" },
-            { key: "matrix", href: "/?view=matrix", title: "GPU × engine" }
-        ]
+        subLinks: []
     });
 
     let held: Comparisons.Held = new Map();
@@ -86,21 +87,21 @@ export function domainSummaries(context: Table.Context, cat: Catalog.Catalog): V
 
     const db = Comparisons.databaseView(held, "clickbench", "");
     if (db !== undefined) {
-        const leader = db!.summaryRows.length > 0 ? db!.summaryRows[0] : undefined;
-        const leaderTxt = leader !== undefined && leader!.cells.length > 0
-            ? `ClickBench (10M, 2 DBs): ${leader!.name} ${leader!.cells[0].text}`
-            : "Analytical & transactional suites";
+        const leadTxt = pairLeaderSummary(db!, "ClickBench (10M, 2 DBs)");
         const pg = Comparisons.databaseView(held, "pgbench", "");
-        const pgLeader = pg !== undefined && pg!.summaryRows.length > 0 ? pg!.summaryRows[0].name : "";
-        const headline = pgLeader !== "" ? `${leaderTxt} · OLTP (2 DBs): ${pgLeader}` : leaderTxt;
+        const tpch = Comparisons.databaseView(held, "tpch", "");
+        const second = pg !== undefined ? pairLeaderSummary(pg!, "OLTP (2 DBs)")
+            : (tpch !== undefined ? pairLeaderSummary(tpch!, "TPC-H SF10") : "");
         out.push({
             key: "databases",
             title: "Databases",
             shortTitle: "Databases",
-            href: "/databases/clickbench",
+            question: "How fast are embedded and analytical databases?",
+            href: "/databases",
             suitesCount: `${db!.tabs.length} suites`,
             scope: "ClickBench, TPC-H, SSB, OLAP, Records, KV, Search, OLTP",
-            headline,
+            headline: leadTxt !== "" ? leadTxt : "Analytical & transactional suites",
+            secondLine: second,
             latestDay: extractDay(db!.setup),
             subLinks: db!.tabs.map((t): Comparisons.NavLink => ({ key: t.slug, href: t.href, title: t.title }))
         });
@@ -108,21 +109,19 @@ export function domainSummaries(context: Table.Context, cat: Catalog.Catalog): V
 
     const lang = Comparisons.languageView(held, "langarena", "", "");
     if (lang !== undefined) {
-        const leader = lang!.summaryRows.length > 0 ? lang!.summaryRows[0] : undefined;
+        const leadTxt = pairLeaderSummary(lang!, "LangArena (4 langs, Vok ports)");
         const tasks = Comparisons.languageView(held, "tasks", "", "");
-        const taskLeader = tasks !== undefined && tasks!.summaryRows.length > 0 ? tasks!.summaryRows[0].name : "";
-        const laTxt = leader !== undefined && leader!.cells.length > 0
-            ? `LangArena (4 langs, Vok ports): ${leader!.name} ${leader!.cells[0].text}s`
-            : "50-program language suite";
-        const headline = taskLeader !== "" ? `${laTxt} · Tasks: ${taskLeader}` : laTxt;
+        const second = tasks !== undefined ? pairLeaderSummary(tasks!, "Tasks (100k concurrent)") : "";
         out.push({
             key: "languages",
-            title: "Languages & Runtimes",
+            title: "Languages",
             shortTitle: "Languages",
-            href: "/languages/langarena",
+            question: "How fast do compiled and scripting languages run?",
+            href: "/languages",
             suitesCount: `${lang!.tabs.length} suites`,
             scope: "LangArena (50 programs) · Tasks (100k concurrent)",
-            headline,
+            headline: leadTxt !== "" ? leadTxt : "50-program language suite",
+            secondLine: second,
             latestDay: extractDay(lang!.setup),
             subLinks: lang!.tabs.map((t): Comparisons.NavLink => ({ key: t.slug, href: t.href, title: t.title }))
         });
@@ -132,20 +131,18 @@ export function domainSummaries(context: Table.Context, cat: Catalog.Catalog): V
     const webFw = Comparisons.webView(held, "frameworks");
     const webAny = webHttp ?? webFw;
     if (webAny !== undefined) {
-        const httpLead = webHttp !== undefined && webHttp!.summaryRows.length > 0 ? webHttp!.summaryRows[0].name : "";
-        const fwLead = webFw !== undefined && webFw!.summaryRows.length > 0 ? webFw!.summaryRows[0].name : "";
-        const parts: Vec<string> = [
-            httpLead !== "" ? `HTTP (3 servers, nginx no file cache): ${httpLead}` : "",
-            fwLead !== "" ? `Frameworks: ${fwLead}` : ""
-        ].filter(s => s !== "");
+        const httpTxt = webHttp !== undefined ? pairLeaderSummary(webHttp!, "HTTP (3 servers, nginx no file cache)") : "";
+        const fwTxt = webFw !== undefined ? pairLeaderSummary(webFw!, "Frameworks") : "";
         out.push({
             key: "web",
-            title: "Web Servers & Frameworks",
+            title: "Web",
             shortTitle: "Web",
-            href: webAny!.tabs.length > 0 ? webAny!.tabs[0].href : "/web/http",
+            question: "How fast are HTTP servers and web frameworks?",
+            href: "/web",
             suitesCount: `${webAny!.tabs.length} suites`,
-            scope: "HTTP server (nginx, Caddy) · TechEmpower JS frameworks",
-            headline: parts.length > 0 ? parts.join(" · ") : "HTTP & web framework suites",
+            scope: "HTTP server (nginx, Caddy) · JS web frameworks",
+            headline: httpTxt !== "" ? httpTxt : (fwTxt !== "" ? fwTxt : "HTTP & web framework suites"),
+            secondLine: httpTxt !== "" ? fwTxt : "",
             latestDay: extractDay(webAny!.setup),
             subLinks: webAny!.tabs.map((t): Comparisons.NavLink => ({ key: t.slug, href: t.href, title: t.title }))
         });

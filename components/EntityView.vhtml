@@ -41,7 +41,7 @@ function metaSummaryLabel(kind: string, hasTradeoffs: bool): string {
             <h1 class="b-auth-h1">{heading}</h1>
             <p class="hint">{detail}</p>
             <div class="b-submit-actions b-center-actions">
-                <a class="ui-button pri" href="/">Back to leaderboard</a>
+                <a class="ui-button pri" href="/">Back to overview</a>
             </div>
         </div>
     </section>
@@ -53,9 +53,15 @@ function metaSummaryLabel(kind: string, hasTradeoffs: bool): string {
     <template const={hasMeta = e.facts.length > 0 || s.runs > 0 || eng !== undefined}/>
     <div class="bench-hub">
         <nav class="b-crumbs" aria-label="Breadcrumb">
-            <a href="/">AI &amp; LLM</a>{" / "}
-            <a href={"/" + kindPath(e.kind)}>{kindLabel(e.kind, true)}</a>{" / "}
-            <span>{e.title}</span>
+            <template if={e.kind === "user"}>
+                <a href="/">Overview</a>{" › "}
+                <a href="/users">Contributors</a>{" › "}
+                <span>{e.title}</span>
+            </template>
+            <template if={e.kind !== "user"}>
+                <a href="/llm">LLM</a>{" › "}
+                <span>{e.title}</span>
+            </template>
         </nav>
 
         <section class="ui-card b-detail-hero">
@@ -108,6 +114,10 @@ function metaSummaryLabel(kind: string, hasTradeoffs: bool): string {
 
 <template fn="indexBody(kind: string, rows: Vec<EntityRow>)" export>
     <div class="bench-hub">
+        <nav class="b-crumbs" aria-label="Breadcrumb">
+            <a href={kind === "user" ? "/" : "/llm"}>{kind === "user" ? "Overview" : "LLM"}</a>{" › "}
+            <span>{kindLabel(kind, true)}</span>
+        </nav>
         <section class="b-hero">
             <div class="b-hero-top">
                 <div>
@@ -115,8 +125,7 @@ function metaSummaryLabel(kind: string, hasTradeoffs: bool): string {
                     <p class="b-lede">{indexLede(kind) + " · " + eyebrowCount(kind, rows)}</p>
                 </div>
                 <div class="b-hero-actions">
-                    <a class="ui-button pri sm" href="/submit">Submit run</a>
-                    <a class="ui-button sm" href="/compare">Compare engines</a>
+                    <a class="ui-button pri sm" href="/submit">Submit a run</a>
                 </div>
             </div>
         </section>

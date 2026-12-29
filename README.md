@@ -12,11 +12,12 @@ The site is one program, written in Vok.
 ## What is on it
 
 - **Databases, Languages, and Web** (`/databases/...`, `/languages/...`, `/web/...`, with `/compare/*` redirecting): each is one run of `vok bench` on one machine, at least three times for each product, with the day, the machine, the versions and the command. Unmeasured systems are omitted and failed runs are labeled explicitly; a comparison without a complete run is not on the site.
-- **LLM Leaderboard** (`/`): opens unfiltered across all models and GPUs. One ranking groups runs of the same model, GPU model & count, workload, and concurrency (including near values such as 30–32). Every engine with a public number gets a place (1 row per engine = best run of its newest version; older and other runs open under it; ties within 2% on one computer or 5% across computers). Only flagged runs, failed correctness checks, and mismatched work kinds stay out. Each view discloses how many runs come from the makers of Vok.
+- **Overview** (`/`): shows benchmark leaders across LLM serving, databases, languages, and web servers.
+- **LLM Leaderboard** (`/llm`): opens unfiltered across all models and GPUs. One ranking groups runs of the same model, GPU model & count, workload, and concurrency (including near values such as 30–32). Every engine with a public number gets a place (1 row per engine = best run of its newest version; older and other runs open under it; ties within 2% on one computer or 5% across computers). Only flagged runs, failed correctness checks, and mismatched work kinds stay out. Each view discloses how many runs come from the makers of Vok.
 - **Pages** for each model, engine, GPU, and contributor, and one for each run.
 - **Submit** (`/submit`): sign in with GitHub and use `vok bench`. Nobody types a number. The site sends live challenges and checks that tokens, timings, and rates agree.
 
-[Methodology](https://bench.vok.sh/methodology) documents all rules and metric formulas in full.
+[How we measure](https://bench.vok.sh/how-we-measure) documents all rules and metric formulas in full.
 
 ## Quick Start
 

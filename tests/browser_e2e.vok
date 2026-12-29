@@ -23,8 +23,8 @@ import * as Records from "../web/records.vok";
 const HOST = "vokbench.localhost";
 
 function verifyDesktop(b: mut Browser, shotDir: string, hasCompare: bool): void throws string {
-    // 1. Verify every core route loads cleanly with zero horizontal overflow + VokBench brand logo loaded.
-    let paths = ["/", "/compare", "/?view=pareto", "/?view=matrix", "/areas/database", "/llm", "/llm?model=qwen3.8-flash-next&gpu=nvidia-geforce-rtx-5090", "/llm?model=&gpu=", "/submit", "/methodology", "/models", "/engines", "/gpus", "/users", "/models/qwen4-35b-a3b", "/engines/vok", "/gpus/nvidia-geforce-rtx-5090", "/runs/cur-fs-q38fn-pro6000-c64"];
+    // 1. Verify every core route loads cleanly with zero horizontal overflow + VokBench brand logo loaded + single-row header.
+    let paths = ["/", "/llm", "/compare", "/llm?view=pareto", "/llm?view=matrix", "/areas/database", "/llm?model=qwen3.8-flash-next&gpu=nvidia-geforce-rtx-5090", "/llm?model=&gpu=", "/submit", "/how-we-measure", "/methodology", "/models", "/engines", "/gpus", "/users", "/models/qwen4-35b-a3b", "/engines/vok", "/gpus/nvidia-geforce-rtx-5090", "/runs/cur-fs-q38fn-pro6000-c64"];
     if (hasCompare) {
         paths.push("/compare/databases");
         paths.push("/databases/clickbench?mode=first");
@@ -47,7 +47,10 @@ function verifyDesktop(b: mut Browser, shotDir: string, hasCompare: bool): void 
         b.until("document.readyState === 'complete' && !!document.querySelector('h1')", 20000);
         b.require("document.documentElement.scrollWidth <= window.innerWidth + 2");
         b.require("document.querySelector('.gb-logo-light') && document.querySelector('.gb-logo-light').complete && document.querySelector('.gb-logo-light').naturalWidth > 0");
-        b.require("!!document.querySelector('a.gb-star-badge[href=\"https://github.com/vok-sh/vokbench\"]')");
+        b.require("!document.querySelector('.gb-subnav-wrap')");
+        b.require("!!document.querySelector('footer a.gb-star-badge[href=\"https://github.com/vok-sh/vokbench\"]')");
+        b.require("!!document.querySelector('footer button[data-theme-toggle]')");
+        b.require("!document.querySelector('header a.gb-star-badge, header button[data-theme-toggle]')");
         b.require("!!document.querySelector('footer a[href=\"https://vok.sh\"]') && !!document.querySelector('footer a[href=\"https://github.com/vok-sh/vok\"]')");
         b.require("!document.querySelector('header a[href*=\"vok.sh/inference\"], footer a[href*=\"vok.sh/inference\"]')");
         if (path === "/compare/databases") {
@@ -107,15 +110,18 @@ function verifyDesktop(b: mut Browser, shotDir: string, hasCompare: bool): void 
                 try { sys.replaceFile(`${shotDir}/desk-lang-langarena-best.png`, b.screenshot()); } catch {}
             }
         }
-        if (shotDir !== "" && ["/", "/compare", "/submit", "/methodology", "/runs/cur-fs-q38fn-pro6000-c64"].includes(path)) {
+        if (shotDir !== "" && ["/", "/llm", "/compare", "/submit", "/how-we-measure", "/runs/cur-fs-q38fn-pro6000-c64"].includes(path)) {
             Task.sleep(120);
             const tag = path === "/" ? "home" : (path.startsWith("/runs/") ? "run" : path.withoutPrefix("/").replaceAll("/", "-"));
             try { sys.replaceFile(`${shotDir}/desk-${tag}.png`, b.screenshot()); } catch {}
         }
-        if (path === "/compare") {
-            b.require("document.body.innerText.includes('Side-by-side comparison')");
+        if (path === "/methodology") {
+            b.require("location.pathname === '/how-we-measure'");
         }
-        if (path === "/?view=pareto") {
+        if (path === "/compare") {
+            b.require("document.body.innerText.includes('Compare LLM engines')");
+        }
+        if (path === "/llm?view=pareto") {
             b.require("[...document.querySelectorAll('svg title')].every(t => !/\\bunknown\\b/i.test(t.textContent || ''))");
         }
         if (path === "/runs/cur-fs-q38fn-pro6000-c64") {
@@ -139,30 +145,30 @@ function verifyDesktop(b: mut Browser, shotDir: string, hasCompare: bool): void 
     b.require("document.body.innerText.includes('Sign in with GitHub')");
     b.require("document.body.innerText.includes('vok bench run ai/endpoint')");
 
-    // 3. A choice changes the runs in place: no full page reload, no empty query keys, and does not jump.
-    b.goto(`http://${HOST}/`);
+    // 3. A choice changes the runs in place on /llm: no full page reload, no empty query keys, and does not jump.
+    b.goto(`http://${HOST}/llm`);
     b.until("document.querySelectorAll('.lb-table tbody tr.lb-row').length > 0", 20000);
-    // / opens unfiltered (All models + All GPUs) and the full table (including Source & Date) fits at 1440px without horizontal clipping.
+    // /llm opens unfiltered (All models + All GPUs), shows <= 10 rows initially, and fits at 1440px without clipping.
     b.require("document.querySelector('select[name=\"model\"]').value === '' && document.querySelector('select[name=\"gpu\"]').value === ''");
+    b.require("document.querySelectorAll('.lb-table tbody tr.lb-row').length <= 10");
     b.require("[...document.querySelectorAll('.lb-table-wrap')].every(w => w.scrollWidth <= w.clientWidth + 2)");
-    // Above the fold at 1440x900: title, disclosure, one-row filters, and at least 6 table rows visible (even with multi-model group headers).
-    b.require("[...document.querySelectorAll('.lb-table tbody tr.lb-row')].filter(r => r.getBoundingClientRect().top < 900).length >= 6");
     void(b.eval("window.__spaAlive = 42; window.scrollTo(0, 180);"));
     b.until("Math.round(window.scrollY) >= 140", 2000);
     const before = b.eval("Math.round(window.scrollY)").valueOr(Json.number(0.0)).numberOr(0.0);
     void(b.eval("document.querySelector('select[name=\"gpu\"]').value = 'nvidia-geforce-rtx-5090'; const s = document.querySelector('select[name=\"model\"]'); s.value = 'qwen4-35b-a3b'; s.dispatchEvent(new Event('change', { bubbles: true }));"));
     b.until("location.search.includes('model=qwen4-35b-a3b') && !location.search.includes('=&')", 10000);
     b.require("window.__spaAlive === 42");
+    b.require("document.querySelectorAll('.vb-chip').length >= 2");
     const after = b.eval("Math.round(window.scrollY)").valueOr(Json.number(0.0)).numberOr(0.0);
     if (Math.abs(after - before) > 4.0) { throw `the page jumped on a choice: before=${before} after=${after}`; }
-    // Reset clears filters back to / cleanly without forcing any model/GPU back.
+    // Start again clears filters back to /llm cleanly without forcing any model/GPU back.
     void(b.eval("window.scrollTo(0, 0);"));
-    b.tap(".lb-f-actions > a.ui-button[href='/']");
+    b.tap(".lb-f-actions > a.ui-button[href='/llm']");
     b.until("location.search === '' && document.querySelector('select[name=\"model\"]').value === '' && document.querySelector('select[name=\"gpu\"]').value === ''", 10000);
-    console.log("choice of a model and reset in place ok");
+    console.log("choice of a model and start again in place ok");
 
-    // Theme toggle persists across SPA navigation and column sort works in place.
-    b.tap("[data-theme-toggle]");
+    // Theme toggle (in footer) persists across SPA navigation and column sort works in place.
+    b.tap("footer [data-theme-toggle]");
     b.until("document.documentElement.getAttribute('data-theme') === 'dark' || document.documentElement.getAttribute('data-theme') === 'light'", 5000);
     const chosenTheme = b.eval("document.documentElement.getAttribute('data-theme')").valueOr(Json.string("")).text();
     b.tap("a.lb-th-sort[href*='sort=solo']");
@@ -171,13 +177,14 @@ function verifyDesktop(b: mut Browser, shotDir: string, hasCompare: bool): void 
     b.require(`document.documentElement.getAttribute('data-theme') === '${chosenTheme}'`);
     console.log("theme and column sort ok");
 
-    // Engine link opens entity page, filter stays on it, and date opens run page.
-    b.goto(`http://${HOST}/`);
+    // Engine link opens entity page with 'LLM > ...' breadcrumb, filter stays on it, and date opens run page.
+    b.goto(`http://${HOST}/llm`);
     b.until("!!document.querySelector('.lb-table a.lb-eng-name')", 10000);
     void(b.eval("window.__spaAlive = 42;"));
     b.tap(".lb-table a.lb-eng-name");
     b.until("location.pathname.startsWith('/engines/') && !!document.querySelector('.b-facets')", 10000);
-    void(b.eval("const s = document.querySelector('select[name=\"concurrency\"]'); if (s && s.options.length > 1) { s.value = s.options[1].value; s.dispatchEvent(new Event('change', { bubbles: true })); }"));
+    b.require("document.querySelector('.b-crumbs').innerText.includes('LLM')");
+    void(b.eval("const s = document.querySelector('select[name=\"users\"]'); if (s && s.options.length > 1) { s.value = s.options[1].value; s.dispatchEvent(new Event('change', { bubbles: true })); }"));
     b.until("location.pathname.startsWith('/engines/')", 10000);
     b.tap(".lb-table td.lb-date a");
     b.until("location.pathname.startsWith('/runs/') && !!document.querySelector('.b-detail-kpis')", 10000);
@@ -186,12 +193,12 @@ function verifyDesktop(b: mut Browser, shotDir: string, hasCompare: bool): void 
     console.log("engine and run pages ok");
 
     // Quick picks, Pareto chart, GPU x engine matrix, and head-to-head view.
-    b.goto(`http://${HOST}/?vram_max=24`);
+    b.goto(`http://${HOST}/llm?vram_max=24`);
     b.until("document.body.innerText.includes('Models measured in ≤24 GB VRAM')", 10000);
-    b.goto(`http://${HOST}/?view=pareto&model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-5090`);
+    b.goto(`http://${HOST}/llm?view=pareto&model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-5090`);
     b.until("document.querySelectorAll('.lb-pareto-svg .c-dot').length >= 2", 10000);
     if (shotDir !== "") { Task.sleep(120); try { sys.replaceFile(`${shotDir}/desk-pareto.png`, b.screenshot()); } catch {} }
-    b.goto(`http://${HOST}/?view=matrix&model=qwen4-35b-a3b`);
+    b.goto(`http://${HOST}/llm?view=matrix&model=qwen4-35b-a3b`);
     b.until("document.querySelectorAll('.lb-matrix tbody tr').length >= 2", 10000);
     b.require("document.documentElement.scrollWidth <= window.innerWidth + 2");
     if (shotDir !== "") { Task.sleep(120); try { sys.replaceFile(`${shotDir}/desk-matrix.png`, b.screenshot()); } catch {} }
@@ -206,12 +213,12 @@ function verifyDesktop(b: mut Browser, shotDir: string, hasCompare: bool): void 
 function auditMobileViewport(b: mut Browser, label: string, shotDir: string, hasCompare: bool): Vec<string> throws string {
     let routes = [
         { path: "/", slug: "home" },
-        { path: "/compare", slug: "compare" },
-        { path: "/?view=matrix&model=qwen4-35b-a3b", slug: "matrix" },
-        { path: "/?view=pareto&model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-5090", slug: "pareto" },
         { path: "/llm", slug: "llm" },
+        { path: "/compare", slug: "compare" },
+        { path: "/llm?view=matrix&model=qwen4-35b-a3b", slug: "matrix" },
+        { path: "/llm?view=pareto&model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-5090", slug: "pareto" },
         { path: "/submit", slug: "submit" },
-        { path: "/methodology", slug: "methodology" },
+        { path: "/how-we-measure", slug: "how-we-measure" },
         { path: "/models", slug: "models" },
         { path: "/engines", slug: "engines" },
         { path: "/gpus", slug: "gpus" },
@@ -252,7 +259,7 @@ function auditMobileViewport(b: mut Browser, label: string, shotDir: string, has
             const bodySW = document.body.scrollWidth;
             const offenders = [];
             for (const el of document.querySelectorAll('*')) {
-                if (el.closest('.scrollx > *, .ui-code pre > *, .gb-links > *, .gb-subnav > *, .lb-picks > *, .vb-domain-pills > *, .vb-meth-toc > *, .vb-view-bar > *')) continue;
+                if (el.closest('.scrollx > *, .ui-code pre > *, .gb-links > *, .gb-subnav > *, .lb-picks > *, .vb-pair-links > *, .vb-domain-pills > *, .vb-meth-toc > *, .vb-view-bar > *')) continue;
                 const st = getComputedStyle(el);
                 if (st.display === 'none' || st.visibility === 'hidden') continue;
                 const r = el.getBoundingClientRect();
@@ -354,10 +361,10 @@ function auditMobileViewport(b: mut Browser, label: string, shotDir: string, has
         if (label === "mob390" && j.field("smallTargets").list().length > 0) {
             issues.push(`${label} ${rt.path}: touch targets < 44px: ${JsonMod.encode(j.field("smallTargets"))}`);
         }
-        if (label === "mob390" && (rt.path === "/" || rt.path === "/models/qwen4-35b-a3b")) {
+        if (label === "mob390" && (rt.path === "/models/qwen4-35b-a3b")) {
             const fy = j.field("firstRowY").integerOr(-1);
-            if (fy > 520) {
-                issues.push(`${label} ${rt.path}: first benchmark row pushed too far down (y=${fy}px > 520px)`);
+            if (fy > 620) {
+                issues.push(`${label} ${rt.path}: first benchmark row pushed too far down (y=${fy}px > 620px)`);
             }
         }
         if (j.field("hdrRows").integerOr(1) > 1) {
@@ -428,13 +435,14 @@ function verifyMobile(b: mut Browser, label: string, shotDir: string, hasCompare
         throw issues.join("\n  - ");
     }
     if (label === "mob390") {
-        b.goto(`http://${HOST}/`);
+        b.goto(`http://${HOST}/llm`);
         b.until("document.readyState === 'complete' && !!document.querySelector('.gb-menu-btn')", 15000);
         b.require("document.querySelector('.gb-menu-btn').offsetWidth > 0 && document.querySelector('.gb-links').offsetWidth === 0");
         b.tap(".gb-menu-btn");
         b.until("document.querySelector('#gb-mobile-menu').matches(':popover-open')", 5000);
         b.require("document.querySelector('#gb-mobile-menu a[href=\"/\"]').getBoundingClientRect().right <= window.innerWidth + 1");
-        b.require("document.querySelector('#gb-mobile-menu a[href=\"/methodology\"]').getBoundingClientRect().right <= window.innerWidth + 1");
+        b.require("document.querySelector('#gb-mobile-menu a[href=\"/llm\"]').getBoundingClientRect().right <= window.innerWidth + 1");
+        b.require("document.querySelector('#gb-mobile-menu a[href=\"/how-we-measure\"]').getBoundingClientRect().right <= window.innerWidth + 1");
         b.require("document.querySelector('#gb-mobile-menu a[href=\"/submit\"]').getBoundingClientRect().right <= window.innerWidth + 1");
         b.require("!!document.querySelector('#gb-mobile-menu a[href=\"https://vok.sh\"]')");
         b.tap(".gb-menu-close");

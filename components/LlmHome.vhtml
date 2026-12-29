@@ -1,8 +1,11 @@
 <!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script>
-// Home page (`/`): Multi-domain benchmark hub strip (AI & LLM, Databases, Languages, Web) +
-// live LLM inference leaderboard, Throughput vs latency chart, and GPU × engine matrix.
+// Two distinct pages served from shared data loaders:
+// 1. `/` (`overview`): calm multi-area overview with the 4 area cards (living HERE and ONLY here)
+//    + featured many-users-first LLM snapshot (leaders, 1..64 user curves, and top-10 preview table).
+// 2. `/llm` (`llmPage`): dedicated LLM area page ("How fast do LLM engines run on your GPU?")
+//    with calm 1-row filters, instant chips, many-users-first leaders & scaling curves, and ranked table.
 import * as Http from "vok/http";
 import * as Text from "vok/text";
 import * as Model from "@vok/model/model";
@@ -11,84 +14,124 @@ import * as Catalog from "../web/catalog_query.vok";
 import * as Answers from "../web/answers.vok";
 import * as Input from "../web/input.vok";
 import * as Domains from "../web/domains.vok";
-import {hasActiveFilters} from "../web/format.vok";
 import * as RunBoards from "./RunBoards.vhtml";
+
+export type OverviewData = {
+    meta: Catalog.CatalogMeta;
+    domains: Vec<Domains.DomainSummary>;
+    headline: Option<Answers.LlmHeadline>;
+    shown: Answers.Shown;
+    notice: string;
+};
 
 export type Home = {
     meta: Catalog.CatalogMeta;
     f: Catalog.Filter;
     shown: Answers.Shown;
-    domains: Vec<Domains.DomainSummary>;
     notice: string;
 };
 
-/** Loads the home view. `/` opens with nothing chosen; chosen filters live only in the URL. */
-export function load(context: Table.Context, request: Http.Request): Option<Home> {
-    try { return loadHome(context, request); } catch (fault) { context.meter.fault.store(fault); return undefined; }
+/** Loads the `/` Overview page (4 area cards + featured LLM snapshot). */
+export function loadOverview(context: Table.Context, request: Http.Request): Option<OverviewData> {
+    try { return buildOverview(context, request); } catch (fault) { context.meter.fault.store(fault); return undefined; }
 }
 
-function loadHome(context: Table.Context, request: Http.Request): Option<Home> throws Model.Rejection {
+function buildOverview(context: Table.Context, request: Http.Request): Option<OverviewData> throws Model.Rejection {
     const q = Http.queryOf(request);
     const cat = Catalog.loadCatalog(context);
-    let f = Input.filterFromQuery(q, context.scoped!);
-    f.user = "";
-    const unfiltered = !hasActiveFilters({ f, base: "/", lock: "" });
-    const domains = unfiltered && f.view === "" ? Domains.domainSummaries(context, cat) : [];
+    const f = Catalog.entityFilter("", "");
+    const shown = Answers.shown(context, cat, f, "/llm", "");
     return Option.some({
         meta: Catalog.catalogMeta(context, cat),
-        f,
-        shown: Answers.shown(context, cat, f, "/", ""),
-        domains,
+        domains: Domains.domainSummaries(context, cat),
+        headline: shown.headline,
+        shown,
         notice: Input.authNoticeMessage(q.get("auth_notice").trim())
     });
 }
 
-function pageHeading(f: Catalog.Filter): string {
-    if (f.view === "pareto") { return "Throughput vs latency"; }
-    if (f.view === "matrix") { return "GPU × engine matrix"; }
-    return "LLM inference leaderboard";
+/** Loads the `/llm` page. Opens with no model/GPU forced in the URL; chosen filters live only in the URL. */
+export function load(context: Table.Context, request: Http.Request): Option<Home> {
+    try { return loadLlm(context, request); } catch (fault) { context.meter.fault.store(fault); return undefined; }
+}
+
+function loadLlm(context: Table.Context, request: Http.Request): Option<Home> throws Model.Rejection {
+    const q = Http.queryOf(request);
+    const cat = Catalog.loadCatalog(context);
+    let f = Input.filterFromQuery(q, context.scoped!);
+    f.user = "";
+    return Option.some({
+        meta: Catalog.catalogMeta(context, cat),
+        f,
+        shown: Answers.shown(context, cat, f, "/llm", ""),
+        notice: Input.authNoticeMessage(q.get("auth_notice").trim())
+    });
 }
 </script>
+
+<template fn="overview(o: OverviewData)" export>
+    <template const={meta = o.meta}/>
+    <div class="bench-hub vb-overview">
+        <div if={o.notice !== ""} class="b-callout" role="status"><p>{o.notice}</p></div>
+
+        <header class="lb-head vb-ov-head">
+            <h1>Open benchmarks you can repeat</h1>
+            <p class="lb-disclosure">
+                {"Run by the makers of "}<a href="https://vok.sh">Vok</a>{"; Vok is one of the systems measured here. "}
+                {Text.grouped(meta.makersLatestRuns) + " of " + Text.grouped(meta.latestRuns) + " current LLM runs are ours. "}
+                <a href="/how-we-measure">How we measure</a>{"."}
+            </p>
+        </header>
+
+        <section if={o.domains.length > 0} class="vb-ov-cards" aria-label="Benchmark areas">
+            <a each={d of o.domains} class="vb-ov-card" href={d.href}>
+                <div class="vb-ov-card-top">
+                    <span class="vb-ov-area">{d.title}</span>
+                    <span class="vb-domain-count mono">{d.suitesCount}</span>
+                </div>
+                <strong class="vb-ov-q">{d.question}</strong>
+                <div class="vb-ov-lead">{d.headline}</div>
+                <div if={d.secondLine !== ""} class="vb-ov-second">{d.secondLine}</div>
+                <div class="vb-ov-meta">{d.scope + (d.latestDay !== "" ? " · " + d.latestDay : "")}</div>
+            </a>
+        </section>
+
+        <section if={o.headline !== undefined} class="vb-ov-llm" aria-label="Featured LLM serving benchmark">
+            <div class="vb-ov-llm-head">
+                <div>
+                    <h2>LLM serving: many users first</h2>
+                    <p class="lb-disclosure">Throughput across 1 to 64 concurrent users alongside single-user speed.</p>
+                </div>
+                <div class="lb-head-actions">
+                    <a class="ui-button pri sm" href="/llm">All LLM filters</a>
+                    <a class="ui-button sm" href="/llm?vram_max=24">Fits 24 GB</a>
+                </div>
+            </div>
+            {RunBoards.headlineBlock(o.headline!, { f: Catalog.entityFilter("", ""), base: "/llm", lock: "" }, o.shown.quickPicks, false)}
+        </section>
+
+        <section if={o.shown.rows > 0 && o.shown.table.totalRows > 0} class="vb-ov-table">
+            {RunBoards.denseTable(o.shown.table, o.shown.rows, { f: Catalog.entityFilter("", ""), base: "/llm", lock: "" }, true)}
+            <div class="lb-more-foot">
+                <a class="ui-button pri" href="/llm?all=1">{"Show all " + Text.grouped(o.shown.table.totalRows) + " LLM rows →"}</a>
+            </div>
+        </section>
+    </div>
+</template>
 
 <template fn="home(h: Home)" export>
     <template const={meta = h.meta}/>
     <div class="bench-hub lb-page">
         <div if={h.notice !== ""} class="b-callout" role="status"><p>{h.notice}</p></div>
 
-        <section if={h.domains.length > 1} class="vb-domains" aria-label="Benchmark domains">
-            <div class="vb-domain-grid">
-                <a each={d of h.domains} class={d.key === "llm" ? "vb-domain-card active" : "vb-domain-card"} href={d.href}>
-                    <div class="vb-domain-top">
-                        <strong>{d.title}</strong>
-                        <span class="vb-domain-count mono">{d.suitesCount}</span>
-                    </div>
-                    <div class="vb-domain-lead">{d.headline}</div>
-                    <div class="vb-domain-meta">{d.scope + (d.latestDay !== "" ? " · " + d.latestDay : "")}</div>
-                </a>
-            </div>
-            <nav class="vb-domain-pills" aria-label="Switch benchmark domain">
-                <a each={d of h.domains} class={d.key === "llm" ? "vb-dpill active" : "vb-dpill"} href={d.href}>
-                    <span>{d.shortTitle}</span>
-                    <span class="vb-dpill-n mono">{d.suitesCount}</span>
-                </a>
-                <a class="vb-dpill" href="/compare">Compare</a>
-            </nav>
-        </section>
-
         <header class="lb-head">
-            <div class="lb-head-row">
-                <div>
-                    <h1>{pageHeading(h.f)}</h1>
-                    <p class="lb-disclosure">
-                        {"Run by the makers of "}<a href="https://vok.sh">Vok</a>{"; Vok is one of the engines. " + Text.grouped(meta.makersLatestRuns) + " of " + Text.grouped(meta.latestRuns) + " current runs (" + Text.grouped(meta.makersRuns) + " of " + Text.grouped(meta.totalRuns) + " total incl. older versions) are ours."}
-                    </p>
-                </div>
-                <div class="lb-head-actions">
-                    <a class="ui-button sm" href="/compare">Compare engines</a>
-                    <a class="ui-button sm" href="/submit">Submit run</a>
-                </div>
-            </div>
+            <h1>How fast do LLM engines run on your GPU?</h1>
+            <p class="lb-disclosure">
+                {"Run by the makers of "}<a href="https://vok.sh">Vok</a>{"; Vok is one of the engines on it. "}
+                {Text.grouped(meta.makersLatestRuns) + " of " + Text.grouped(meta.latestRuns) + " current runs are ours. "}
+                <a href="/how-we-measure#words">What the words mean</a>{"."}
+            </p>
         </header>
-        {RunBoards.runs(meta, { f: h.f, base: "/", lock: "" }, h.shown)}
+        {RunBoards.runs(meta, { f: h.f, base: "/llm", lock: "" }, h.shown)}
     </div>
 </template>
