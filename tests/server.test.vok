@@ -26,7 +26,9 @@ import * as Store from "../web/store.vok";
 import * as Normalize from "../web/normalize.vok";
 import * as Catalog from "../web/catalog_query.vok";
 import * as Answers from "../web/answers.vok";
+import * as Computers from "../web/computers.vok";
 import * as Ranking from "../web/ranking.vok";
+import * as Visibility from "../web/visibility.vok";
 import * as WebFormat from "../web/format.vok";
 import {BenchRecord, BenchRun, isRanked, rankGap} from "../web/schema.vok";
 import * as Bench from "vok/bench";
@@ -2750,6 +2752,39 @@ test("private history isolates rival baselines, rejects restricted/kernel/unlist
         const customLog = JsonMod.parseBytes(ctx.answer(Request("GET", "/api/v1/log?suite=ai/endpoint&machine=custom-gpu-z&visibility=private", makerAuth, b"")).body)!.field("entries").list();
         const oneGpu = customLog.find(e => e.field("build").text() === "1gpu")!;
         expect(oneGpu.field("best_comp").text()).toBe("");
+    } finally {
+        cleanupDb(dbPath);
+    }
+});
+
+test("2026-12-29 RTX 5090 Qwen4-35B-A3B seed runs supersede stale 2026-12-23 Vok 0.4.16 and pair Vok with seppia on one computer", () => {
+    const { ctx, dbPath } = freshContext("qwen4-5090-20261229-refresh");
+    try {
+        const cat = Catalog.loadCatalog(tableCtx(ctx));
+        const defaultRuns = Catalog.filterRuns(cat, {
+            ...Catalog.entityFilter("model", "qwen4-35b-a3b"),
+            gpu: "nvidia-geforce-rtx-5090"
+        });
+        const vokDefault = defaultRuns.filter(v => v.engine.slug === "vok");
+        expect(vokDefault.length).toBe(10);
+        for (const v of vokDefault) {
+            expect(v.run.measuredDay).toBe("2026-12-29");
+            expect(v.run.engineVersion).toBe("0.6.6 (808025b185)");
+            expect(v.olderVersions >= 1).toBe(true);
+            expect(Visibility.leakViolation(`${v.run.command}\n${v.run.notes}\n${v.run.cpuModel}`)).toBe("");
+        }
+        const seppiaDefault = defaultRuns.filter(v => v.engine.slug === "seppia");
+        expect(seppiaDefault.length).toBe(10);
+        for (const v of seppiaDefault) {
+            expect(v.run.measuredDay).toBe("2026-12-29");
+            expect(v.run.engineVersion).toBe("0.8.6");
+            expect(Visibility.leakViolation(`${v.run.command}\n${v.run.notes}\n${v.run.cpuModel}`)).toBe("");
+        }
+        const vokSolo = vokDefault.find(v => v.run.workload === "solo-code")!;
+        const sepSolo = seppiaDefault.find(v => v.run.workload === "solo-code")!;
+        expect(Computers.computerOf(vokSolo.run) !== "").toBe(true);
+        expect(Computers.computerOf(vokSolo.run)).toBe(Computers.computerOf(sepSolo.run));
+        expect(vokSolo.run.decodeSoloX10 > 8000).toBe(true);
     } finally {
         cleanupDb(dbPath);
     }
