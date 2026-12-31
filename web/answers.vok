@@ -542,7 +542,7 @@ export function effortWords(r: BenchRun, some: bool): string {
 }
 
 function setupOf(v: RunView): string {
-    return [v.model.slug, v.hw.slug, v.run.engineVersion, v.run.quant, v.run.draftMethod, v.run.submitter, computerOf(v.run), effortOf(v.run), serverSlots(v.run)].join("|");
+    return [v.model.slug, v.hw.slug, v.run.engineVersion, v.run.quant, v.run.draftMethod, v.run.submitter, computerOf(v.run), effortOf(v.run)].join("|");
 }
 
 function setups(rows: Vec<RunView>, computer: string): Map<string, Map<i64, RunView>> {
@@ -645,7 +645,8 @@ export function paretoChart(rows: Vec<RunView>): Option<ParetoChart> {
         lines.push({
             engineSlug: s.slug, engine: sorted[0].engine.name, setup, gap: s.gap, comparable: s.comparable,
             slot: COLORED.indexOf(s.slug) + 1,
-            path: dots.map((d, i) => `${i === 0 ? "M" : "L"}${d.x} ${d.y}`).join(" "),
+            // A path of several pieces: it breaks between runs of different setups (seriesOf).
+            path: series(dots, (d: ParetoDot): BenchRun => d.view.run).map(part => part.map((d, i) => `${i === 0 ? "M" : "L"}${d.x} ${d.y}`).join(" ")).join(" "),
             dots, labelX: Math.minI64(P_RIGHT + 10, last.x + 12), labelY: last.y
         });
     }
@@ -849,21 +850,20 @@ function chart(title: string, engines: Map<string, Map<i64, RunView>>, counts: V
         return a.size() !== b.size() ? a.size() > b.size() : an < bn;
     });
     for (const own of ranked.slice(0, MOST_LINES)) {
-        const dots = [...own.values()].filter(v => value(v) > 0).map((v): Dot => ({ x: x(v.run.slots), y: y(f64(value(v)) / 10.0), users: v.run.slots, value: value(v), view: v })).toSorted((a, b) => a.users < b.users);
-        const parts = series(dots);
+        const dots = [...own.values()].map((v): Dot => ({ x: x(v.run.slots), y: y(f64(value(v)) / 10.0), users: v.run.slots, value: value(v), view: v })).toSorted((a, b) => a.users < b.users);
+        const parts = series(dots, (d: Dot): BenchRun => d.view.run);
         for (const i of range(0, parts.length)) { lines.push(lineOf(parts[i], i === 0 ? undefined : parts[0][0].view.run, computer, effort)); }
     }
-    // The letters go by the number of users, so both charts give a run the same one.
-    let besides = 0;
-    for (const n of counts) {
-        for (const i of range(0, lines.length)) {
-            if (lines[i].mark === "" || lines[i].dots[lines[i].dots.length - 1].view.run.slots !== n) { continue; }
-            lines[i].mark = "abcdefghijklmnopqrstuvwxyz".charAt(besides % 26); besides += 1;
-        }
-    }
+    // The letters go by the number of users, before a chart leaves out the runs without its value, so both charts give a
+    // run the same one.
+    const lastUsers = (line: Line): i64 => line.dots[line.dots.length - 1].users;
+    const beside = lines.filter(line => line.mark !== "").toSorted((a, b) =>
+        lastUsers(a) !== lastUsers(b) ? lastUsers(a) < lastUsers(b) : a.dots[0].view.run.id < b.dots[0].view.run.id
+    ).map((line, i): Line => ({ ...line, mark: `${"abcdefghijklmnopqrstuvwxyz".charAt(i % 26)}${i < 26 ? "" : `${i / 26}`}` }))
+        .map(line => shown(line)).filter(line => line.dots.length > 0);
+    lines = lines.filter(line => line.mark === "").map(line => shown(line)).filter(line => line.dots.length > 0);
     // A name beside the end of a line would cover the lone points to its right: the names go to the edge.
-    if (besides > 0) { for (const i of range(0, lines.length)) { if (lines[i].mark === "") { lines[i].labelX = RIGHT + 10; } } }
-    const beside = lines.filter(line => line.mark !== ""); lines = lines.filter(line => line.mark === "");
+    if (beside.length > 0) { for (const i of range(0, lines.length)) { lines[i].labelX = RIGHT + 10; } }
     lines.sort((a: Line, b: Line): bool => a.labelY < b.labelY);
     const minY = TOP + 10;
     const maxY = BOTTOM - 6;
@@ -889,24 +889,39 @@ function chart(title: string, engines: Map<string, Map<i64, RunView>>, counts: V
     }
     let up: Vec<Tick> = [];
     for (const i of range(0, 5)) { const v = top * f64(i) / 4.0; up.push({ at: y(v), text: i === 0 ? "0" : fmtTpsShort(i64(Math.round(v * 10.0))) }); }
-    return { title, lines: [...lines, ...beside.toSorted((a, b) => a.mark < b.mark)], up, across: counts.map((n): Tick => ({ at: x(n), text: `${n}` })) };
+    return { title, lines: [...lines, ...beside], up, across: counts.map((n): Tick => ({ at: x(n), text: `${n}` })) };
 }
 
-/** DOTS of one engine in parts of one setup each, the part with the most dots first: no line joins two setups. */
-function series(dots: Vec<Dot>): Vec<Vec<Dot>> {
-    let parts = new Map<string, Vec<Dot>>();
+/** LINE with only the dots that have a value in this chart, its path and its label's place. */
+function shown(line: Line): Line {
+    const dots = line.dots.filter(d => d.value > 0);
+    if (dots.length === 0) { return { ...line, dots: [] }; }
+    const last = dots[dots.length - 1];
+    return {
+        ...line, dots, path: dots.length < 2 ? "" : dots.map((d, i) => `${i === 0 ? "M" : "L"}${d.x} ${d.y}`).join(" "),
+        labelX: line.mark === "" ? last.x + 10 : last.x, labelY: line.mark === "" ? last.y : last.y - 12
+    };
+}
+
+/** DOTS of one engine, by the number of users, in parts of one setup each, the part with the most dots first: no line
+ * joins two setups. */
+function series<D>(dots: Vec<D>, runOf: (d: D) => BenchRun): Vec<Vec<D>> {
+    let parts = new Map<string, Vec<D>>();
     for (const d of dots) {
-        const key = seriesOf(d.view.run);
+        const key = seriesOf(runOf(d));
         let own = parts.get(key) ?? []; own.push(d); parts.set(key, own);
     }
-    return [...parts.values()].toSorted((a, b) => a.length !== b.length ? a.length > b.length : a[0].users < b[0].users);
+    return [...parts.values()].toSorted((a, b) => a.length !== b.length ? a.length > b.length : runOf(a[0]).slots < runOf(b[0]).slots);
 }
 /** The line through DOTS, all of one setup. MAIN: the run whose setup the engine's main line has, for another line. */
 function lineOf(dots: Vec<Dot>, main: Option<BenchRun>, computer: string, effort: bool): Line {
-    const run = dots[0].view.run; const last = dots[dots.length - 1];
+    const run = dots[0].view.run;
     const quant = run.quant.trim().toLowerCase() === "unknown" ? "" : run.quant.trim();
     const drafter = specDecodingLabel(run.draftMethod); const slots = serverSlots(run) === "" ? "" : `${serverSlots(run)} slots`;
-    const version = displayEngineVersion(run.engineVersion);
+    // Two builds can have one shown version: then the whole one tells them apart.
+    const display = displayEngineVersion(run.engineVersion); const raw = run.engineVersion.trim();
+    const version = main !== undefined && raw !== main!.engineVersion.trim() && display === displayEngineVersion(main!.engineVersion) ? raw : display;
+    const known = slots !== "" || main === undefined || serverSlots(main!) === "" ? slots : "slots unknown";
     const isOtherHost = computer !== "" && dots.every(d => computerOf(d.view.run) !== computer);
     let own: Vec<string> = [];
     if (main !== undefined) {
@@ -918,11 +933,10 @@ function lineOf(dots: Vec<Dot>, main: Option<BenchRun>, computer: string, effort
     const name = dots[0].view.engine.name;
     return {
         engine: name, label: [name, ...own].join(", "), mark: main === undefined ? "" : "?",
-        setup: [version, quant, main === undefined && drafter === "none" ? "" : drafter === "none" ? "no drafter" : drafter, slots, effortWords(run, effort)].filter(word => word !== "").join(", "),
+        setup: [version, quant, main === undefined && drafter === "none" ? "" : drafter === "none" ? "no drafter" : drafter, known, effortWords(run, effort)].filter(word => word !== "").join(", "),
         gap: isOtherHost ? "another computer" : "",
         slot: COLORED.indexOf(dots[0].view.engine.slug) + 1,
-        path: dots.length < 2 ? "" : dots.map((d, i) => `${i === 0 ? "M" : "L"}${d.x} ${d.y}`).join(" "),
-        dots, labelX: main === undefined ? last.x + 10 : last.x, labelY: main === undefined ? last.y : last.y - 12
+        path: "", dots, labelX: 0, labelY: 0
     };
 }
 

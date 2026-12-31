@@ -1117,6 +1117,26 @@ test("a line of the curve joins only runs of one version, slot count, drafter an
         for (const words of ["Vok, 512 slots, no drafter, 64 users", "<strong>a: vLLM</strong>", "<strong>b: Vok</strong>"]) { expect(page).toContain(words); }
     } finally { cleanupDb(dbPath); }
 });
+test("lone runs near a usual number of users get letters of their own, and the legend tells two builds of one version apart", () => {
+    const { ctx, dbPath } = freshContext("series-near");
+    try {
+        for (const users of [4, 8]) { sendRun(ctx, { engine: "SGLang", users, agg: 200.0, command: "A=off sglang serve m --max-running-requests=32" }); }
+        sendRun(ctx, { engine: "SGLang", users: 30, agg: 900.0, command: "A=off sglang serve m --max-running-requests=64" });
+        sendRun(ctx, { engine: "SGLang", users: 60, agg: 950.0 });
+        const asked = { ...Catalog.entityFilter("gpu", CARD), model: "qwen4-35b-a3b" };
+        const curves = Answers.shown(tableCtx(ctx), Catalog.loadCatalog(tableCtx(ctx))!, asked, "/llm", "").curves!;
+        for (const chart of curves.charts) {
+            expect(chart.lines.map(line => `${line.mark} ${line.label}: ${line.dots.map(dot => `${dot.users}`).join(" ")}`)).toEqual([
+                " SGLang: 4 8", "a SGLang, 64 slots: 30", "b SGLang, slots unknown: 60"
+            ]);
+        }
+        expect(curves.charts[0].lines[2].setup.includes("slots unknown")).toBe(true);
+        // The throughput-latency chart keeps each point too, and its line breaks between slot counts.
+        const line = Answers.shown(tableCtx(ctx), Catalog.loadCatalog(tableCtx(ctx))!, { ...asked, view: "pareto" }, "/llm", "").headline!.pareto!.lines[0];
+        expect(line.dots.map(dot => dot.slots)).toEqual([4, 8, 30, 60]);
+        expect(line.path.split("M").length - 1).toBe(3);
+    } finally { cleanupDb(dbPath); }
+});
 test("a page answers what fits a memory, how the speed changes with concurrency, and two engines side by side", () => {
     const { ctx, dbPath } = freshContext("answers");
     try {

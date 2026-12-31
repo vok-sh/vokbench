@@ -59,9 +59,9 @@ export function effortOf(r: BenchRun): string {
 
 /** The number of requests that the server of R was started to serve at once, as its command says, or "". */
 export function serverSlots(r: BenchRun): string {
-    const words = r.command.replace("=", " ").split(" ").filter(word => word !== "");
+    const words = r.command.split("=").join(" ").split(" ").filter(word => word !== "");
     for (const i of range(1, words.length)) {
-        if (["--slots", "--max-running", "--max-num-seqs", "--parallel", "-np"].includes(words[i - 1])) { return words[i]; }
+        if (["--slots", "--max-running", "--max-running-requests", "--max-num-seqs", "--parallel", "-np"].includes(words[i - 1])) { return words[i]; }
     }
     return "";
 }
