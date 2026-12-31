@@ -687,13 +687,20 @@ export function paretoChart(rows: Vec<RunView>): Option<ParetoChart> {
         dots: l.dots.map((d): ParetoDot => ({ ...d, frontier: frontierIds.has(d.view.run.id) }))
     }));
 
-    // De-overlap end-of-line labels vertically and clamp inside plot bounds.
+    // Labels stay inside the picture and off each other: first downward, then upward from the bottom edge.
+    const wide = (l: ParetoLine): i64 => l.label.length * 7;
+    for (const i of range(0, lines.length)) { lines[i].labelX = Math.maxI64(P_LEFT, Math.minI64(lines[i].labelX, P_WIDTH - 4 - wide(lines[i]))); }
     lines.sort((a, b) => a.labelY < b.labelY);
+    const meet = (a: ParetoLine, b: ParetoLine): bool => a.labelX < b.labelX + wide(b) && b.labelX < a.labelX + wide(a);
     for (const i of range(1, lines.length)) {
         for (const j of range(0, i)) {
-            if (Math.absI64(lines[i].labelX - lines[j].labelX) < 96 && lines[i].labelY < lines[j].labelY + 18) {
-                lines[i].labelY = Math.minI64(P_BOTTOM - 6, lines[j].labelY + 18);
-            }
+            if (meet(lines[i], lines[j]) && lines[i].labelY < lines[j].labelY + 18) { lines[i].labelY = lines[j].labelY + 18; }
+        }
+    }
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+        lines[i].labelY = Math.minI64(lines[i].labelY, P_BOTTOM - 6);
+        for (const j of range(i + 1, lines.length)) {
+            if (meet(lines[i], lines[j]) && lines[i].labelY > lines[j].labelY - 18) { lines[i].labelY = lines[j].labelY - 18; }
         }
     }
 

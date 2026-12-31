@@ -1143,6 +1143,13 @@ test("lone runs near a usual number of users get letters of their own, and the l
         for (const [users, version] of [[16, "v1.1+aaa"], [24, "v1.1+bbb"], [32, "74d0ac424"]]) { sendRun(ctx, { engine: "SGLang", users: i64(users), agg: 990.0, version, command: "sglang serve m --max-num-seqs '32'" }); }
         const more = Answers.shown(tableCtx(ctx), Catalog.loadCatalog(tableCtx(ctx))!, { ...asked, view: "pareto" }, "/llm", "").headline!;
         expect(more.pareto!.lines[0].label).toBe("SGLang, no drafter"); expect(more.pareto!.lines[0].setup).toContain("one of 4 setups");
+        for (const [i, one] of more.pareto!.lines.entries()) {
+            expect(one.labelX + one.label.length * 7 <= Answers.P_WIDTH).toBe(true);
+            for (const two of more.pareto!.lines.slice(0, i)) {
+                const apart = Math.absI64(one.labelY - two.labelY) >= 18 || one.labelX >= two.labelX + two.label.length * 7 || two.labelX >= one.labelX + one.label.length * 7;
+                expect(apart).toBe(true);
+            }
+        }
         const legend = Answers.shown(tableCtx(ctx), Catalog.loadCatalog(tableCtx(ctx))!, asked, "/llm", "").curves!.charts[0].lines.map(each => `${each.mark} ${each.setup}`);
         for (const words of ["v1.1+aaa, NVFP4, no drafter, 32 slots", "v1.1+bbb, NVFP4, no drafter, 32 slots", "74d0ac424, NVFP4, no drafter, 32 slots"]) { expect(legend.some(each => each.endsWith(words))).toBe(true); }
     } finally { cleanupDb(dbPath); }
