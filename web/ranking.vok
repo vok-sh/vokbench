@@ -8,7 +8,7 @@
 import * as Task from "vok/task";
 import {Cache} from "@vok/app";
 import {SNAPSHOT_TTL_MS, lazyCache, openCache} from "./api_util.vok";
-import {concurrencyBucket, groupWorkload, rankingGroupOf, sameComputer} from "./computers.vok";
+import {concurrencyBucket, groupWorkload, newerVersion, rankingGroupOf, sameComputer, sameVersion} from "./computers.vok";
 import {EVEN, EVEN_DIFF, measuredByUs, workloads, workloadLabel} from "./schema.vok";
 import {
     Catalog, Filter, RunView, entityFilter, filterRuns, filterRunsUnsorted, gpuShortLabel, gpuSlug
@@ -94,26 +94,12 @@ function pickEngineBest(engRuns: Vec<RunView>, measure: Measure): { best: RunVie
     const active = engRuns.filter(v => !isSuperseded(v));
     const pool = active.length > 0 ? active : engRuns;
 
-    let newestDay = "";
-    for (const v of pool) {
-        if (v.run.measuredDay > newestDay) { newestDay = v.run.measuredDay; }
-    }
-    let newestVers = new Set<string>();
-    for (const v of pool) {
-        if (v.run.measuredDay === newestDay) {
-            const ver = v.run.engineVersion.trim().toLowerCase();
-            if (ver !== "" && ver !== "unknown") { newestVers.add(ver); }
-        }
-    }
-
-    let newestCands: Vec<RunView> = [];
-    for (const v of pool) {
-        const ver = v.run.engineVersion.trim().toLowerCase();
-        if (v.run.measuredDay === newestDay || (ver !== "" && newestVers.has(ver))) {
-            newestCands.push(v);
-        }
-    }
-    if (newestCands.length === 0) { newestCands = pool; }
+    // One version stands for the engine: of two that ran on one day, the newer one.
+    let newest = pool[0];
+    for (const v of pool) { if (newerVersion(v.run, newest.run)) { newest = v; } }
+    // Runs that name no version are one only when they are of one day.
+    const named = !["", "unknown"].includes(newest.run.engineVersion.trim().toLowerCase());
+    let newestCands = pool.filter(v => sameVersion(v.run, newest.run) && (named || v.run.measuredDay === newest.run.measuredDay));
     newestCands.sort((a, b) => compareViews(a, b, measure));
     const best = newestCands[0];
 
@@ -570,12 +556,14 @@ export function widestPair(cat: Catalog): Pair {
     return best;
 }
 
-function compactModelName(raw: string): string {
+/** MODEL and GPU names as short as a chip or a heading needs. */
+export function compactModelName(raw: string): string {
     return raw.replace("-Preview", "").replace("-preview", "");
 }
 
-function compactGpuName(raw: string): string {
-    return raw.replace("NVIDIA GeForce ", "").replace("NVIDIA ", "").replace(" Blackwell Server Edition", "").replace("AMD ", "");
+export function compactGpuName(raw: string): string {
+    return raw.replace("NVIDIA GeForce ", "").replace("NVIDIA ", "").replace(" Blackwell Server Edition", "").replace("AMD ", "")
+        .replace("GB10 (DGX Spark)", "DGX Spark").replace(" (Strix Halo)", "");
 }
 
 /** Top N most measured single-GPU (model, GPU) pairs for quick picks. */

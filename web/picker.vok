@@ -1,0 +1,139 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// The choice of a model and of a GPU on the start page, each by itself. The address holds what was asked
+// (`llm_model`, `llm_gpu`); a pair that nobody measured gives the nearest one that has runs, and says so.
+import * as Pages from "@vok/app/pages";
+import {Catalog, RunView, entityFilter} from "./catalog_query.vok";
+import {LlmHeadline, buildHeadline} from "./answers.vok";
+import {compactGpuName, compactModelName, measureOf, valueOf, widestMultiPair} from "./ranking.vok";
+
+/** One model or GPU to choose. MISSING: the other half of the shown pair has no run with it. LAST: of its kind of GPUs. */
+export type Chip = { key: string; label: string; memory: string; href: string; active: bool; missing: bool; last: bool; says: string; };
+export type Picker = {
+    models: Vec<Chip>; gpus: Vec<Chip>;
+    /** What stands under the chips; MOVED: another pair than the asked one is shown. */
+    note: string; moved: bool;
+    allHref: string; allText: string;
+};
+export type Asked = { model: string; gpu: string; keep: string; };
+export type Picked = { headline: LlmHeadline; picker: Picker; };
+
+type Item = { key: string; label: string; runs: i64; gb: i64; kind: i64; };
+type Seen = { models: Map<string, Item>; gpus: Map<string, Item>; pairs: Map<string, i64>; };
+
+const MOST_MODELS = 8;
+const MEMORY_STEPS: Vec<i64> = [8, 12, 16, 24, 32, 48, 64, 96, 128, 256];
+
+/** The kinds of GPUs in the order of the row: GeForce, workstation, AMD, Apple, other; -1 is a data centre card. */
+function kindOf(v: RunView): i64 {
+    const name = v.hw.gpuModel;
+    if (name.includes(" + ")) { return -1; }
+    if (name.includes("GeForce")) { return 0; }
+    if (name.includes("RTX PRO") || name.includes("DGX Spark")) { return 1; }
+    if (v.hw.gpuVendor === "AMD") { return name.includes("Instinct") || name.includes("MI3") ? -1 : 2; }
+    if (v.hw.gpuVendor === "Apple") { return 3; }
+    return v.hw.gpuVendor === "NVIDIA" ? -1 : 4;
+}
+/** The usual memory size that GB belongs to: a card of 11 GB stands with those of 12. */
+function stepOf(gb: i64): i64 { return MEMORY_STEPS.find(step => gb <= step) ?? 512; }
+
+/** The speed runs on one GPU, counted by model, by GPU and by both. */
+function seenIn(cat: Catalog): Seen {
+    let seen: Seen = { models: new Map(), gpus: new Map(), pairs: new Map() };
+    const add = (all: mut Map<string, Item>, item: Item): void => {
+        const held = all.get(item.key);
+        all.set(item.key, held === undefined ? item : { ...held!, runs: held!.runs + 1, gb: Math.maxI64(held!.gb, item.gb) });
+    };
+    for (const each of cat.indexed) {
+        const v = each.view; const measure = measureOf(v);
+        if (v.gap !== "" || each.superseded || v.hw.gpuCount !== 1 || (measure !== "all" && measure !== "one") || valueOf(v, measure) <= 0) { continue; }
+        add(seen.models, { key: v.model.slug, label: compactModelName(v.model.name), runs: 1, gb: 0, kind: 0 });
+        add(seen.gpus, { key: each.gpuSlug, label: compactGpuName(v.hw.gpuModel), runs: 1, gb: (v.hw.vramPerGpuMib + 512) / 1024, kind: kindOf(v) });
+        const pair = `${v.model.slug}|${each.gpuSlug}`; seen.pairs.set(pair, (seen.pairs.get(pair) ?? 0) + 1);
+    }
+    return seen;
+}
+
+/** The model with the most runs on GPU. */
+function modelFor(seen: Seen, gpu: string): string {
+    const runs = (m: Item): i64 => seen.pairs.get(`${m.key}|${gpu}`) ?? 0;
+    return [...seen.models.values()].filter(m => runs(m) > 0).toSorted((a, b) => runs(a) !== runs(b) ? runs(a) > runs(b) : a.runs > b.runs).at(0)?.key ?? "";
+}
+/** The GPU with runs of MODEL whose memory is nearest to that of GPU ("": any), and of two such the one with more runs. */
+function gpuFor(seen: Seen, model: string, gpu: string): string {
+    const runs = (g: Item): i64 => seen.pairs.get(`${model}|${g.key}`) ?? 0;
+    const at = MEMORY_STEPS.indexOf(stepOf(seen.gpus.get(gpu)?.gb ?? 0));
+    const far = (g: Item): i64 => gpu === "" ? 0 : Math.absI64(MEMORY_STEPS.indexOf(stepOf(g.gb)) - at);
+    return [...seen.gpus.values()].filter(g => runs(g) > 0).toSorted((a, b) => far(a) !== far(b) ? far(a) < far(b) : runs(a) > runs(b)).at(0)?.key ?? "";
+}
+
+/** The GPUs of the row: of each kind and memory size the ones with the most runs, and SHOWN. */
+function mainGpus(seen: Seen, shown: string): Vec<Item> {
+    let taken = new Map<string, i64>();
+    let out: Vec<Item> = [];
+    for (const g of [...seen.gpus.values()].toSorted((a, b) => a.runs !== b.runs ? a.runs > b.runs : a.label < b.label)) {
+        const place = `${g.kind}|${stepOf(g.gb)}`; const n = taken.get(place) ?? 0;
+        const most = g.kind === 0 || g.kind === 2 ? 2 : 1;
+        if (g.key === shown || (g.kind >= 0 && n < most)) { out.push(g); taken.set(place, n + 1); }
+    }
+    const kind = (g: Item): i64 => g.kind < 0 ? 9 : g.kind;
+    return out.toSorted((a, b) => kind(a) !== kind(b) ? kind(a) < kind(b) : a.gb !== b.gb ? a.gb < b.gb : a.label < b.label);
+}
+function mainModels(seen: Seen, shown: string): Vec<Item> {
+    const all = [...seen.models.values()].toSorted((a, b) => a.runs !== b.runs ? a.runs > b.runs : a.label < b.label);
+    return all.filter((m, i) => i < MOST_MODELS || m.key === shown);
+}
+
+function pairLink(model: string, gpu: string, keep: string): string {
+    return Pages.href("/", { llm_model: model, llm_gpu: gpu, llm_keep: keep === "" ? undefined : keep });
+}
+
+/** What the start page shows for ASKED: the pair itself when it has runs. Without runs the GPU stays and the model changes,
+ * or with `keep` "model" the other way round. Undefined when CAT has no runs. */
+export function pick(cat: Catalog, asked: Asked): Option<Picked> {
+    const seen = seenIn(cat);
+    const wide = widestMultiPair(cat);
+    const known = { model: seen.models.has(asked.model) ? asked.model : "", gpu: seen.gpus.has(asked.gpu) ? asked.gpu : "" };
+    let model = known.model; let gpu = known.gpu;
+    if (model === "" && gpu === "") { model = wide.model; gpu = wide.gpu; }
+    else if (model === "") { model = modelFor(seen, gpu); }
+    else if (gpu === "") { gpu = gpuFor(seen, model, ""); }
+    const moved = !seen.pairs.has(`${model}|${gpu}`);
+    let note = "";
+    if (moved) {
+        const [m, g] = [seen.models.get(model), seen.gpus.get(gpu)];
+        if (m === undefined || g === undefined) { return undefined; }
+        const lead = `No runs of ${m!.label} on ${g!.label} yet.`;
+        if (asked.keep === "model") { gpu = gpuFor(seen, model, gpu); note = `${lead} Shown: ${seen.gpus.get(gpu)!.label}, the nearest memory size that has some.`; }
+        else { model = modelFor(seen, gpu); note = `${lead} Shown: ${seen.models.get(model)!.label}, the model with the most runs on this GPU.`; }
+    } else if ((asked.model !== "" && known.model === "") || (asked.gpu !== "" && known.gpu === "")) {
+        note = "That choice has no runs on one GPU. The nearest one with runs is shown.";
+    }
+    const headline = buildHeadline(cat, { ...entityFilter("", ""), model, gpu }, false);
+    if (headline === undefined) { return undefined; }
+    const has = (m: string, g: string): bool => seen.pairs.has(`${m}|${g}`);
+    const modelName = seen.models.get(model)!.label; const gpuName = seen.gpus.get(gpu)!.label;
+    const models = mainModels(seen, model).map((m): Chip => {
+        const missing = !has(m.key, gpu);
+        return {
+            key: m.key, label: m.label, memory: "", active: m.key === model, missing, last: false,
+            href: pairLink(m.key, gpu, missing ? "model" : ""), says: missing ? `${m.label}, no runs on ${gpuName} yet` : m.label
+        };
+    });
+    const list = mainGpus(seen, gpu);
+    const gpus = list.map((g, i): Chip => {
+        const missing = !has(model, g.key);
+        return {
+            key: g.key, label: g.label, memory: g.gb > 0 ? `${g.gb} GB` : "", active: g.key === gpu, missing, last: i + 1 < list.length && list[i + 1].kind !== g.kind,
+            href: pairLink(model, g.key, ""), says: `${g.label}${g.gb > 0 ? `, ${g.gb} GB` : ""}${missing ? `, no runs of ${modelName} yet` : ""}`
+        };
+    });
+    if (note === "") { note = [...models, ...gpus].some(each => each.missing) ? "Dashed: no runs of this pair yet. A press shows the nearest one." : "Each choice has runs."; }
+    return Option.some({
+        headline: { ...headline!, isFeatured: asked.model === "" && asked.gpu === "" },
+        picker: {
+            models, gpus, note, moved, allHref: Pages.href("/llm", { model, gpu }), allText: `All results for ${modelName} on ${gpuName}`
+        }
+    });
+}

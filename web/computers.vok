@@ -90,6 +90,8 @@ export function contextFrom(reported: i64, command: string): i64 {
 export function serverSetup(reported: i64, command: string): string {
     return `${slotsFrom(command)}|${contextFrom(reported, command)}`;
 }
+/** The drafter of a run in one spelling: "DFlash2" and "DFlash 2" are one. */
+export function drafterSetup(draftMethod: string): string { return specDecodingLabel(draftMethod).toLowerCase().split(" ").join(""); }
 /** What the runs of one line of a chart have in common: the engine version, the server's slots and context, the drafter
  * and the quantization. Runs that differ in one of them are not one series. */
 export function seriesOf(r: BenchRun): string {
@@ -136,4 +138,45 @@ export function sharedComputer(runs: Vec<BenchRun>): string {
         if (own.size > most || (best !== "" && own.size === most && newest.get(computer)! > day)) { best = computer; most = own.size; day = newest.get(computer)!; }
     }
     return best;
+}
+
+type VersionOrder = { kind: i64; parts: Vec<i64>; early: bool; };
+/** How RAW stands among the versions of its engine: kind 3 is a development branch, 2 has a number, 1 is only a name or a
+ * commit, 0 is unknown. EARLY: a build from before the release of its number. */
+function versionOrder(raw: string): VersionOrder {
+    const text = raw.trim().toLowerCase();
+    if (text === "" || text === "unknown") { return { kind: 0, parts: [], early: false }; }
+    const first = text.split(" ")[0];
+    if (["main", "master", "nightly", "trunk", "head", "dev"].includes(first)) { return { kind: 3, parts: [], early: false }; }
+    const marked = (first.startsWith("v") || first.startsWith("b")) && first.length > 1;
+    const body = (marked ? first.slice(1) : first).split("+")[0];
+    let end = 0;
+    while (end < body.length && "0123456789.".includes(body.charAt(end))) { end += 1; }
+    const number = body.slice(0, end); const after = body.slice(end);
+    const words = `${after} ${text.slice(first.length).split("(")[0]}`;
+    const early = ["pre", "rc", "dev", "alpha", "beta"].some(word => words.includes(word));
+    // A commit can begin with digits (74d0ac424): a number has a point or a letter before it, and no other letters after it.
+    if (number === "" || (!marked && !number.includes(".")) || (after !== "" && !early)) { return { kind: 1, parts: [], early: false }; }
+    return { kind: 2, parts: number.split(".").filter(part => part !== "").map(part => Text.parseI64(part).valueOr(0)), early };
+}
+/** Above 0 when version A of an engine is newer than its version B, below 0 when it is older, 0 when the names do not tell. */
+export function versionCompare(a: string, b: string): i64 {
+    const x = versionOrder(a); const y = versionOrder(b);
+    if (x.kind !== y.kind) { return x.kind - y.kind; }
+    for (const i of range(0, Math.maxI64(x.parts.length, y.parts.length))) {
+        const left = i < x.parts.length ? x.parts[i] : 0; const right = i < y.parts.length ? y.parts[i] : 0;
+        if (left !== right) { return left - right; }
+    }
+    return x.early === y.early ? 0 : x.early ? -1 : 1;
+}
+/** Whether A, a run of the same engine as B, has the newer version: the later day, on one day the higher version, and
+ * where the names do not tell, the run that came later. */
+export function newerVersion(a: BenchRun, b: BenchRun): bool {
+    if (a.measuredDay !== b.measuredDay) { return a.measuredDay > b.measuredDay; }
+    const order = versionCompare(a.engineVersion, b.engineVersion);
+    return order !== 0 ? order > 0 : a.created > b.created;
+}
+/** Whether A and B name one version. */
+export function sameVersion(a: BenchRun, b: BenchRun): bool {
+    return a.engineVersion.trim().toLowerCase() === b.engineVersion.trim().toLowerCase();
 }

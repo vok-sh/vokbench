@@ -12,6 +12,7 @@ import * as Model from "@vok/model/model";
 import * as Table from "@vok/app/table";
 import * as Catalog from "../web/catalog_query.vok";
 import * as Answers from "../web/answers.vok";
+import * as Picker from "../web/picker.vok";
 import * as Input from "../web/input.vok";
 import * as Domains from "../web/domains.vok";
 import * as RunBoards from "./RunBoards.vhtml";
@@ -19,7 +20,7 @@ import * as RunBoards from "./RunBoards.vhtml";
 export type OverviewData = {
     meta: Catalog.CatalogMeta;
     domains: Vec<Domains.DomainSummary>;
-    headline: Option<Answers.LlmHeadline>;
+    picked: Option<Picker.Picked>;
     shown: Answers.Shown;
     notice: string;
 };
@@ -44,7 +45,7 @@ function buildOverview(context: Table.Context, request: Http.Request): Option<Ov
     return Option.some({
         meta: Catalog.catalogMeta(context, cat),
         domains: Domains.domainSummaries(context, cat),
-        headline: shown.headline,
+        picked: Picker.pick(cat, { model: q.get("llm_model").trim(), gpu: q.get("llm_gpu").trim(), keep: q.get("llm_keep").trim() }),
         shown,
         notice: Input.authNoticeMessage(q.get("auth_notice").trim())
     });
@@ -96,18 +97,18 @@ function loadLlm(context: Table.Context, request: Http.Request): Option<Home> th
             </a>
         </section>
 
-        <section if={o.headline !== undefined} class="vb-ov-llm" aria-label="Featured LLM serving benchmark">
+        <section if={o.picked !== undefined} class="vb-ov-llm" aria-label="LLM serving">
             <div class="vb-ov-llm-head">
                 <div>
                     <h2>LLM serving: many users first</h2>
-                    <p class="lb-disclosure">Throughput across 1 to 64 concurrent users alongside single-user speed.</p>
+                    <p class="lb-disclosure">Choose a model and a GPU. The speed for many users and for one user is below.</p>
                 </div>
                 <div class="lb-head-actions">
                     <a class="ui-button pri sm" href="/llm">All LLM filters</a>
                     <a class="ui-button sm" href="/llm?vram_max=24">Fits 24 GB</a>
                 </div>
             </div>
-            {RunBoards.headlineBlock(o.headline!, { f: Catalog.entityFilter("", ""), base: "/llm", lock: "" }, o.shown.quickPicks, false)}
+            {RunBoards.pickedBlock(o.picked!.headline, o.picked!.picker)}
         </section>
 
         <section if={o.shown.rows > 0 && o.shown.table.totalRows > 0} class="vb-ov-table">

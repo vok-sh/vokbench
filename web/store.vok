@@ -18,7 +18,7 @@ import {
     MAX_SLOTS, SEED_VERSION, defaultWorkloadForSlots, parseConditions, validFlagReason, validSourceKind, validStatus
 } from "./schema.vok";
 import * as Visibility from "./visibility.vok";
-import {serverSetup} from "./computers.vok";
+import {drafterSetup, serverSetup} from "./computers.vok";
 import {
     cleanText, cleanCommand, slugify, isoDay,
     canonicalOs, canonicalBackend, canonicalVendor,
@@ -334,8 +334,11 @@ function validateMetrics(raw: SubmitInput): { solo: f64; agg: f64; sourceUrl: st
     return { solo, agg, sourceUrl };
 }
 
+/** What a run must share with a verified one to be measured against it: a drafter or another server can give more than 3x. */
+type Peer = { quant: string; draft: string; server: string; };
+
 function isStatisticalOutlier(
-    db: Data.Db, modelSlug: string, hwSlug: string, workload: string,
+    db: Data.Db, modelSlug: string, hwSlug: string, workload: string, own: Peer,
     soloX10: i64, aggX10: i64, prefillX10: i64
 ): bool throws string {
     let peers: Vec<BenchRun> = [];
@@ -348,7 +351,8 @@ function isStatisticalOutlier(
     let maxAgg: i64 = 0;
     let maxPre: i64 = 0;
     for (const p of peers) {
-        if (p.workload === workload) {
+        if (p.workload === workload && p.quant.trim().toLowerCase() === own.quant.trim().toLowerCase()
+            && drafterSetup(p.draftMethod) === own.draft && serverSetup(p.contextLen, p.command) === own.server) {
             if (p.decodeSoloX10 > maxSolo) { maxSolo = p.decodeSoloX10; }
             if (p.decodeAggX10 > maxAgg) { maxAgg = p.decodeAggX10; }
             if (p.prefillX10 > maxPre) { maxPre = p.prefillX10; }
@@ -413,12 +417,13 @@ export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bo
     ].join("\n"));
     if (leak !== "") { throw leak; }
 
+    const peer: Peer = { quant, draft: drafterSetup(draftMethod), server: serverSetup(raw.contextLen, command) };
     let status = trustedAdmin && raw.verified ? "verified" : "unverified";
     let modNote = "";
     let autoFlagged = false;
-    if (!trustedAdmin && vis === VIS_PUBLIC && isStatisticalOutlier(db, modelSlug, hwSlug, workload, soloX10, aggX10, prefillX10)) {
+    if (!trustedAdmin && vis === VIS_PUBLIC && isStatisticalOutlier(db, modelSlug, hwSlug, workload, peer, soloX10, aggX10, prefillX10)) {
         status = "flagged";
-        modNote = "Auto-flagged outlier (>3x verified baseline or extreme decode speed) pending admin review.";
+        modNote = "Auto-flagged outlier (>3x a verified run of the same setup, or extreme decode speed) pending admin review.";
         autoFlagged = true;
     }
 

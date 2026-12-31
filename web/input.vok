@@ -186,7 +186,7 @@ export function filterFromQuery(q: Http.Params, db: Data.Db): Filter {
     const other = raw.versus.trim() === "" ? "" : canonicalEngineSlug(raw.versus.trim(), trustedDb, true);
     const track = (trackRaw === "standard" || trackRaw === "comparable" || trackRaw === "suite" || trackRaw === "serving" || trackRaw === "kernel" || trackRaw === "custom") ? trackRaw : "";
     const engineKind = (ekRaw === "core" || ekRaw === "overlay" || ekRaw === "fork") ? ekRaw : "";
-    const view = (viewRaw === "pareto" || viewRaw === "matrix") ? viewRaw : "";
+    const view = ["pareto", "matrix", "setups"].includes(viewRaw) ? viewRaw : "";
     const verStr = raw.verified.trim().toLowerCase();
     const exStr = raw.exact.trim().toLowerCase();
     return {

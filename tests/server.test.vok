@@ -25,6 +25,7 @@ import * as Input from "../web/input.vok";
 import * as Store from "../web/store.vok";
 import * as Normalize from "../web/normalize.vok";
 import * as Catalog from "../web/catalog_query.vok";
+import * as Picker from "../web/picker.vok";
 import * as Answers from "../web/answers.vok";
 import * as Computers from "../web/computers.vok";
 import * as Ranking from "../web/ranking.vok";
@@ -1110,7 +1111,12 @@ test("a line of the curve joins only runs of one version, slot count, drafter an
         sendRun(ctx, { engine: "Vok", users: 64, agg: 3306.0, command: many });
         sendRun(ctx, { engine: "vLLM", users: 4, agg: 150.0 }); sendRun(ctx, { engine: "vLLM", users: 8, agg: 300.0 });
         sendRun(ctx, { engine: "vLLM", users: 16, agg: 500.0, quant: "Q4_K" });
-        const asked = { ...Catalog.entityFilter("gpu", CARD), model: "qwen4-35b-a3b" };
+        const only = { ...Catalog.entityFilter("gpu", CARD), model: "qwen4-35b-a3b" };
+        // A visitor sees one line for each engine and no lone point; the axis ends where the lines do, and one sentence has the rest.
+        const calm = Answers.shown(tableCtx(ctx), Catalog.loadCatalog(tableCtx(ctx))!, only, "/llm", "").curves!;
+        expect(calm.charts[0].lines.map(line => `${line.mark}${line.engine} ${line.dots.map(dot => `${dot.users}`).join(" ")}`).toSorted()).toEqual(["Vok 4 8 32", "vLLM 4 8"]);
+        expect(calm.charts[0].across.map(tick => tick.text)).toEqual(["4", "8", "32"]); expect(calm.above.map(v => v.run.slots)).toEqual([64]);
+        const asked = { ...only, view: "setups" };
         const curves = Answers.shown(tableCtx(ctx), Catalog.loadCatalog(tableCtx(ctx))!, asked, "/llm", "").curves!;
         for (const chart of curves.charts) {
             const seen = chart.lines.map(line => `${line.mark}${line.label}: ${line.dots.map(dot => `${dot.users}`).join(" ")}${line.path === "" ? " alone" : ""}`).toSorted();
@@ -1118,7 +1124,7 @@ test("a line of the curve joins only runs of one version, slot count, drafter an
         }
         // Each point keeps its place on the axis that all lines share.
         expect(curves.charts[0].across.map(tick => tick.text)).toEqual(["4", "8", "16", "32", "64"]);
-        const page = string(ctx.answer(Request("GET", `/llm?gpu=${CARD}&model=qwen4-35b-a3b`, [], b"")).body);
+        const page = string(ctx.answer(Request("GET", `/llm?gpu=${CARD}&model=qwen4-35b-a3b&view=setups`, [], b"")).body);
         for (const words of ["Vok, 512 slots, no drafter, 64 users", "<strong>a: vLLM</strong>", "<strong>b: Vok</strong>"]) { expect(page).toContain(words); }
     } finally { cleanupDb(dbPath); }
 });
@@ -1127,21 +1133,21 @@ test("a full series is drawn whole although another setup is faster at some numb
     try {
         const full = "vok serve m --slots 32 --context 32768"; const few = "vok serve m --slots 8 --context 262144";
         for (const [users, speed] of [[4, 600.0], [8, 861.0], [16, 1109.0], [32, 1819.0]]) { sendRun(ctx, { engine: "Vok", users: i64(users), agg: speed, command: full, draft: "DFlash 2" }); }
-        // Faster at 4 without a drafter, at 8 on a server of 8 slots, and at 16 with another version of the same day.
+        // Faster at 4 without a drafter, at 8 on a server of 8 slots, and at 16 with an older version of the same day, which does not stand for the engine.
         sendRun(ctx, { engine: "Vok", users: 4, agg: 640.0, command: full });
         sendRun(ctx, { engine: "Vok", users: 8, agg: 900.0, command: few, draft: "DFlash 2" });
         sendRun(ctx, { engine: "Vok", users: 16, agg: 1200.0, command: full, draft: "DFlash 2", version: "v0" });
-        // Where the setup of the line has no run, the best other one stands alone.
+        // Where the setup of the line has no run, the line ends.
         sendRun(ctx, { engine: "Vok", users: 64, agg: 3000.0, command: full });
         const cat = Catalog.loadCatalog(tableCtx(ctx))!;
         const asked = { ...Catalog.entityFilter("gpu", CARD), model: "qwen4-35b-a3b" };
         const seen = Answers.shown(tableCtx(ctx), cat, asked, "/llm", "");
         for (const chart of seen.curves!.charts) {
-            expect(chart.lines.map(line => `${line.mark}${line.label}: ${line.dots.map(dot => `${dot.users}`).join(" ")}`)).toEqual(["Vok: 4 8 16 32", "aVok, no drafter: 64"]);
+            expect(chart.lines.map(line => `${line.mark}${line.label}: ${line.dots.map(dot => `${dot.users}`).join(" ")}`)).toEqual(["Vok: 4 8 16 32"]);
         }
         expect(seen.curves!.charts[0].lines[0].dots.map(dot => dot.value)).toEqual([6000, 8610, 11090, 18190]);
         const best = seen.boards.boards.filter(each => each.measure === "all").toSorted((a, b) => a.users < b.users).map(each => each.entries[0].view.run.decodeAggX10);
-        expect(best).toEqual([6400, 9000, 12000, 18190, 30000]);
+        expect(best).toEqual([6400, 9000, 11090, 18190, 30000]);
         const pareto = Answers.shown(tableCtx(ctx), cat, { ...asked, view: "pareto" }, "/llm", "").headline!.pareto!.lines[0];
         expect(pareto.dots.map(dot => dot.aggX10)).toEqual([6000, 8610, 11090, 18190]);
         expect(pareto.path.split("M").length - 1).toBe(1);
@@ -1174,7 +1180,7 @@ test("lone runs near a usual number of users get letters of their own, and the l
         for (const users of [4, 8]) { sendRun(ctx, { engine: "SGLang", users, agg: 200.0, command: "A=off sglang serve m --max-running-requests=32" }); }
         sendRun(ctx, { engine: "SGLang", users: 30, agg: 900.0, command: "A=off sglang serve m --max-running-requests=64" });
         sendRun(ctx, { engine: "SGLang", users: 60, agg: 950.0 });
-        const asked = { ...Catalog.entityFilter("gpu", CARD), model: "qwen4-35b-a3b" };
+        const asked = { ...Catalog.entityFilter("gpu", CARD), model: "qwen4-35b-a3b", view: "setups" };
         const curves = Answers.shown(tableCtx(ctx), Catalog.loadCatalog(tableCtx(ctx))!, asked, "/llm", "").curves!;
         for (const chart of curves.charts) {
             expect(chart.lines.map(line => `${line.mark} ${line.label}: ${line.dots.map(dot => `${dot.users}`).join(" ")}`)).toEqual([
@@ -1182,18 +1188,18 @@ test("lone runs near a usual number of users get letters of their own, and the l
             ]);
         }
         expect(curves.charts[0].lines[2].setup.includes("slots unknown")).toBe(true);
-        // The throughput-latency chart keeps each point too, and its line breaks between slot counts.
+        // The throughput-latency chart draws the one setup of the engine.
         const line = Answers.shown(tableCtx(ctx), Catalog.loadCatalog(tableCtx(ctx))!, { ...asked, view: "pareto" }, "/llm", "").headline!.pareto!.lines[0];
-        expect(line.dots.map(dot => dot.slots)).toEqual([4, 8, 30, 60]);
-        expect(line.path.split("M").length - 1).toBe(3);
-        expect(line.setup).toContain("no drafter, 32 and 64 and unknown slots"); expect(line.label).toBe("SGLang");
+        expect(line.dots.map(dot => dot.slots)).toEqual([4, 8]);
+        expect(line.path.split("M").length - 1).toBe(1);
+        expect(line.setup).toContain("no drafter, 32 slots"); expect(line.label).toBe("SGLang");
         // A log that noted neither version nor command does not say that there was no drafter.
         const bare = sendRun(ctx, { engine: "Basalt", users: 4, agg: 100.0, version: "unknown", command: "" });
         expect(Computers.drafterWords(bare)).toBe("drafter not recorded"); expect(Computers.drafterWords({ ...bare, engineVersion: "0.10.0" })).toBe("no drafter");
         // Another setup of the engine: the line says which one it shows. Two lone builds of one short version differ in the legend.
         for (const [users, version] of [[16, "v1.1+aaa"], [24, "v1.1+bbb"], [32, "74d0ac424"]]) { sendRun(ctx, { engine: "SGLang", users: i64(users), agg: 990.0, version, command: "sglang serve m --max-num-seqs '32'" }); }
         const more = Answers.shown(tableCtx(ctx), Catalog.loadCatalog(tableCtx(ctx))!, { ...asked, view: "pareto" }, "/llm", "").headline!;
-        expect(more.pareto!.lines[0].label).toBe("SGLang, no drafter"); expect(more.pareto!.lines[0].setup).toContain("one of 4 setups");
+        expect(more.pareto!.lines[0].label).toBe("SGLang, 32 slots, no drafter"); expect(more.pareto!.lines[0].setup).toContain("one of 4 setups");
         for (const [i, one] of more.pareto!.lines.entries()) {
             expect(one.labelX + one.label.length * 7 <= Answers.P_WIDTH).toBe(true);
             for (const two of more.pareto!.lines.slice(0, i)) {
@@ -1202,7 +1208,110 @@ test("lone runs near a usual number of users get letters of their own, and the l
             }
         }
         const legend = Answers.shown(tableCtx(ctx), Catalog.loadCatalog(tableCtx(ctx))!, asked, "/llm", "").curves!.charts[0].lines.map(each => `${each.mark} ${each.setup}`);
-        for (const words of ["v1.1+aaa, NVFP4, no drafter, 32 slots", "v1.1+bbb, NVFP4, no drafter, 32 slots", "74d0ac424, NVFP4, no drafter, 32 slots"]) { expect(legend.some(each => each.endsWith(words))).toBe(true); }
+        for (const words of ["v1.1+aaa, NVFP4, no drafter, 32 slots", "v1.1+bbb, NVFP4, no drafter, 32 slots"]) { expect(legend.some(each => each.endsWith(words))).toBe(true); }
+    } finally { cleanupDb(dbPath); }
+});
+test("the line of an engine is its newest version, not an older one with one more point, and it reaches 64 users when that run comes", () => {
+    const { ctx, dbPath } = freshContext("series-newest");
+    try {
+        const full = "vok serve m --slots 32";
+        const pair = { ...Catalog.entityFilter("gpu", CARD), model: "qwen4-35b-a3b" };
+        const seen = (): Vec<string> => Answers.shown(tableCtx(ctx), Catalog.loadCatalog(tableCtx(ctx))!, pair, "/llm", "").curves!.charts[0].lines.map(line => `${line.dots[0].view.run.engineVersion} ${line.dots.map(dot => `${dot.users}`).join(" ")}`);
+        for (const users of [4, 8, 16, 24, 32]) { sendRun(ctx, { engine: "Vok", users, agg: 900.0, command: full, version: "0.6.6" }); }
+        // The first runs of a new version do not take the line of a full series.
+        for (const users of [4, 8]) { sendRun(ctx, { engine: "Vok", users, agg: 700.0, command: full, version: "0.6.7" }); }
+        expect(seen()).toEqual(["0.6.6 4 8 16 24 32"]);
+        sendRun(ctx, { engine: "Vok", users: 32, agg: 700.0, command: full, version: "0.6.7" });
+        expect(seen()).toEqual(["0.6.7 4 8 32"]);
+        sendRun(ctx, { engine: "Vok", users: 64, agg: 750.0, command: full, version: "0.6.7" });
+        expect(seen()).toEqual(["0.6.7 4 8 32 64"]);
+    } finally { cleanupDb(dbPath); }
+});
+test("of two versions of one day the newer one stands for the engine, and no row mixes them", () => {
+    for (const [newer, older] of [["0.6.7", "0.6.6"], ["0.10.0", "0.9.9"], ["0.6.7 pre-release (e76763f1a3)", "0.6.6"], ["0.6.7", "0.6.7 pre-release (e76763f1a3)"], ["main (e76763f1a3)", "0.6.7"], ["b13807", "b9999"], ["v0.7.1", "0.7.0"], ["0.1", "74d0ac424"], ["74d0ac424", "unknown"]]) {
+        expect(Computers.versionCompare(newer, older) > 0).toBe(true); expect(Computers.versionCompare(older, newer) < 0).toBe(true);
+    }
+    expect(Computers.versionCompare("74d0ac424", "fe3b08b94")).toBe(0);
+    const { ctx, dbPath } = freshContext("newest-of-day");
+    try {
+        // The newer version came first and is slower.
+        const now = sendRun(ctx, { engine: "Vok", users: 8, agg: 500.0, version: "0.6.7" });
+        sendRun(ctx, { engine: "Vok", users: 8, agg: 900.0, version: "0.6.6" });
+        const cat = Catalog.loadCatalog(tableCtx(ctx))!;
+        expect(boardsFor(cat, Catalog.entityFilter("gpu", CARD)).boards[0].entries.map(each => each.view.run.id)).toEqual([now.id]);
+        expect(Catalog.filterRuns(cat, Catalog.entityFilter("gpu", CARD)).map(v => v.run.engineVersion)).toEqual(["0.6.7"]);
+        expect(Answers.buildMultiCompare(cat, "qwen4-35b-a3b", CARD, "", "").selectedEngines[0].version).toBe("0.6.7");
+    } finally { cleanupDb(dbPath); }
+});
+test("a series on a server of other slots stays among the current runs beside the newer one", () => {
+    const { ctx, dbPath } = freshContext("beside");
+    try {
+        const small = sendRun(ctx, { engine: "Vok", users: 8, agg: 900.0, command: "vok serve m --slots 8" });
+        const wide = sendRun(ctx, { engine: "Vok", users: 8, agg: 861.0, command: "vok serve m --slots 32" });
+        const old = sendRun(ctx, { engine: "Vok", users: 8, agg: 800.0, command: "vok serve m --slots 16", version: "v0" });
+        const ids = Catalog.filterRuns(Catalog.loadCatalog(tableCtx(ctx))!, Catalog.entityFilter("gpu", CARD)).map(v => v.run.id);
+        expect(ids.includes(small.id) && ids.includes(wide.id)).toBe(true); expect(ids.includes(old.id)).toBe(false);
+    } finally { cleanupDb(dbPath); }
+});
+test("a run is an outlier only against a verified run of the same quant, drafter and server", () => {
+    const { ctx, dbPath } = freshContext("outlier");
+    try {
+        const send = (agg: f64, draft: string, command: string, quant: string, who: string, verified: bool): BenchRun => Store.submit(ctx.db, {
+            modelName: "Qwen4-35B-A3B", modelHfRepo: "", engineName: "Vok", engineVersion: "v1", quant, kvFormat: "Q8", draftMethod: draft,
+            os: "Linux", osVersion: "", backend: "CUDA", gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 4080", gpuArch: "", gpuCount: 1, vramPerGpuMib: 16376, cpuModel: "EPYC 9474F",
+            hostRamMib: 0, topology: "", workload: "parallel-4x", suiteVersion: "suite-v1", conditions: undefined, promptTokens: 64, cachedTokens: 0, outputTokens: 256,
+            contextLen: 32768, slots: 4, decodeSolo: agg / 4.0, decodeAgg: agg, prefillTps: 0.0, ttftMs: 60, watts: 0, tokPerW: 0.0, exactPass: 1, vramUsedMib: 0, ramUsedMib: 0,
+            wallMs: 3000, command, notes: "", submitter: who, submitterId: `github:${who}`, submitterAvatar: "", sourceKind: "cli",
+            sourceLabel: "CLI", sourceUrl: "", attested: true, measuredDay: "2026-12-20", verified
+        }, sys.time(), verified)!.run;
+        const plain = "vok serve m --slots 32";
+        expect(send(52.0, "none", plain, "NVFP4", "@lab", true).status).toBe("verified");
+        // Another drafter, server or quant has no verified run yet.
+        expect(send(257.0, "DFlash 2", plain, "NVFP4", "@a", false).status).toBe("unverified");
+        expect(send(257.0, "none", "vok serve m --slots 512", "NVFP4", "@b", false).status).toBe("unverified");
+        expect(send(257.0, "none", plain, "Q4_K", "@c", false).status).toBe("unverified");
+        // The same setup: 3 times is the limit, and a drafter's own verified run catches its outliers.
+        expect(send(150.0, "none", plain, "NVFP4", "@d", false).status).toBe("unverified");
+        expect(send(257.0, "none", plain, "NVFP4", "@e", false).status).toBe("flagged");
+        expect(send(250.0, "DFlash 2", plain, "NVFP4", "@lab", true).status).toBe("verified");
+        expect(send(900.0, "DFlash2", plain, "NVFP4", "@f", false).status).toBe("flagged");
+    } finally { cleanupDb(dbPath); }
+});
+test("the start page takes a model and a GPU each by itself, and a pair without runs gives the nearest one and says so", () => {
+    const { ctx, dbPath } = freshContext("picker");
+    try {
+        for (const users of [4, 8]) { sendRun(ctx, { engine: "Vok", users, agg: 300.0 }); }
+        const other = (modelName: string, gpuModel: string, vram: i64): void => { void(Store.submit(ctx.db, {
+            modelName, modelHfRepo: "", engineName: "Vok", engineVersion: "v1", quant: "NVFP4", kvFormat: "Q8", draftMethod: "none",
+            os: "Linux", osVersion: "", backend: "CUDA", gpuVendor: "NVIDIA", gpuModel, gpuArch: "", gpuCount: 1, vramPerGpuMib: vram, cpuModel: "EPYC 9474F",
+            hostRamMib: 0, topology: "", workload: "solo-conv", suiteVersion: "suite-v1", conditions: undefined, promptTokens: 64, cachedTokens: 0, outputTokens: 256,
+            contextLen: 32768, slots: 1, decodeSolo: 50.0, decodeAgg: 50.0, prefillTps: 0.0, ttftMs: 60, watts: 0, tokPerW: 0.0, exactPass: 1, vramUsedMib: 0, ramUsedMib: 0,
+            wallMs: 3000, command: "vok serve", notes: "", submitter: "@someone", submitterId: "github:@someone", submitterAvatar: "", sourceKind: "cli",
+            sourceLabel: "CLI", sourceUrl: "", attested: true, measuredDay: "2026-12-20", verified: true
+        }, sys.time(), true)!); };
+        other("muse-glimmer-1.5-30b", "NVIDIA GeForce RTX 4060 Laptop", 8188);
+        const cat = Catalog.loadCatalog(tableCtx(ctx))!;
+        const LAPTOP = "nvidia-geforce-rtx-4060-laptop"; const MUSE = "muse-glimmer-1.5-30b";
+        const first = Picker.pick(cat, { model: "qwen4-35b-a3b", gpu: CARD, keep: "" })!;
+        expect(`${first.headline.modelSlug} ${first.headline.gpuSlug} ${first.picker.moved}`).toBe(`qwen4-35b-a3b ${CARD} false`);
+        const row = first.picker.gpus.map(each => `${each.label} ${each.memory}${each.missing ? " missing" : ""}`);
+        expect(row.indexOf("RTX 4060 Laptop 8 GB missing") >= 0 && row.indexOf("RTX 4060 Laptop 8 GB missing") < row.indexOf("RTX 4080 16 GB")).toBe(true);
+        expect(Picker.pick(cat, { model: "", gpu: "", keep: "" })!.headline.isFeatured).toBe(true);
+        for (const name of ["Muse-Glimmer-1.5-30B", "Qwen4-35B-A3B"]) { expect(first.picker.models.some(each => each.label === name)).toBe(true); }
+        expect(first.picker.allHref).toBe(`/llm?model=qwen4-35b-a3b&gpu=${CARD}`);
+        // A GPU without runs of the model stays chosen, and the model changes; `keep` turns that round.
+        const byGpu = Picker.pick(cat, { model: "qwen4-35b-a3b", gpu: LAPTOP, keep: "" })!;
+        expect(`${byGpu.headline.modelSlug} ${byGpu.headline.gpuSlug}`).toBe(`${MUSE} ${LAPTOP}`);
+        expect(byGpu.picker.note).toContain("No runs of Qwen4-35B-A3B on RTX 4060 Laptop yet. Shown: Muse-Glimmer-1.5-30B");
+        const byModel = Picker.pick(cat, { model: MUSE, gpu: CARD, keep: "model" })!;
+        expect(`${byModel.headline.modelSlug} ${byModel.headline.gpuSlug !== CARD} ${byModel.picker.moved}`).toBe(`${MUSE} true true`);
+        expect(Picker.pick(cat, { model: "no-such", gpu: "", keep: "" })!.picker.note).toContain("nearest");
+        // The page: plain links on the start page, one chosen in each row, and words with bars where no line can be drawn.
+        const get = (path: string): string => string(ctx.answer(Request("GET", path, [], b"")).body);
+        const page = get(`/?llm_model=${MUSE}&llm_gpu=${LAPTOP}`);
+        for (const words of ["role=\"radiogroup\"", "Measured so far", "All results for Muse-Glimmer-1.5-30B on RTX 4060 Laptop", `href="/?llm_model=${MUSE}&amp;llm_gpu=${LAPTOP}"`]) { expect(page).toContain(words); }
+        expect(page.split("aria-checked=\"true\"").length - 1).toBe(2); expect(page).not.toContain("<svg viewBox=\"0 0 460");
+        expect(get("/")).toContain("<svg viewBox=\"0 0 460");
     } finally { cleanupDb(dbPath); }
 });
 test("a page answers what fits a memory, how the speed changes with concurrency, and two engines side by side", () => {

@@ -148,6 +148,43 @@ class BenchAnalytics extends HTMLElement {
           }
         });
       };
+      // A row of [data-pick] links is one stop of the Tab key; the arrow keys go along it, and Space takes the link.
+      const rest = (row, on) => { for (const each of row.querySelectorAll("a")) { each.tabIndex = each === on ? 0 : -1; } };
+      // On a phone a row is wider than the screen: its chosen link comes into view, now and after each change of the page.
+      const showChosen = () => {
+        for (const row of document.querySelectorAll("[data-pick]")) {
+          const chosen = row.querySelector("a[aria-checked=true]");
+          if (!chosen || row.dataset.shown === chosen.dataset.k) continue;
+          row.dataset.shown = chosen.dataset.k;
+          const at = chosen.getBoundingClientRect(), box = row.getBoundingClientRect();
+          if (at.left < box.left || at.right > box.right - 48) row.scrollLeft += at.left - box.left - (box.width - at.width) / 2;
+        }
+      };
+      showChosen();
+      // The font comes later and changes the widths, so the place is taken again.
+      const widths = new ResizeObserver(() => { for (const row of document.querySelectorAll("[data-pick]")) { delete row.dataset.shown; } showChosen(); });
+      for (const chosen of document.querySelectorAll("[data-pick] a[aria-checked=true]")) { widths.observe(chosen); }
+      new MutationObserver(showChosen).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["aria-checked"] });
+      document.addEventListener("focusin", (e) => {
+        const chip = e.target && e.target.closest ? e.target.closest("[data-pick] a") : null;
+        if (!chip) return;
+        const row = chip.closest("[data-pick]");
+        const chosen = row.querySelector("a[aria-checked=true]");
+        const entered = !row.contains(e.relatedTarget) && e.relatedTarget && chip.matches(":focus-visible");
+        if (entered && chosen && chosen !== chip && !row.hasAttribute("data-entered")) { row.setAttribute("data-entered", ""); chosen.focus(); row.removeAttribute("data-entered"); return; }
+        rest(row, chip);
+      });
+      document.addEventListener("keydown", (e) => {
+        const chip = e.target && e.target.closest ? e.target.closest("[data-pick] a") : null;
+        if (!chip || e.altKey || e.ctrlKey || e.metaKey) return;
+        if (e.key === " ") { e.preventDefault(); chip.click(); return; }
+        const all = [...chip.closest("[data-pick]").querySelectorAll("a")];
+        const at = all.indexOf(chip);
+        const to = e.key === "ArrowRight" || e.key === "ArrowDown" ? at + 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? at - 1 : e.key === "Home" ? 0 : e.key === "End" ? all.length - 1 : NaN;
+        if (Number.isNaN(to)) return;
+        e.preventDefault();
+        all[(to + all.length) % all.length].focus();
+      });
       // Navigate when a suite chooser <select data-nav-select> changes.
       document.addEventListener("change", (e) => {
         const el = e.target;

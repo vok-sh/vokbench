@@ -438,6 +438,36 @@ function auditMobileViewport(b: mut Browser, label: string, shotDir: string, has
     return issues;
 }
 
+/** The two rows of the start page: a press changes the numbers in place, the chips and the page do not move, the address
+ * keeps the choice, Back takes it back, and the arrow keys go along a row. */
+function verifyPicker(b: mut Browser): void throws string {
+    b.goto(`http://${HOST}/`);
+    b.until("document.querySelectorAll('[data-pick]').length === 2 && !!window.customElements.get('bench-analytics')", 15000);
+    b.require("[...document.querySelectorAll('[data-pick]')].every(r => { const a = r.querySelector('[aria-checked=true]').getBoundingClientRect(), w = r.getBoundingClientRect(); return a.left >= w.left - 1 && a.right <= w.right + 1; })");
+    void(b.eval("window.__spaAlive = 42; document.querySelector('.vb-pick').scrollIntoView({block: 'start'}); window.__title = document.querySelector('.vb-picked h2').innerText;"));
+    const place = "JSON.stringify([Math.round(scrollY), Math.round(document.querySelector('.vb-hl-top').getBoundingClientRect().top)])";
+    const at = b.eval(place).valueOr(Json.string("")).text();
+    // Another GPU that has runs, then one without: the note says what is shown.
+    void(b.eval("document.querySelectorAll('[data-pick]')[1].querySelector('a[aria-checked=false]:not(.missing)').click()"));
+    b.until("location.pathname === '/' && location.search.includes('llm_gpu=') && document.querySelector('.vb-picked h2').innerText !== window.__title", 10000);
+    b.require("window.__spaAlive === 42");
+    if (b.eval(place).valueOr(Json.string("")).text() !== at) { throw `a press on a GPU moved the page: ${at}, then ${b.eval(place).valueOr(Json.string("")).text()}`; }
+    void(b.eval("window.__title = document.querySelector('.vb-picked h2').innerText; document.querySelectorAll('[data-pick]')[1].querySelector('a.missing').click()"));
+    b.until("!!document.querySelector('.vb-pick-note.moved') && document.querySelector('.vb-pick-note').innerText.includes('No runs of')", 10000);
+    b.require("window.__spaAlive === 42 && document.querySelector('.vb-pick-note').scrollHeight <= document.querySelector('.vb-pick-note').clientHeight + 1");
+    if (b.eval(place).valueOr(Json.string("")).text() !== at) { throw `a press on a pair without runs moved the page: ${at}, then ${b.eval(place).valueOr(Json.string("")).text()}`; }
+    void(b.eval("history.back()"));
+    b.until("document.querySelector('.vb-picked h2').innerText === window.__title", 10000);
+    // Keys: the arrow goes to the next chip, Space takes it, and the focus stays on it.
+    void(b.eval("document.querySelector('[data-pick] a[aria-checked=true]').focus(); window.__title = document.querySelector('.vb-picked h2').innerText;"));
+    void(b.key("ArrowRight", "ArrowRight", 39, 0));
+    b.require("document.activeElement.matches('[data-pick] a[aria-checked=false]')");
+    void(b.key(" ", "Space", 32, 0));
+    b.until("document.activeElement.matches('[data-pick] a[aria-checked=true]') && document.querySelector('.vb-picked h2').innerText !== window.__title", 10000);
+    b.require("window.__spaAlive === 42 && document.documentElement.scrollWidth <= window.innerWidth + 1");
+    console.log("model and GPU of the start page ok");
+}
+
 function verifyMobile(b: mut Browser, label: string, shotDir: string, hasCompare: bool): void throws string {
     const issues = auditMobileViewport(b, label, shotDir, hasCompare);
     if (issues.length > 0) {
@@ -523,12 +553,12 @@ function main(): i64 {
     if (shotDir !== "") { try { sys.makeDirectories(shotDir); } catch {} }
     let failure = "";
     let desk = Cdp.launch(`${tmp}/chrome-desk`, rules, Cdp.Screen(1440, 900, 1, false));
-    try { verifyDesktop(desk, shotDir, hasCompare); } catch (e) { failure = `desktop: ${e}`; }
+    try { verifyPicker(desk); verifyDesktop(desk, shotDir, hasCompare); } catch (e) { failure = `desktop: ${e}`; }
     desk.dispose();
 
     if (failure === "") {
         let mob390 = Cdp.launch(`${tmp}/chrome-mob390`, rules, Cdp.phone());
-        try { verifyMobile(mob390, "mob390", shotDir, hasCompare); } catch (e) { failure = `mobile-390:\n  - ${e}`; }
+        try { verifyPicker(mob390); verifyMobile(mob390, "mob390", shotDir, hasCompare); } catch (e) { failure = `mobile-390:\n  - ${e}`; }
         mob390.dispose();
     }
     if (failure === "") {

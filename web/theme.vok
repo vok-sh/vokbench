@@ -538,6 +538,7 @@ code, pre, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-
 .c-line path { stroke: var(--line); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 .c-line.c-quoted path { stroke-dasharray: 5 4; }
 .c-dot { fill: var(--line); stroke: var(--color-surface); stroke-width: 2; }
+.c-key { fill: var(--line); }
 .c-hit { fill: transparent; }
 .c-line a:hover .c-dot, .c-line a:focus-visible .c-dot { stroke: var(--color-fg); stroke-width: 2.5; }
 .c-line a:focus-visible { outline: none; }
@@ -616,6 +617,24 @@ code, pre, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-
   display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
   margin-bottom: 10px;
 }
+.vb-pick { margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px solid var(--color-line); }
+.vb-pick-row { display: grid; grid-template-columns: 52px minmax(0, 1fr); align-items: start; gap: 8px; margin-bottom: 8px; }
+.vb-pick-name { font-size: 12px; font-weight: 700; color: var(--color-muted); padding-top: 5px; }
+.vb-pick-chips { margin-bottom: 0; }
+.vb-pick-chips .lb-pick { gap: 5px; }
+.vb-pick-chips .lb-pick.last { margin-right: 10px; }
+.vb-pick-chips .lb-pick.missing { border-style: dashed; font-weight: 500; }
+.vb-pick-chips .lb-pick:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
+.vb-pick-gb { font-weight: 500; color: var(--color-muted); }
+.vb-pick-note { margin: 0; min-height: 20px; font-size: 12px; line-height: 20px; color: var(--color-muted); }
+.vb-pick-note.moved { color: var(--color-fg); font-weight: 600; }
+.vb-pick-all { font-size: var(--text-sm); font-weight: 600; }
+.vb-pick-h3 { margin: 4px 0 10px; font-size: var(--text-sm); }
+.vb-pick-bar { color: var(--color-fg); text-decoration: none; }
+.vb-pick-bar:hover { text-decoration: none; } .vb-pick-bar:hover strong { color: var(--color-accent); }
+.vb-pick-bar .vb-hbar-lbl .muted { font-size: 12px; }
+.vb-lead-grid.one { grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 900px) { .vb-pick-charts { min-height: 430px; } .vb-picked .vb-lead-card { min-height: 112px; } }
 .vb-lead-grid {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
   margin-bottom: 12px;
@@ -1146,6 +1165,13 @@ code, pre, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-
   }
   .vb-pair-links::-webkit-scrollbar { display: none; }
   .vb-pair-links .lb-pick { flex: 0 0 auto; white-space: nowrap; }
+  .c-charts .c-tick, .c-charts .c-end { font-size: 18px; }
+  .c-charts svg { overflow: visible; }
+  .vb-pick-row { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .vb-pick-name { padding-top: 0; }
+  .vb-pick-chips::after { content: ""; flex: 0 0 44px; }
+  .vb-pick-note { min-height: 60px; }
+  .vb-pick-all { min-height: 44px; display: inline-flex; align-items: center; }
   .vb-suite-details > summary { min-height: 44px; padding: 0; }
   .vb-suite-details-btn { padding: 4px 10px; }
   .vb-lead-grid { grid-template-columns: 1fr; gap: 8px; }

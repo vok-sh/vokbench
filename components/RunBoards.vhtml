@@ -7,6 +7,7 @@
 // - Restored 12-26 dual scaling curves (All users together & Each user, users 1..64) + inline Pareto switch
 // - Clean <=10-row default table with 'Show all', GPU x engine view switch, row checkboxes -> Compare,
 //   no redundant Workload column, and Quant/Draft/Check/VRAM neatly inside each opened row
+import * as Picker from "../web/picker.vok";
 import * as Http from "vok/http";
 import * as Text from "vok/text";
 import {
@@ -406,6 +407,7 @@ function matrixMetricTabs(x: Asked): Vec<BenchKit.Tab> {
 function chartSwitchTabs(x: Asked): Vec<BenchKit.Tab> {
     return [
         { key: "curves", label: "Scaling (1–64 users)", href: filterHref({ ...x, f: { ...x.f, view: "" } }) },
+        { key: "setups", label: "All setups", href: filterHref({ ...x, f: { ...x.f, view: "setups" } }) },
         { key: "pareto", label: "Throughput vs latency", href: filterHref({ ...x, f: { ...x.f, view: "pareto" } }) }
     ];
 }
@@ -415,8 +417,11 @@ function tableSwitchTabs(x: Asked): Vec<BenchKit.Tab> {
         { key: "matrix", label: "GPU × engine", href: filterHref({ ...x, f: { ...x.f, view: "matrix" } }) }
     ];
 }
+function chartView(x: Asked): string { return x.f.view === "pareto" || x.f.view === "setups" ? x.f.view : "curves"; }
+/** The sentence about the runs with more users than C has: BRIEF names only the highest. */
+function aboveRuns(c: Curves, brief: bool): Vec<RunView> { return brief ? c.above.slice(0, 1) : c.above; }
 function pairHref(x: Asked, model: string, gpu: string): string {
-    return filterHref({ ...x, f: { ...x.f, model, gpu, view: x.f.view === "pareto" ? "pareto" : "" } });
+    return filterHref({ ...x, f: { ...x.f, model, gpu, view: chartView(x) === "curves" ? "" : x.f.view } });
 }
 function orderedQuickPicks(list: Vec<QuickPick>, activeModel: string, activeGpu: string): Vec<QuickPick> {
     const active = list.filter(qp => qp.model === activeModel && qp.gpu === activeGpu);
@@ -440,7 +445,7 @@ function sourcePlainClass(r: RunView): string {
             <span class="vb-lead-num mono">{l.value + " " + l.unit}</span>
         </div>
         <div class="vb-lead-sub">
-            <span if={l.perUser !== ""}>{l.perUser + " · "}</span>
+            <span if={l.perUser !== ""}>{l.perUser + (l.margin !== "" || l.vokNote !== "" ? " · " : "")}</span>
             <span if={l.margin !== ""}>{l.margin}</span>
             <span if={l.vokNote !== ""}>{(l.margin !== "" ? " · " : "") + l.vokNote}</span>
         </div>
@@ -448,11 +453,11 @@ function sourcePlainClass(r: RunView): string {
     </a>
 </template>
 
-<template fn="scalingCharts(c: Curves)">
+<template fn="scalingCharts(c: Curves, brief: bool)">
     <div class="c-charts">
         <figure each={g of c.charts} class="vb-chart-box">
             <figcaption>{g.title}</figcaption>
-            <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} role="img" aria-label={g.title + " over 1 to 64 users"}>
+            <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} role="img" aria-label={g.title + ` over 1 to ${c.last} users`}>
                 <g each={t of g.up}>
                     <line class="c-grid" x1={string(LEFT)} y1={string(t.at)} x2={string(RIGHT)} y2={string(t.at)}/>
                     <text class="c-tick" x={string(LEFT - 6)} y={string(t.at + 4)} text-anchor="end">{t.text}</text>
@@ -467,18 +472,21 @@ function sourcePlainClass(r: RunView): string {
                         <circle class="c-dot" cx={string(d.x)} cy={string(d.y)} r="4.5"/>
                     </a>
                 </g>
-                <text each={l of g.lines} class="c-end" x={string(l.labelX)} y={string(l.labelY + 4)} text-anchor={l.mark === "" ? "start" : "middle"}>{l.mark === "" ? l.engine : l.mark}</text>
+                <circle each={l of g.lines.filter(each => each.mark === "")} class={`c-key c-s${l.slot}`} cx={string(l.labelX + 1)} cy={string(l.labelY)} r="3"/>
+                <text each={l of g.lines} class="c-end" x={string(l.mark === "" ? l.labelX + 8 : l.labelX)} y={string(l.labelY + 4)} text-anchor={l.mark === "" ? "start" : "middle"}>{l.mark === "" ? l.engine : l.mark}</text>
             </svg>
         </figure>
     </div>
     <div class="c-legend">
-        <span each={l of c.names}><i class={`c-s${l.slot}${l.gap === "" ? "" : " c-dashed"}`}></i><strong>{l.mark === "" ? l.engine : `${l.mark}: ${l.engine}`}</strong><span class="muted">{l.setup !== "" ? " " + l.setup : ""}{l.gap !== "" ? " (dashed: other host)" : ""}</span></span>
+        <span each={l of c.names}><i class={`c-s${l.slot}${l.gap === "" ? "" : " c-dashed"}`}></i><strong>{l.mark === "" ? l.engine : `${l.mark}: ${l.engine}`}</strong><span class="muted">{l.setup !== "" ? " " + l.setup : ""}{l.gap !== "" ? " (dashed: another day or computer)" : ""}</span></span>
     </div>
     <p class="lb-table-note">
-        {"Solid lines ran on one computer; dashed lines ran on another computer. A line joins only runs of one version, slot count, drafter and quant; other runs stand alone, with a letter."}
+        {"Each line is one setup of an engine: one version, server setting, drafter and quant."}
+        <template if={c.others}>{" A line with a letter is another setup of the same engine."}</template>
+        <template if={c.charts.some(g => g.lines.some(l => l.gap !== ""))}>{" A dashed line ran on another day or computer."}</template>
         <template if={c.above.length > 0}>
-            {" Above 64 users: "}
-            <template each={v, i of c.above}>{i > 0 ? ", " : ""}<a href={runHref(v.run)}>{`${v.engine.name} ${fmtTpsShort(v.run.decodeAggX10)} tok/s (${v.run.slots} users)`}</a></template>{"."}
+            {brief ? ` Highest above ${c.last} users: ` : ` Above ${c.last} users: `}
+            <template each={v, i of aboveRuns(c, brief)}>{i > 0 ? ", " : ""}<a href={runHref(v.run)}>{`${v.engine.name} ${fmtTpsShort(v.run.decodeAggX10)} tok/s (${v.run.slots} users)`}</a></template>{"."}
         </template>
     </p>
 </template>
@@ -496,7 +504,7 @@ function sourcePlainClass(r: RunView): string {
             </div>
             <div class="vb-hl-controls">
                 <template if={showChartSwitch && hl.curves !== undefined}>
-                    {BenchKit.switchBar(chartSwitchTabs(x), x.f.view === "pareto" ? "pareto" : "curves", "Chart view")}
+                    {BenchKit.switchBar(chartSwitchTabs(x), chartView(x), "Chart view")}
                 </template>
             </div>
         </div>
@@ -514,8 +522,58 @@ function sourcePlainClass(r: RunView): string {
             {paretoView(hl.pareto!)}
         </template>
         <template if={x.f.view !== "pareto" && hl.curves !== undefined}>
-            {scalingCharts(hl.curves!)}
+            {scalingCharts(hl.curves!, false)}
         </template>
+    </section>
+</template>
+
+<template fn="chipRow(title: string, chips: Vec<Picker.Chip>)">
+    <div class="vb-pick-row">
+        <span class="vb-pick-name" id={`pick-${title}`}>{title}</span>
+        <div class="vb-pair-links vb-pick-chips" role="radiogroup" aria-labelledby={`pick-${title}`} data-pick="">
+            <template each={c of chips}>
+                <a data-k={`${title}-${c.key}`} class={`lb-pick${c.active ? " active" : ""}${c.missing ? " missing" : ""}${c.last ? " last" : ""}`} role="radio" aria-checked={c.active ? "true" : "false"} aria-label={c.says} href={c.href} rel="nofollow" data-keep-scroll="">{c.label}<span if={c.memory !== ""} class="vb-pick-gb">{c.memory}</span></a>
+            </template>
+        </div>
+    </div>
+</template>
+
+<template fn="pickedBlock(hl: LlmHeadline, p: Picker.Picker)" export>
+    <section class="vb-headline-block vb-picked" aria-label="Speed of one model on one GPU">
+        <div class="vb-pick">
+            {chipRow("Model", p.models)}
+            {chipRow("GPU", p.gpus)}
+            <p class={p.moved ? "vb-pick-note moved" : "vb-pick-note"} role="status">{p.note}</p>
+        </div>
+        <div class="vb-hl-top">
+            <div class="vb-hl-title">
+                <h2>
+                    <a href={entityHref("model", hl.modelSlug)}>{hl.modelName}</a>
+                    {" on "}
+                    <a href={entityHref("gpu", hl.gpuSlug)}>{hl.gpuLabel}</a>
+                </h2>
+                <span class="small muted">{plural(hl.runs, "current result") + (hl.day !== "" ? ", newest " + hl.day : "")}</span>
+            </div>
+            <a class="vb-pick-all" href={p.allHref}>{p.allText + " →"}</a>
+        </div>
+        <div if={hl.many !== undefined || hl.solo !== undefined} class={hl.many !== undefined && hl.solo !== undefined ? "vb-lead-grid" : "vb-lead-grid one"}>
+            <template if={hl.many !== undefined}>{leaderCard(hl.many!, true)}</template>
+            <template if={hl.solo !== undefined}>{leaderCard(hl.solo!, false)}</template>
+        </div>
+        <div class="vb-pick-charts">
+            <template if={hl.curves !== undefined}>{scalingCharts(hl.curves!, true)}</template>
+            <template if={hl.curves === undefined}>
+                <h3 class="vb-pick-h3">Measured so far</h3>
+                <div class="vb-hbar-list">
+                    <a each={b of hl.bars} class="vb-hbar-row vb-pick-bar" href={b.href}>
+                        <span class="vb-hbar-lbl"><strong>{b.engine}</strong><span class="muted">{b.work}</span></span>
+                        <span class="vb-hbar-track" aria-hidden="true"><i class={b.best ? "vb-hbar-fill best" : "vb-hbar-fill"} style={`--fill: ${b.percent}%`}></i></span>
+                        <span class="vb-hbar-val mono">{b.value}</span>
+                    </a>
+                </div>
+                <p class="lb-table-note">No engine has runs at two or more numbers of users here, so there is no line to draw yet.</p>
+            </template>
+        </div>
     </section>
 </template>
 

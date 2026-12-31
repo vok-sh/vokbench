@@ -16,10 +16,12 @@ import {
     catalogMeta, engineBaseName, entityFilter, entityHref, entityPage, filterRuns, filterRunsUnsorted, fmtTpsShort, fmtVram,
     gpuShortLabel, gpuSlug, loadCatalog
 } from "./catalog_query.vok";
-import {computerOf, concurrencyBucket, drafterWords, effortOf, rankingGroupOf, sameComputer, seriesOf, serverContext, serverSlots, sharedComputer} from "./computers.vok";
+import {
+    computerOf, concurrencyBucket, drafterWords, effortOf, newerVersion, sameComputer, sameVersion, seriesOf, serverContext, serverSlots, sharedComputer
+} from "./computers.vok";
 import {
     Board, Boards, Measure, QuickPick, UnifiedTable,
-    boards, better, levelViews, measureOf, topPairs, unifiedTable, valueOf, widestMultiPair, widestPair
+    boards, better, compactGpuName, levelViews, measureOf, topPairs, unifiedTable, valueOf, widestMultiPair, widestPair
 } from "./ranking.vok";
 import {displayEngineVersion, filterHref, provenanceBadgeLabel, runHref} from "./format.vok";
 
@@ -100,7 +102,7 @@ export type Dot = { x: i64; y: i64; users: i64; value: i64; view: RunView; };
  * how it differs; such a line has a letter (`mark`) at its last point, which the legend explains. */
 export type Line = { engine: string; label: string; mark: string; setup: string; gap: string; slot: i64; path: string; dots: Vec<Dot>; labelX: i64; labelY: i64; };
 export type Chart = { title: string; lines: Vec<Line>; across: Vec<Tick>; up: Vec<Tick>; };
-export type Curves = { charts: Vec<Chart>; names: Vec<Line>; above: Vec<RunView>; computer: string; unranked: Vec<string>; };
+export type Curves = { charts: Vec<Chart>; names: Vec<Line>; above: Vec<RunView>; last: i64; others: bool; computer: string; unranked: Vec<string>; };
 
 /** One workload that both engines ran for head-to-head comparison. */
 export type Match = {
@@ -136,7 +138,12 @@ export type LlmHeadline = {
     solo: Option<LeaderSummary>;
     curves: Option<Curves>;
     pareto: Option<ParetoChart>;
+    /** What was measured, in words and bars, when no engine has a line. */
+    bars: Vec<Bar>;
+    runs: i64;
+    day: string;
 };
+export type Bar = { engine: string; work: string; value: string; percent: i64; href: string; best: bool; };
 
 export type Shown = {
     rows: i64;
@@ -171,6 +178,10 @@ export const P_TOP: i64 = 22;
 export const P_BOTTOM: i64 = 342;
 
 const MOST_LINES = 8;
+const MOST_OTHERS = 6;
+const MOST_BARS = 8;
+/** The least space between two names in a chart: a phone shows them in 18 units. */
+const LABEL_STEP = 18;
 const COLORED = ["vok", "vllm", "sglang", "llama.cpp", "strata", "basalt", "exllamav3", "tensorfold"];
 
 /** Models that actually have at least one eligible run under the active GPU/filters, with count beside each. */
@@ -293,70 +304,68 @@ function summarizeLeader(b: Board, heading: string): Option<LeaderSummary> {
     };
 }
 
-/** Builds scaling curves across users 1..64 directly from the unified boards so curves always match the table. */
-function scalingCurvesFromBoards(computed: Boards, allRows: Vec<RunView>): Option<Curves> {
-    const soloPrefs = ["solo-conv", "solo-prose", "solo-code", "solo-json"];
-    let soloBoard: Option<Board> = undefined;
-    let soloBestEng: i64 = -1;
-    for (const wl of soloPrefs) {
-        const b = computed.boards.find(each => each.measure === "one" && each.workloadId === wl);
-        if (b !== undefined && b!.entries.length > soloBestEng) {
-            soloBoard = b;
-            soloBestEng = b!.entries.length;
-        }
-    }
-    let multiBoards = computed.boards.filter(b =>
+/** One setup of an engine as a line. MAIN: undefined for the line of the engine; for another setup, a run of that line. */
+type Drawn = { runs: Vec<RunView>; main: Option<BenchRun>; };
+
+/** Builds scaling curves across users 1..64: each engine is one line of one setup (oneSetup). WITH_OTHERS adds the other
+ * setups of the same versions, each as a line of its own with a letter. */
+function scalingCurvesFromBoards(computed: Boards, allRows: Vec<RunView>, withOthers: bool): Option<Curves> {
+    const multiBoards = computed.boards.filter(b =>
         b.measure === "all" && b.users > 1 && b.users <= 64 && b.workloadId === `parallel-${b.users}x`
     );
     if (multiBoards.length === 0) { return undefined; }
+    // The first point is of one test for all lines: the one that most of the engines with a line ran, chat before others.
+    const many = new Set<string>(multiBoards.flatMap(b => b.entries).map(e => e.view.engine.slug));
+    let soloBoard: Option<Board> = undefined;
+    let soloBestEng: i64 = 0;
+    for (const wl of ["solo-conv", "solo-prose", "solo-code", "solo-json"]) {
+        const b = computed.boards.find(each => each.measure === "one" && each.workloadId === wl);
+        const engines = b === undefined ? 0 : b!.entries.filter(e => many.has(e.view.engine.slug)).length;
+        if (engines > soloBestEng) { soloBoard = b; soloBestEng = engines; }
+    }
 
     // The table gives the best run at each number of users; the line of an engine keeps to one setup, so all runs of the
     // versions that the table names take part.
-    let heads = new Map<string, Map<i64, RunView>>();
+    let named = new Map<string, Set<string>>();
     let pools = new Map<string, Map<i64, Vec<RunView>>>();
     const addBoard = (b: Board, users: i64): void => {
         for (const e of b.entries) {
             const some = [e.view, ...e.otherRuns].filter(v => (users === 1 ? v.run.decodeSoloX10 : v.run.decodeAggX10) > 0);
             if (some.length === 0) { continue; }
-            let own = heads.get(e.view.engine.slug) ?? new Map<i64, RunView>();
-            let pool = pools.get(e.view.engine.slug) ?? new Map<i64, Vec<RunView>>();
-            if (!own.has(users)) { own.set(users, some[0]); pool.set(users, some); }
-            heads.set(e.view.engine.slug, own); pools.set(e.view.engine.slug, pool);
+            const slug = e.view.engine.slug;
+            let versions = named.get(slug) ?? new Set<string>(); versions.add(some[0].run.engineVersion.trim()); named.set(slug, versions);
+            let pool = pools.get(slug) ?? new Map<i64, Vec<RunView>>(); pool.set(users, [...(pool.get(users) ?? []), ...some]); pools.set(slug, pool);
         }
     };
     if (soloBoard !== undefined) { addBoard(soloBoard!, 1); }
     for (const b of multiBoards) { addBoard(b, b.users); }
-    let engMap = new Map<string, Map<i64, RunView>>();
-    for (const [slug, own] of heads.entries()) {
-        const named = new Set<string>([...own.values()].map(v => v.run.engineVersion.trim()));
-        let pool = pools.get(slug)!;
-        for (const [users, some] of [...pool.entries()]) { pool.set(users, some.filter(v => named.has(v.run.engineVersion.trim()))); }
-        engMap.set(slug, oneSetup(pool, own));
+    let drawn: Vec<Drawn> = [];
+    for (const [slug, pool] of pools.entries()) {
+        const versions = named.get(slug)!;
+        let used = new Map<i64, Vec<RunView>>();
+        for (const [users, some] of pool.entries()) { used.set(users, some.filter(v => versions.has(v.run.engineVersion.trim()))); }
+        const all = setupsOf(used);
+        if (all.length === 0 || ![...all[0].keys()].some(users => users > 1)) { continue; }
+        const own = byUsers(all[0]);
+        drawn.push({ runs: own, main: undefined });
+        if (withOthers) { for (const other of all.slice(1, 1 + MOST_OTHERS)) { drawn.push({ runs: byUsers(other), main: own[0].run }); } }
     }
-    const plottedRuns = [...engMap.values()].flatMap(own => [...own.values()]);
+    const kept = withinLines(drawn);
+    if (kept.length === 0) { return undefined; }
 
-    // Keep engines that have at least 1 multi-user point (or at least 2 points total) so the curves compare scaling cleanly.
-    let engines = new Map<string, Map<i64, RunView>>();
-    for (const [slug, own] of engMap.entries()) {
-        const hasMulti = [...own.keys()].some(k => k > 1);
-        if (hasMulti && own.size() >= 1) { engines.set(slug, own); }
-    }
-    if (engines.size() === 0) { return undefined; }
-
-    const counts = [...new Set<i64>([...engines.values()].flatMap(own => [...own.keys()]))].toSorted((a, b) => a < b);
-    if (counts.length < 2) { return undefined; }
-
+    const plottedRuns = kept.flatMap(line => line.runs);
     const computer = sharedComputer(plottedRuns.map(v => v.run));
     const effort = plottedRuns.some(v => effortOf(v.run) !== "");
     const totalVal = (v: RunView): i64 => v.run.slots > 1 ? v.run.decodeAggX10 : v.run.decodeSoloX10;
     const eachVal = (v: RunView): i64 => v.run.decodeSoloX10;
-    const together = chart("All users together, tokens/s", engines, counts, computer, effort, totalVal);
-    const each = chart("Each user, tokens/s", engines, counts, computer, effort, eachVal);
+    const together = chart("All users together, tokens/s", kept, computer, effort, totalVal);
+    const each = chart("Each user, tokens/s", kept, computer, effort, eachVal);
+    const last = withOthers ? plottedRuns.reduce((most, v) => Math.maxI64(most, concurrencyBucket(v.run.slots)), 0) : lastUsers(kept);
 
-    // Record high-concurrency (>64 users) swarm runs cleanly below the chart.
+    // The best run of each engine with more users than the lines have stands below the chart in words.
     let highByEng = new Map<string, RunView>();
     for (const v of allRows) {
-        if (v.gap !== "" || v.run.slots <= 64 || v.run.decodeAggX10 <= 0) { continue; }
+        if (v.gap !== "" || concurrencyBucket(v.run.slots) <= last || v.run.decodeAggX10 <= 0) { continue; }
         const prev = highByEng.get(v.engine.slug);
         if (prev === undefined || v.run.decodeAggX10 > prev!.run.decodeAggX10) {
             highByEng.set(v.engine.slug, v);
@@ -367,9 +376,38 @@ function scalingCurvesFromBoards(computed: Boards, allRows: Vec<RunView>): Optio
         charts: [together, each].filter(c => c.lines.length > 0),
         names: together.lines,
         above: highRuns,
+        last,
+        others: withOthers,
         computer,
         unranked: []
     };
+}
+
+function byUsers(own: Map<i64, RunView>): Vec<RunView> { return [...own.values()].toSorted((a, b) => a.run.slots < b.run.slots); }
+/** The most users that a line of two or more points has, or 0 without such a line. */
+function lastUsers(drawn: Vec<Drawn>): i64 {
+    return drawn.filter(line => line.runs.length > 1).reduce((most, line) => Math.maxI64(most, concurrencyBucket(line.runs[line.runs.length - 1].run.slots)), 0);
+}
+/** DRAWN without the engines whose only point lies beyond the end of every line: the axis ends where the lines do. Other
+ * setups keep theirs, because a visitor asked for them. */
+function withinLines(drawn: Vec<Drawn>): Vec<Drawn> {
+    const last = lastUsers(drawn);
+    if (last === 0) { return []; }
+    return drawn.filter(line => line.main !== undefined || line.runs.length > 1 || concurrencyBucket(line.runs[0].run.slots) <= last);
+}
+
+/** The best run of each engine in each speed test of COMPUTED: all users together, or one user. */
+function barsOf(computed: Boards): Vec<Bar> {
+    const tests = computed.boards.filter(b => (b.measure === "all" || b.measure === "one") && b.lead > 0)
+        .toSorted((a, b) => a.users !== b.users ? a.users < b.users : a.workloadId < b.workloadId);
+    const top = tests.reduce((most, b) => Math.maxI64(most, b.lead), 1);
+    return tests.flatMap(b => b.entries.map((e): Bar => {
+        const value = valueOf(e.view, b.measure);
+        return {
+            engine: e.view.engine.name, work: b.users > 1 ? `${b.users} users` : `1 user, ${workloadShort(b.workloadId)}`, value: `${fmtTpsShort(value)} tok/s`,
+            percent: Math.maxI64(1, value * 100 / top), href: runHref(e.view.run), best: e.place === 1
+        };
+    })).filter(bar => bar.value !== "").slice(0, MOST_BARS);
 }
 
 /** Computes the headline Many-Users + Single-User leaders and 1–64 user scaling curves for a (model, GPU) pair.
@@ -411,8 +449,12 @@ export function buildHeadline(cat: Catalog, f: Filter, allowFeatured: bool): Opt
     if (modelSlug === "" || gpuKey === "") { return undefined; }
 
     const pairF: Filter = { ...f, model: modelSlug, gpu: gpuKey, workload: "", concurrency: 0, scope: "", sort: "", allVersions: false };
-    const pairLatest = filterRuns(cat, pairF);
-    const pairAll = filterRunsUnsorted(cat, { ...pairF, allVersions: true });
+    const anyLatest = filterRuns(cat, pairF);
+    if (anyLatest.length === 0) { return undefined; }
+    // One headline is of one machine size: one GPU when it has runs, or else the fewest.
+    const count = anyLatest.reduce((least, v) => v.gap === "" ? Math.minI64(least, v.hw.gpuCount) : least, 1 << 20);
+    const pairLatest = anyLatest.filter(v => v.hw.gpuCount === count);
+    const pairAll = filterRunsUnsorted(cat, { ...pairF, allVersions: true }).filter(v => v.hw.gpuCount === count);
     if (pairLatest.length === 0) { return undefined; }
     const pairBoards = boards(cat, pairF, pairLatest, pairAll);
 
@@ -452,7 +494,8 @@ export function buildHeadline(cat: Catalog, f: Filter, allowFeatured: bool): Opt
     const mMeta = cat.models.get(modelSlug);
     const gpuFacet = cat.meta.gpus.find(g => g.key === gpuKey);
     const rawGpuLbl = gpuFacet !== undefined ? gpuFacet!.label : gpuKey;
-    const gpuLabel = rawGpuLbl.replace("NVIDIA GeForce ", "").replace("NVIDIA ", "").replace(" Blackwell Server Edition", "");
+    const gpuLabel = `${count > 1 ? `${count}× ` : ""}${compactGpuName(rawGpuLbl)}`;
+    const lines = scalingCurvesFromBoards(pairBoards, pairAll, f.view === "setups");
 
     return {
         modelSlug,
@@ -462,7 +505,10 @@ export function buildHeadline(cat: Catalog, f: Filter, allowFeatured: bool): Opt
         isFeatured,
         many,
         solo,
-        curves: scalingCurvesFromBoards(pairBoards, pairAll),
+        curves: lines,
+        bars: lines === undefined ? barsOf(pairBoards) : [],
+        runs: pairLatest.length,
+        day: pairLatest.reduce((latest, v) => v.run.measuredDay > latest ? v.run.measuredDay : latest, ""),
         // A newer run of another setup hides none: all runs of the versions that are shown take part.
         pareto: f.view === "pareto" ? paretoChart(pairAll.filter(v => pairLatest.some(each => each.engine.slug === v.engine.slug && each.run.engineVersion === v.run.engineVersion))) : undefined
     };
@@ -475,7 +521,7 @@ export function shown(context: Table.Context, cat: Catalog, f: Filter, base: str
     const computedBoards = boards(cat, f, rows, allPool);
     const table = unifiedTable(cat, f, rows, computedBoards);
     const by = f.model === "" ? "model" : f.gpu === "" ? "gpu" : "";
-    const showChoices = f.view === "" && by !== "" && f.vramMaxGb > 0;
+    const showChoices = (f.view === "" || f.view === "setups") && by !== "" && f.vramMaxGb > 0;
     const allowFeatured = lock === "" && f.vramMaxGb === 0 && f.os === "" && f.backend === "" && f.engine === "" && f.q === "";
     const headline = lock === "" || f.view === "pareto" ? buildHeadline(cat, f, allowFeatured) : undefined;
     return {
@@ -555,15 +601,15 @@ function setupOf(v: RunView): string {
     return [v.model.slug, v.hw.slug, v.run.engineVersion, v.run.quant, v.run.draftMethod, v.run.submitter, computerOf(v.run), effortOf(v.run)].join("|");
 }
 
-/** What all points of an engine's line share: seriesOf, the KV format, who measured, and the reasoning effort. */
+/** What all points of an engine's line share: the machine, seriesOf, the KV format, who measured, and the reasoning effort. */
 function lineSetup(v: RunView): string {
-    return [seriesOf(v.run), v.run.kvFormat.trim().toLowerCase(), v.run.submitter.toLowerCase(), effortOf(v.run)].join("|");
+    return [v.model.slug, v.hw.slug, seriesOf(v.run), v.run.kvFormat.trim().toLowerCase(), v.run.submitter.toLowerCase(), effortOf(v.run)].join("|");
 }
 
-/** The runs that a chart draws for one engine, by number of users, out of POOL: those of the setup that has the most
- * numbers of users, and of two such the one with the larger sum. BEST gives the run where that setup has none; it stands
- * alone with a letter, because no line joins two setups. */
-function oneSetup(pool: Map<i64, Vec<RunView>>, best: Map<i64, RunView>): Map<i64, RunView> {
+/** The setups in POOL, the runs of one engine by number of users, each with its best run at each number. The first is the
+ * line of the engine: of the newest version that has at least half as many numbers of users as the widest setup (an old
+ * version must not win by one more point, nor a new one by its first), the widest setup, then the one with the larger sum. */
+function setupsOf(pool: Map<i64, Vec<RunView>>): Vec<Map<i64, RunView>> {
     let all = new Map<string, Map<i64, RunView>>();
     for (const [users, runs] of pool.entries()) {
         for (const v of runs) {
@@ -574,44 +620,29 @@ function oneSetup(pool: Map<i64, Vec<RunView>>, best: Map<i64, RunView>): Map<i6
             all.set(key, own);
         }
     }
-    const sum = (own: Map<i64, RunView>): i64 => [...own.values()].reduce((all, v) => all + Math.maxI64(v.run.decodeAggX10, v.run.decodeSoloX10), 0);
-    let chosen = new Map<i64, RunView>();
-    for (const own of all.values()) {
-        if (own.size() !== chosen.size() ? own.size() > chosen.size() : sum(own) > sum(chosen)) { chosen = own; }
-    }
-    for (const [users, v] of best.entries()) { if (!chosen.has(users)) { chosen.set(users, v); } }
-    return chosen;
+    const sum = (own: Map<i64, RunView>): i64 => [...own.values()].reduce((whole, v) => whole + Math.maxI64(v.run.decodeAggX10, v.run.decodeSoloX10), 0);
+    const newest = (own: Map<i64, RunView>): BenchRun => [...own.values()].map(v => v.run).reduce((best, r) => newerVersion(r, best) ? r : best, [...own.values()][0].run);
+    const widest = [...all.values()].reduce((most, own) => Math.maxI64(most, own.size()), 0);
+    const enough = Math.maxI64(Math.minI64(widest, 2), (widest + 1) / 2);
+    return [...all.values()].toSorted((a, b) => {
+        const wide = a.size() >= enough;
+        if (wide !== (b.size() >= enough)) { return wide; }
+        const x = newest(a); const y = newest(b);
+        if (!sameVersion(x, y)) { return newerVersion(x, y); }
+        return a.size() !== b.size() ? a.size() > b.size() : sum(a) > sum(b);
+    });
 }
 
-function setups(rows: Vec<RunView>, computer: string): Map<string, Map<i64, RunView>> {
-    let all = new Map<string, Map<i64, RunView>>();
+/** The line of each engine in ROWS (setupsOf), by engine. */
+function setups(rows: Vec<RunView>): Map<string, Map<i64, RunView>> {
     let pools = new Map<string, Map<i64, Vec<RunView>>>();
     for (const v of rows) {
-        const key = `${v.engine.slug}|${setupOf(v)}`;
-        let own = all.get(key) ?? new Map<i64, RunView>();
-        let pool = pools.get(key) ?? new Map<i64, Vec<RunView>>();
-        let some = pool.get(v.run.slots) ?? []; some.push(v); pool.set(v.run.slots, some); pools.set(key, pool);
-        const held = own.get(v.run.slots);
-        if (held === undefined || (v.run.slots === 1 ? before(v, held!, "one") : v.run.decodeAggX10 > held!.run.decodeAggX10)) {
-            own.set(v.run.slots, v);
-        }
-        all.set(key, own);
+        let pool = pools.get(v.engine.slug) ?? new Map<i64, Vec<RunView>>();
+        const users = concurrencyBucket(v.run.slots);
+        pool.set(users, [...(pool.get(users) ?? []), v]); pools.set(v.engine.slug, pool);
     }
-    for (const [key, own] of [...all.entries()]) { all.set(key, oneSetup(pools.get(key)!, own)); }
-    const total = (own: Map<i64, RunView>): i64 => [...own.values()].reduce((sum, v) => sum + v.run.decodeAggX10, 0);
     let engines = new Map<string, Map<i64, RunView>>();
-    for (const own of all.values()) {
-        const slug = [...own.values()][0].engine.slug;
-        const held = engines.get(slug);
-        if (held === undefined) { engines.set(slug, own); continue; }
-        const firstOwn = [...own.values()][0].run;
-        const firstHeld = [...held!.values()][0].run;
-        const mineSame = computer !== "" && computerOf(firstOwn) === computer;
-        const theirsSame = computer !== "" && computerOf(firstHeld) === computer;
-        if (mineSame !== theirsSame ? mineSame : own.size() !== held!.size() ? own.size() > held!.size() : total(own) > total(held!)) {
-            engines.set(slug, own);
-        }
-    }
+    for (const [slug, pool] of pools.entries()) { engines.set(slug, setupsOf(pool)[0]); }
     return engines;
 }
 
@@ -637,7 +668,7 @@ export function paretoChart(rows: Vec<RunView>): Option<ParetoChart> {
     );
     if (eligible.length === 0) { return undefined; }
     const computer = sharedComputer(eligible.map(v => v.run));
-    const engines = setups(eligible, computer);
+    const engines = setups(eligible);
 
     let selected: Vec<{ slug: string; own: Map<i64, RunView>; comparable: bool; gap: string; }> = [];
     for (const [slug, own] of engines.entries()) {
@@ -695,8 +726,7 @@ export function paretoChart(rows: Vec<RunView>): Option<ParetoChart> {
         lines.push({
             engineSlug: s.slug, engine: sorted[0].engine.name, setup, label, gap: s.gap, comparable: s.comparable,
             slot: COLORED.indexOf(s.slug) + 1,
-            // A path of several pieces: it breaks between runs of different setups (seriesOf).
-            path: series(dots, (d: ParetoDot): BenchRun => d.view.run).map(part => part.map((d, i) => `${i === 0 ? "M" : "L"}${d.x} ${d.y}`).join(" ")).join(" "),
+            path: dots.length < 2 ? "" : dots.map((d, i) => `${i === 0 ? "M" : "L"}${d.x} ${d.y}`).join(" "),
             dots, labelX: Math.minI64(P_RIGHT + 10, last.x + 12), labelY: last.y
         });
     }
@@ -877,50 +907,52 @@ export function matrixView(cat: Catalog, f: Filter): Option<MatrixView> {
     return { modelSlug: targetModel, modelName, metric, metricHeading, engines, rows: matrixRows };
 }
 
-/** Legacy scaling curves helper (preserved for existing unit tests). */
+/** Scaling curves of ROWS without a ranking, for the pages of one model or one GPU. */
 function curves(rows: Vec<RunView>): Option<Curves> {
     const some = rows.filter(v => v.run.slots > 1 && v.run.workload === `parallel-${v.run.slots}x` && v.run.decodeAggX10 > 0 && v.gap === "");
-    const computer = sharedComputer(some.map(v => v.run)); const engines = setups(some, computer); const effort = some.some(v => effortOf(v.run) !== "");
-    const counts = [...new Set<i64>([...engines.values()].flatMap(own => [...own.keys()]))].toSorted((a, b) => a < b);
-    if (counts.length < 2) { return undefined; }
-    const together = chart("Throughput (tok/s, all requests)", engines, counts, computer, effort, v => v.run.decodeAggX10);
-    const each = chart("Decode (tok/s per request)", engines, counts, computer, effort, v => v.run.decodeSoloX10);
-    return { charts: [together, each].filter(c => c.lines.length > 0), names: together.lines, above: above(some, engines, counts), computer, unranked: [] };
+    const computer = sharedComputer(some.map(v => v.run)); const effort = some.some(v => effortOf(v.run) !== "");
+    const kept = withinLines([...setups(some).values()].map((own): Drawn => ({ runs: byUsers(own), main: undefined })));
+    if (kept.length === 0) { return undefined; }
+    const together = chart("Throughput (tok/s, all requests)", kept, computer, effort, v => v.run.decodeAggX10);
+    const each = chart("Decode (tok/s per request)", kept, computer, effort, v => v.run.decodeSoloX10);
+    return { charts: [together, each].filter(c => c.lines.length > 0), names: together.lines, above: above(some, kept), last: lastUsers(kept), others: false, computer, unranked: [] };
 }
-function above(rows: Vec<RunView>, engines: Map<string, Map<i64, RunView>>, counts: Vec<i64>): Vec<RunView> {
+/** The best run of each engine with more users than its chart has. */
+function above(rows: Vec<RunView>, kept: Vec<Drawn>): Vec<RunView> {
     let best = new Map<string, RunView>();
+    const last = lastUsers(kept);
     for (const v of rows) {
-        const drawn = engines.get(v.engine.slug)?.get(v.run.slots); const held = best.get(v.engine.slug);
-        if (!counts.includes(v.run.slots) || (drawn !== undefined && v.run.decodeAggX10 * 100 <= drawn!.run.decodeAggX10 * 102)) { continue; }
-        if (held === undefined || v.run.decodeAggX10 > held!.run.decodeAggX10) { best.set(v.engine.slug, v); }
+        const held = best.get(v.engine.slug);
+        if (concurrencyBucket(v.run.slots) > last && (held === undefined || v.run.decodeAggX10 > held!.run.decodeAggX10)) { best.set(v.engine.slug, v); }
     }
     return [...best.values()].toSorted((a, b) => a.run.decodeAggX10 > b.run.decodeAggX10);
 }
-function chart(title: string, engines: Map<string, Map<i64, RunView>>, counts: Vec<i64>, computer: string, effort: bool, value: (v: RunView) => i64): Chart {
+function chart(title: string, drawn: Vec<Drawn>, computer: string, effort: bool, value: (v: RunView) => i64): Chart {
+    const counts = [...new Set<i64>(drawn.flatMap(line => line.runs).map(v => concurrencyBucket(v.run.slots)))].toSorted((a, b) => a < b);
     const lo = Math.log2(f64(counts[0])); const hi = Math.log2(f64(counts[counts.length - 1]));
     const x = (users: i64): i64 => LEFT + 8 + i64(Math.round((Math.log2(f64(users)) - lo) / (hi - lo) * f64(RIGHT - LEFT - 16)));
-    const top = roof([...engines.values()].flatMap(own => [...own.values()]).reduce((most, v) => Math.max(most, f64(value(v)) / 10.0), 1.0));
+    const top = roof(drawn.flatMap(line => line.runs).reduce((most, v) => Math.max(most, f64(value(v)) / 10.0), 1.0));
     const y = (v: f64): i64 => BOTTOM - i64(Math.round(v / top * f64(BOTTOM - TOP)));
     let lines: Vec<Line> = [];
-    const ranked = [...engines.values()].filter(own => [...own.values()].some(v => value(v) > 0)).toSorted((a, b) => {
-        const an = [...a.values()][0].engine.name; const bn = [...b.values()][0].engine.name;
-        return a.size() !== b.size() ? a.size() > b.size() : an < bn;
-    });
-    for (const own of ranked.slice(0, MOST_LINES)) {
-        const dots = [...own.values()].map((v): Dot => ({ x: x(v.run.slots), y: y(f64(value(v)) / 10.0), users: v.run.slots, value: value(v), view: v })).toSorted((a, b) => a.users < b.users);
-        const parts = series(dots, (d: Dot): BenchRun => d.view.run);
-        for (const i of range(0, parts.length)) { lines.push(lineOf(parts[i], i === 0 ? undefined : parts[0][0].view.run, computer, effort)); }
+    const mains = drawn.filter(line => line.main === undefined).toSorted((a, b) =>
+        a.runs.length !== b.runs.length ? a.runs.length > b.runs.length : a.runs[0].engine.name < b.runs[0].engine.name
+    ).slice(0, MOST_LINES);
+    const seen = mains.map(line => line.runs[0].engine.slug);
+    for (const line of [...mains, ...drawn.filter(each => each.main !== undefined && seen.includes(each.runs[0].engine.slug))]) {
+        const dots = line.runs.map((v): Dot => ({ x: x(concurrencyBucket(v.run.slots)), y: y(f64(value(v)) / 10.0), users: v.run.slots, value: value(v), view: v }));
+        lines.push(lineOf(dots, line.main, computer, effort));
     }
     // The letters go by the number of users, before a chart leaves out the runs without its value, so both charts give a
-    // run the same one.
+    // setup the same one.
     const lastUsers = (line: Line): i64 => line.dots[line.dots.length - 1].users;
     const beside = lines.filter(line => line.mark !== "").toSorted((a, b) =>
         lastUsers(a) !== lastUsers(b) ? lastUsers(a) < lastUsers(b) : a.dots[0].view.run.id < b.dots[0].view.run.id
     ).map((line, i): Line => ({ ...line, mark: `${"abcdefghijklmnopqrstuvwxyz".charAt(i % 26)}${i < 26 ? "" : `${i / 26}`}` }))
         .map(line => shown(line)).filter(line => line.dots.length > 0);
     lines = lines.filter(line => line.mark === "").map(line => shown(line)).filter(line => line.dots.length > 0);
-    // A name beside the end of a line would cover the lone points to its right: the names go to the edge.
-    if (beside.length > 0) { for (const i of range(0, lines.length)) { lines[i].labelX = RIGHT + 10; } }
+    // A name beside the end of a line would cover what goes on to its right: then all names go to the edge.
+    const ends = new Set<i64>(lines.map(line => line.labelX));
+    if (beside.length > 0 || ends.size() > 1) { for (const i of range(0, lines.length)) { lines[i].labelX = RIGHT + 10; } }
     lines.sort((a: Line, b: Line): bool => a.labelY < b.labelY);
     const minY = TOP + 10;
     const maxY = BOTTOM - 6;
@@ -930,8 +962,8 @@ function chart(title: string, engines: Map<string, Map<i64, RunView>>, counts: V
     }
     for (const i of range(1, lines.length)) {
         for (const j of range(0, i)) {
-            if (Math.absI64(lines[i].labelX - lines[j].labelX) < 70 && lines[i].labelY < lines[j].labelY + 14) {
-                lines[i].labelY = lines[j].labelY + 14;
+            if (Math.absI64(lines[i].labelX - lines[j].labelX) < 70 && lines[i].labelY < lines[j].labelY + LABEL_STEP) {
+                lines[i].labelY = lines[j].labelY + LABEL_STEP;
             }
         }
     }
@@ -939,8 +971,8 @@ function chart(title: string, engines: Map<string, Map<i64, RunView>>, counts: V
     for (let i = lines.length - 1; i >= 0; i -= 1) {
         if (lines[i].labelY > maxY) { lines[i].labelY = maxY; }
         for (let j = i - 1; j >= 0; j -= 1) {
-            if (Math.absI64(lines[i].labelX - lines[j].labelX) < 70 && lines[j].labelY > lines[i].labelY - 14) {
-                lines[j].labelY = Math.maxI64(minY, lines[i].labelY - 14);
+            if (Math.absI64(lines[i].labelX - lines[j].labelX) < 70 && lines[j].labelY > lines[i].labelY - LABEL_STEP) {
+                lines[j].labelY = Math.maxI64(minY, lines[i].labelY - LABEL_STEP);
             }
         }
     }
@@ -960,16 +992,6 @@ function shown(line: Line): Line {
     };
 }
 
-/** DOTS of one engine, by the number of users, in parts of one setup each, the part with the most dots first: no line
- * joins two setups. */
-function series<D>(dots: Vec<D>, runOf: (d: D) => BenchRun): Vec<Vec<D>> {
-    let parts = new Map<string, Vec<D>>();
-    for (const d of dots) {
-        const key = seriesOf(runOf(d));
-        let own = parts.get(key) ?? []; own.push(d); parts.set(key, own);
-    }
-    return [...parts.values()].toSorted((a, b) => a.length !== b.length ? a.length > b.length : runOf(a[0]).slots < runOf(b[0]).slots);
-}
 /** The line through DOTS, all of one setup. MAIN: the run whose setup the engine's main line has, for another line. */
 function lineOf(dots: Vec<Dot>, main: Option<BenchRun>, computer: string, effort: bool): Line {
     const run = dots[0].view.run;
@@ -1098,15 +1120,16 @@ export function buildMultiCompare(cat: Catalog, rawModel: string, rawGpu: string
     let engWins = new Map<string, i64>();
     let engCount = new Map<string, i64>();
     let engNames = new Map<string, string>();
-    let engVer = new Map<string, string>();
+    // The head of a column names the newest version of the engine; a cell of another one says its own.
+    let engVer = new Map<string, BenchRun>();
     for (const b of computed.boards) {
         for (const e of b.entries) {
             const v = e.view;
             engNames.set(v.engine.slug, v.engine.name);
             engCount.set(v.engine.slug, (engCount.get(v.engine.slug) ?? 0) + 1);
             if (e.place === 1) { engWins.set(v.engine.slug, (engWins.get(v.engine.slug) ?? 0) + 1); }
-            const dv = displayEngineVersion(v.run.engineVersion);
-            if (dv !== "" && !engVer.has(v.engine.slug)) { engVer.set(v.engine.slug, dv); }
+            const held = engVer.get(v.engine.slug);
+            if (displayEngineVersion(v.run.engineVersion) !== "" && (held === undefined || newerVersion(v.run, held!))) { engVer.set(v.engine.slug, v.run); }
         }
     }
     let availSlugs = [...engNames.keys()].toSorted((a, b) => {
@@ -1131,7 +1154,7 @@ export function buildMultiCompare(cat: Catalog, rawModel: string, rawGpu: string
     const selectedEngines = chosen.map(slug => ({
         slug,
         name: engNames.get(slug) ?? slug,
-        version: engVer.get(slug) ?? ""
+        version: engVer.has(slug) ? displayEngineVersion(engVer.get(slug)!.engineVersion) : ""
     }));
 
     const wlOrder = workloads().map(w => w.id);
@@ -1189,6 +1212,9 @@ export function buildMultiCompare(cat: Catalog, rawModel: string, rawGpu: string
             }
             const valueText = measure === "first" ? `${val} ms` : `${fmtTpsShort(val)} tok/s`;
             let subParts: Vec<string> = [];
+            if (engVer.has(slug) && !sameVersion(engVer.get(slug)!, r)) {
+                const own = displayEngineVersion(r.engineVersion); subParts.push(own === "" ? "version unknown" : own);
+            }
             if (measure === "all" && r.decodeSoloX10 > 0) { subParts.push(`${fmtTpsShort(r.decodeSoloX10)}/req`); }
             if (r.ttftMs > 0 && measure !== "first") { subParts.push(`TTFT ${r.ttftMs}ms`); }
             if (r.vramUsedMib > 0) { subParts.push(`${(r.vramUsedMib * 10 + 512) / 1024 / 10}.${((r.vramUsedMib * 10 + 512) / 1024) % 10} GiB`); }
