@@ -574,8 +574,8 @@ test("VokApp SPA shell, hashed kernel script, brand SVGs, and admin curated sour
         const giQ4 = snapCheck.runs.filter(r => r.id === "seed-gi-q4-5090-3597-solo-json")[0];
         expect(giQ4.conditions.includes("ext-drafter")).toBe(true);
         expect(giQ4.conditions.includes("ram-offload")).toBe(false);
-        const gi4070 = snapCheck.runs.filter(r => r.id === "seed-gi-q4-4070tis-solo")[0];
-        expect(gi4070.conditions.includes("ram-offload")).toBe(true);
+        const offloaded = snapCheck.runs.filter(r => r.id === "lab-nemo-5090-20261223-vok-solo-conv")[0];
+        expect(offloaded.conditions.includes("ram-offload")).toBe(true);
 
         // Entity pages carry their own facts and keep their filters on their own path.
         const eng = string(ctx.answer(Request("GET", "/engines/llama.cpp", [], b"")).body);
