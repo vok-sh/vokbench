@@ -7,7 +7,7 @@ import * as Model from "@vok/model/model";
 import * as Pages from "@vok/app/pages";
 import * as Table from "@vok/app/table";
 import {
-    BenchFlag, BenchRun,
+    BenchFlag, BenchPast, BenchRun,
     workloadLabel, workloadShort, trackLabel, specDecodingLabel,
     parseConditions, conditionLabel, conditionSummary,
     engineLineageShort, measuredByUs, flagReasons, statusLabel, exactLabel, methodLabel
@@ -105,6 +105,13 @@ function measureText(r: BenchRun): string {
     return `${trackLabel(r.track)} · ${methodLabel(r.suiteVersion)}`;
 }
 
+function pastText(old: BenchPast, users: i64): string {
+    const speed = old.decodeSoloX10 > 0 || old.decodeAggX10 > 0
+        ? `${Catalog.fmtTpsShort(users > 1 ? old.decodeAggX10 : old.decodeSoloX10)} tok/s`
+        : `${Catalog.fmtTpsShort(old.prefillX10)} tok/s read`;
+    return [speed, old.ttftMs > 0 ? `first token ${Text.grouped(old.ttftMs)} ms` : "", old.command].filter(each => each !== "").join(" · ");
+}
+
 function isCircularSource(url: string): bool {
     const lo = url.trim().toLowerCase();
     return lo === "" || lo === "https://vok.sh/inference" || lo === "https://vok.sh/inference/";
@@ -176,6 +183,7 @@ const condList = r !== undefined ? parseConditions(r!.conditions) : [];
 const parentEngineName = detail !== undefined ? detail!.parentEngineName : "";
 const lineage = detail !== undefined ? detail!.lineage : "";
 const flags: Vec<BenchFlag> = (v !== undefined && isAdmin) ? Catalog.flagsOf(context.scoped!, v!.run.id) : [];
+const past: Vec<BenchPast> = v !== undefined ? Catalog.pastOf(context.scoped!, v!.run.id) : [];
 const neighbours = detail !== undefined ? detail!.neighbours : undefined;
 const varianceNote = r !== undefined ? extractVarianceNote(r!.notes) : "";
 const clientCmd = v !== undefined ? clientReproCommand(v!) : "";
@@ -283,6 +291,21 @@ const hasHostHw = r !== undefined && (r!.cpuModel !== "" || r!.hostRamMib > 0);
                 <span><strong>Correctness:</strong>{" " + exactLabel(r!.exactPass)}</span>
                 <span><strong>Measured:</strong>{" " + r!.measuredDay}</span>
             </div>
+        </div>
+    </section>
+
+    <section if={past.length > 0} class="ui-card b-section">
+        <div class="in">
+            <h2>Earlier measurements of this setup</h2>
+            <p class="hint">The newest measurement stands above. These are the ones that it replaced.</p>
+            <table class="lb-setup-table">
+                <tbody>
+                    <tr each={old of past}>
+                        <th scope="row">{old.measuredDay}</th>
+                        <td class="mono">{pastText(old, r!.slots)}</td>
+                    </tr>
+                </tbody>
+            </table>
         </div>
     </section>
 

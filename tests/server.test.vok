@@ -1122,6 +1122,52 @@ test("a line of the curve joins only runs of one version, slot count, drafter an
         for (const words of ["Vok, 512 slots, no drafter, 64 users", "<strong>a: vLLM</strong>", "<strong>b: Vok</strong>"]) { expect(page).toContain(words); }
     } finally { cleanupDb(dbPath); }
 });
+test("a full series is drawn whole although another setup is faster at some numbers of users, and the table keeps the best", () => {
+    const { ctx, dbPath } = freshContext("series-whole");
+    try {
+        const full = "vok serve m --slots 32 --context 32768"; const few = "vok serve m --slots 8 --context 262144";
+        for (const [users, speed] of [[4, 600.0], [8, 861.0], [16, 1109.0], [32, 1819.0]]) { sendRun(ctx, { engine: "Vok", users: i64(users), agg: speed, command: full, draft: "DFlash 2" }); }
+        // Faster at 4 without a drafter, at 8 on a server of 8 slots, and at 16 with another version of the same day.
+        sendRun(ctx, { engine: "Vok", users: 4, agg: 640.0, command: full });
+        sendRun(ctx, { engine: "Vok", users: 8, agg: 900.0, command: few, draft: "DFlash 2" });
+        sendRun(ctx, { engine: "Vok", users: 16, agg: 1200.0, command: full, draft: "DFlash 2", version: "v0" });
+        // Where the setup of the line has no run, the best other one stands alone.
+        sendRun(ctx, { engine: "Vok", users: 64, agg: 3000.0, command: full });
+        const cat = Catalog.loadCatalog(tableCtx(ctx))!;
+        const asked = { ...Catalog.entityFilter("gpu", CARD), model: "qwen4-35b-a3b" };
+        const seen = Answers.shown(tableCtx(ctx), cat, asked, "/llm", "");
+        for (const chart of seen.curves!.charts) {
+            expect(chart.lines.map(line => `${line.mark}${line.label}: ${line.dots.map(dot => `${dot.users}`).join(" ")}`)).toEqual(["Vok: 4 8 16 32", "aVok, no drafter: 64"]);
+        }
+        expect(seen.curves!.charts[0].lines[0].dots.map(dot => dot.value)).toEqual([6000, 8610, 11090, 18190]);
+        const best = seen.boards.boards.filter(each => each.measure === "all").toSorted((a, b) => a.users < b.users).map(each => each.entries[0].view.run.decodeAggX10);
+        expect(best).toEqual([6400, 9000, 12000, 18190, 30000]);
+        const pareto = Answers.shown(tableCtx(ctx), cat, { ...asked, view: "pareto" }, "/llm", "").headline!.pareto!.lines[0];
+        expect(pareto.dots.map(dot => dot.aggX10)).toEqual([6000, 8610, 11090, 18190]);
+        expect(pareto.path.split("M").length - 1).toBe(1);
+    } finally { cleanupDb(dbPath); }
+});
+test("a run on a server with other slots or another context stands beside the first, and a replaced run stays on its page", () => {
+    const { ctx, dbPath } = freshContext("server-setup");
+    try {
+        const small = sendRun(ctx, { engine: "Vok", users: 8, agg: 900.0, command: "vok serve m --slots 8" });
+        const wide = sendRun(ctx, { engine: "Vok", users: 8, agg: 861.0, command: "vok serve m --slots=32" });
+        expect(wide.id).not.toBe(small.id);
+        // The same server again: each run keeps its id, and what it said before is on its page.
+        const again = sendRun(ctx, { engine: "Vok", users: 8, agg: 950.0, command: "vok serve m --slots '8' --rows 512" });
+        expect(again.id).toBe(small.id); expect(again.decodeAggX10).toBe(9500);
+        expect(sendRun(ctx, { engine: "Vok", users: 8, agg: 861.0, command: "vok serve m --slots=32" }).id).toBe(wide.id);
+        expect(Catalog.pastOf(ctx.db, small.id).map(old => `${old.decodeAggX10} ${old.command}`)).toEqual(["9000 vok serve m --slots 8"]);
+        expect(Catalog.pastOf(ctx.db, wide.id).length).toBe(0);
+        const page = string(ctx.answer(Request("GET", `/runs/${small.id}`, [], b"")).body);
+        for (const words of ["Earlier measurements of this setup", "900 tok/s", "vok serve m --slots 8"]) { expect(page).toContain(words); }
+        expect(string(ctx.answer(Request("GET", `/runs/${wide.id}`, [], b"")).body)).not.toContain("Earlier measurements");
+        // The context comes from the server, and from the command when the server did not say it.
+        expect(Computers.contextFrom(32768, "serve --context 262144")).toBe(32768);
+        expect(Computers.contextFrom(0, "serve --context 32k")).toBe(32768); expect(Computers.contextFrom(0, "serve -c=4096")).toBe(4096);
+        expect(Computers.serverSetup(32768, "serve --slots 8")).not.toBe(Computers.serverSetup(262144, "serve --slots 8"));
+    } finally { cleanupDb(dbPath); }
+});
 test("lone runs near a usual number of users get letters of their own, and the legend tells two builds of one version apart", () => {
     const { ctx, dbPath } = freshContext("series-near");
     try {
@@ -1176,12 +1222,13 @@ test("a page answers what fits a memory, how the speed changes with concurrency,
         const pareto = get({ ...asked, view: "pareto" }).pareto!;
         expect(pareto.lines.length).toBe(2);
         expect(pareto.points.some(p => p.frontier)).toBe(true);
-        // A faster run of another quant updates the engine's unified curve point directly, while >64 user swarm runs list in `above`.
+        // A faster run of another quant leaves the engine's line as it is and leads the table, while >64 user swarm runs list in `above`.
         expect(curves.above.length).toBe(0);
         sendRun(ctx, { engine: "vLLM", users: 8, agg: 650.0, quant: "Q4_K" });
         sendRun(ctx, { engine: "SGLang", users: 128, agg: 1400.0 });
-        const later = Answers.shown(tableCtx(ctx), Catalog.loadCatalog(tableCtx(ctx))!, asked, "/llm", "").curves!;
-        expect(later.charts[0].lines.some(line => line.engine === "vLLM" && line.dots.some(d => d.users === 8 && d.value === 6500))).toBe(true);
+        const newer = Answers.shown(tableCtx(ctx), Catalog.loadCatalog(tableCtx(ctx))!, asked, "/llm", ""); const later = newer.curves!;
+        expect(later.charts[0].lines.filter(line => line.engine === "vLLM").map(line => line.dots.map(d => `${d.users}:${d.value / 10}`).join(" "))).toEqual(["4:150 8:500"]);
+        expect(newer.boards.boards.find(b => b.measure === "all" && b.users === 8)!.entries[0].view.run.decodeAggX10).toBe(6500);
         expect(later.above.map(v => `${v.engine.name} ${v.run.slots}:${v.run.decodeAggX10 / 10}`)).toEqual(["SGLang 128:1400"]);
         // Side by side: only the work that both did, and a tie is a tie.
         const both = get({ ...asked, engine: "sglang", versus: "vllm" });

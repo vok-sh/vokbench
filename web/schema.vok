@@ -186,7 +186,8 @@ export type BenchRun = {
     moderatedBy: string;
     @Column("moderated_at")
     moderatedAt: i64;
-    /** Natural slot key (submitter + model + engine + version + hardware + quant + kv + draft + workload + slots). */
+    /** Natural slot key (submitter + model + engine + version + hardware + quant + kv + draft + workload + slots). Runs on
+     * servers with other slots or another context share it: `submit` tells them apart by `serverSetup`. */
     @Index("dedup")
     @Column("dedup_hash")
     dedupHash: string;
@@ -197,6 +198,34 @@ export type BenchRun = {
     measuredDay: string;
     created: i64;
     updated: i64;
+};
+
+/** What a public run said before a newer measurement of the same setup took its place. */
+@Table("bench_past")
+export type BenchPast = {
+    @Key
+    id: string;
+    @Index("run_id")
+    @Column("run_id")
+    runId: string;
+    @Column("measured_day")
+    measuredDay: string;
+    @Column("decode_solo_x10")
+    decodeSoloX10: i64;
+    @Column("decode_agg_x10")
+    decodeAggX10: i64;
+    @Column("prefill_x10")
+    prefillX10: i64;
+    @Column("ttft_ms")
+    ttftMs: i64;
+    @Column("context_len")
+    contextLen: i64;
+    @Column("vram_used_mib")
+    vramUsedMib: i64;
+    command: string;
+    notes: string;
+    /** When the newer measurement came. */
+    replaced: i64;
 };
 
 /** User report / flag against a suspicious or invalid benchmark run for moderation review. */

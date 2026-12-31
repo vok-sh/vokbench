@@ -4,6 +4,7 @@
 // Machine identity and ranking-group helpers. One ranking groups runs of the same model, same GPU model & count,
 // same workload, and same (or near, e.g. 30–32) concurrency. Computer identity sets the tie tolerance (2% on one
 // computer vs 5% on different computers) — it never excludes an engine from the ranking.
+import * as Text from "vok/text";
 import {BenchRun, isRanked, specDecodingLabel} from "./schema.vok";
 
 type Known = { model: string; engine: string; version: string; day: string; computer: string; effort: string; };
@@ -57,14 +58,17 @@ export function effortOf(r: BenchRun): string {
     return at < 0 ? known(r)?.effort ?? "" : r.command.slice(at + mark.length).split(" ")[0];
 }
 
-/** The number of requests that the server of R was started to serve at once, as its command says, or "". */
-export function serverSlots(r: BenchRun): string {
-    const words = r.command.split("=").join(" ").split("'").join("").split("\"").join("").split(" ").filter(word => word !== "");
-    for (const i of range(1, words.length)) {
-        if (["--slots", "--max-running", "--max-running-requests", "--max-num-seqs", "--parallel", "-np"].includes(words[i - 1])) { return words[i]; }
-    }
+/** The word after the first of FLAGS in COMMAND, or "". */
+function wordAfter(command: string, flags: Vec<string>): string {
+    const words = command.split("=").join(" ").split("'").join("").split("\"").join("").split(" ").filter(word => word !== "");
+    for (const i of range(1, words.length)) { if (flags.includes(words[i - 1])) { return words[i]; } }
     return "";
 }
+function slotsFrom(command: string): string {
+    return wordAfter(command, ["--slots", "--max-running", "--max-running-requests", "--max-num-seqs", "--parallel", "-np"]);
+}
+/** The number of requests that the server of R was started to serve at once, as its command says, or "". */
+export function serverSlots(r: BenchRun): string { return slotsFrom(r.command); }
 /** The drafter of R in words. A log without a version and a command says "none" also when nobody noted the drafter. */
 export function drafterWords(r: BenchRun): string {
     const label = specDecodingLabel(r.draftMethod); const raw = r.draftMethod.trim().toLowerCase(); const version = r.engineVersion.trim().toLowerCase();
@@ -72,10 +76,24 @@ export function drafterWords(r: BenchRun): string {
     if (raw === "auto") { return "drafter auto"; }
     return raw === "" || (r.command.trim() === "" && (version === "" || version === "unknown")) ? "drafter not recorded" : "no drafter";
 }
-/** What the runs of one line of a chart have in common: the engine version, the server's slots, the drafter and the
- * quantization. Runs that differ in one of them are not one series. */
+/** The positions that the server of R kept for one request, as the server said or else as its command says, or 0. */
+export function serverContext(r: BenchRun): i64 { return contextFrom(r.contextLen, r.command); }
+/** The same from the number REPORTED by the server and its COMMAND. */
+export function contextFrom(reported: i64, command: string): i64 {
+    if (reported > 0) { return reported; }
+    const said = wordAfter(command, ["--context", "--ctx", "--max-context", "--ctx-size", "-c", "--max-model-len", "--context-length"]).toLowerCase();
+    const whole = said.endsWith("k") ? Text.parseI64(said.slice(0, said.length - 1)).valueOr(0) * 1024 : Text.parseI64(said).valueOr(0);
+    return Math.maxI64(0, whole);
+}
+/** How the server of a run was started, as far as its COMMAND and the context that it REPORTED tell: its slots and its
+ * context. Two runs that differ here measured two servers. */
+export function serverSetup(reported: i64, command: string): string {
+    return `${slotsFrom(command)}|${contextFrom(reported, command)}`;
+}
+/** What the runs of one line of a chart have in common: the engine version, the server's slots and context, the drafter
+ * and the quantization. Runs that differ in one of them are not one series. */
 export function seriesOf(r: BenchRun): string {
-    return [r.engineVersion.trim(), serverSlots(r), specDecodingLabel(r.draftMethod), r.quant.trim()].join("|");
+    return [r.engineVersion.trim(), serverSetup(r.contextLen, r.command), specDecodingLabel(r.draftMethod), r.quant.trim()].join("|");
 }
 
 /** Groups near concurrency values into one canonical bucket (e.g. 30–32 -> 32, 60–64 -> 64, 15–16 -> 16). */

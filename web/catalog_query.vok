@@ -13,7 +13,7 @@ import * as Task from "vok/task";
 import * as Text from "vok/text";
 import {BenchRuntime, SNAPSHOT_TTL_MS, lazyCache, openCache, runtimeFor} from "./api_util.vok";
 import {
-    BenchModel, BenchEngine, BenchHardware, BenchRun, BenchFlag,
+    BenchModel, BenchEngine, BenchHardware, BenchRun, BenchFlag, BenchPast,
     VIS_PUBLIC, VIS_PRIVATE,
     workloadLabel, sourceLabel, statusLabel, exactLabel, trackLabel,
     isComparableTrack, isStandardRankTrack, parseConditions, isRanked, rankGap, measuredByUs, MEASURED_BY_US,
@@ -1026,6 +1026,16 @@ function filterRunsInternal(cat: Catalog, f: Filter, needSort: bool): Vec<RunVie
         }
     }
     return out;
+}
+
+/** The measurements that run RUNID had before, the newest first. */
+export function pastOf(db: Data.Db, runId: string): Vec<BenchPast> {
+    try {
+        return db.trusted().from<BenchPast>().filter((it) => it.runId === runId).sorted((it) => it.replaced, true).rows();
+    } catch (e) {
+        sys.printError(`[vokbench] pastOf(${runId}) failed: ${e.message}`);
+        return [];
+    }
 }
 
 export function flagsOf(db: Data.Db, runId: string): Vec<BenchFlag> {

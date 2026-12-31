@@ -16,7 +16,7 @@ import {
     catalogMeta, engineBaseName, entityFilter, entityHref, entityPage, filterRuns, filterRunsUnsorted, fmtTpsShort, fmtVram,
     gpuShortLabel, gpuSlug, loadCatalog
 } from "./catalog_query.vok";
-import {computerOf, concurrencyBucket, drafterWords, effortOf, rankingGroupOf, sameComputer, seriesOf, serverSlots, sharedComputer} from "./computers.vok";
+import {computerOf, concurrencyBucket, drafterWords, effortOf, rankingGroupOf, sameComputer, seriesOf, serverContext, serverSlots, sharedComputer} from "./computers.vok";
 import {
     Board, Boards, Measure, QuickPick, UnifiedTable,
     boards, better, levelViews, measureOf, topPairs, unifiedTable, valueOf, widestMultiPair, widestPair
@@ -310,23 +310,30 @@ function scalingCurvesFromBoards(computed: Boards, allRows: Vec<RunView>): Optio
     );
     if (multiBoards.length === 0) { return undefined; }
 
-    let plottedRuns: Vec<RunView> = [];
-    let engMap = new Map<string, Map<i64, RunView>>();
-    const addBoard = (b: Board, slotsKey: i64): void => {
+    // The table gives the best run at each number of users; the line of an engine keeps to one setup, so all runs of the
+    // versions that the table names take part.
+    let heads = new Map<string, Map<i64, RunView>>();
+    let pools = new Map<string, Map<i64, Vec<RunView>>>();
+    const addBoard = (b: Board, users: i64): void => {
         for (const e of b.entries) {
-            const v = e.view;
-            if (slotsKey === 1 && v.run.decodeSoloX10 <= 0) { continue; }
-            if (slotsKey > 1 && v.run.decodeAggX10 <= 0) { continue; }
-            let own = engMap.get(v.engine.slug) ?? new Map<i64, RunView>();
-            if (!own.has(slotsKey)) {
-                own.set(slotsKey, v);
-                plottedRuns.push(v);
-            }
-            engMap.set(v.engine.slug, own);
+            const some = [e.view, ...e.otherRuns].filter(v => (users === 1 ? v.run.decodeSoloX10 : v.run.decodeAggX10) > 0);
+            if (some.length === 0) { continue; }
+            let own = heads.get(e.view.engine.slug) ?? new Map<i64, RunView>();
+            let pool = pools.get(e.view.engine.slug) ?? new Map<i64, Vec<RunView>>();
+            if (!own.has(users)) { own.set(users, some[0]); pool.set(users, some); }
+            heads.set(e.view.engine.slug, own); pools.set(e.view.engine.slug, pool);
         }
     };
     if (soloBoard !== undefined) { addBoard(soloBoard!, 1); }
     for (const b of multiBoards) { addBoard(b, b.users); }
+    let engMap = new Map<string, Map<i64, RunView>>();
+    for (const [slug, own] of heads.entries()) {
+        const named = new Set<string>([...own.values()].map(v => v.run.engineVersion.trim()));
+        let pool = pools.get(slug)!;
+        for (const [users, some] of [...pool.entries()]) { pool.set(users, some.filter(v => named.has(v.run.engineVersion.trim()))); }
+        engMap.set(slug, oneSetup(pool, own));
+    }
+    const plottedRuns = [...engMap.values()].flatMap(own => [...own.values()]);
 
     // Keep engines that have at least 1 multi-user point (or at least 2 points total) so the curves compare scaling cleanly.
     let engines = new Map<string, Map<i64, RunView>>();
@@ -456,7 +463,8 @@ export function buildHeadline(cat: Catalog, f: Filter, allowFeatured: bool): Opt
         many,
         solo,
         curves: scalingCurvesFromBoards(pairBoards, pairAll),
-        pareto: f.view === "pareto" ? paretoChart(pairLatest) : undefined
+        // A newer run of another setup hides none: all runs of the versions that are shown take part.
+        pareto: f.view === "pareto" ? paretoChart(pairAll.filter(v => pairLatest.some(each => each.engine.slug === v.engine.slug && each.run.engineVersion === v.run.engineVersion))) : undefined
     };
 }
 
@@ -547,17 +555,49 @@ function setupOf(v: RunView): string {
     return [v.model.slug, v.hw.slug, v.run.engineVersion, v.run.quant, v.run.draftMethod, v.run.submitter, computerOf(v.run), effortOf(v.run)].join("|");
 }
 
+/** What all points of an engine's line share: seriesOf, the KV format, who measured, and the reasoning effort. */
+function lineSetup(v: RunView): string {
+    return [seriesOf(v.run), v.run.kvFormat.trim().toLowerCase(), v.run.submitter.toLowerCase(), effortOf(v.run)].join("|");
+}
+
+/** The runs that a chart draws for one engine, by number of users, out of POOL: those of the setup that has the most
+ * numbers of users, and of two such the one with the larger sum. BEST gives the run where that setup has none; it stands
+ * alone with a letter, because no line joins two setups. */
+function oneSetup(pool: Map<i64, Vec<RunView>>, best: Map<i64, RunView>): Map<i64, RunView> {
+    let all = new Map<string, Map<i64, RunView>>();
+    for (const [users, runs] of pool.entries()) {
+        for (const v of runs) {
+            const key = lineSetup(v);
+            let own = all.get(key) ?? new Map<i64, RunView>();
+            const held = own.get(users);
+            if (held === undefined || (users === 1 ? before(v, held!, "one") : v.run.decodeAggX10 > held!.run.decodeAggX10)) { own.set(users, v); }
+            all.set(key, own);
+        }
+    }
+    const sum = (own: Map<i64, RunView>): i64 => [...own.values()].reduce((all, v) => all + Math.maxI64(v.run.decodeAggX10, v.run.decodeSoloX10), 0);
+    let chosen = new Map<i64, RunView>();
+    for (const own of all.values()) {
+        if (own.size() !== chosen.size() ? own.size() > chosen.size() : sum(own) > sum(chosen)) { chosen = own; }
+    }
+    for (const [users, v] of best.entries()) { if (!chosen.has(users)) { chosen.set(users, v); } }
+    return chosen;
+}
+
 function setups(rows: Vec<RunView>, computer: string): Map<string, Map<i64, RunView>> {
     let all = new Map<string, Map<i64, RunView>>();
+    let pools = new Map<string, Map<i64, Vec<RunView>>>();
     for (const v of rows) {
         const key = `${v.engine.slug}|${setupOf(v)}`;
         let own = all.get(key) ?? new Map<i64, RunView>();
+        let pool = pools.get(key) ?? new Map<i64, Vec<RunView>>();
+        let some = pool.get(v.run.slots) ?? []; some.push(v); pool.set(v.run.slots, some); pools.set(key, pool);
         const held = own.get(v.run.slots);
         if (held === undefined || (v.run.slots === 1 ? before(v, held!, "one") : v.run.decodeAggX10 > held!.run.decodeAggX10)) {
             own.set(v.run.slots, v);
         }
         all.set(key, own);
     }
+    for (const [key, own] of [...all.entries()]) { all.set(key, oneSetup(pools.get(key)!, own)); }
     const total = (own: Map<i64, RunView>): i64 => [...own.values()].reduce((sum, v) => sum + v.run.decodeAggX10, 0);
     let engines = new Map<string, Map<i64, RunView>>();
     for (const own of all.values()) {
@@ -945,6 +985,8 @@ function lineOf(dots: Vec<Dot>, main: Option<BenchRun>, computer: string, effort
     if (main !== undefined) {
         if (run.engineVersion.trim() !== main!.engineVersion.trim()) { own.push(version); }
         if (serverSlots(run) !== serverSlots(main!)) { own.push(slots === "" ? "slots unknown" : slots); }
+        const context = serverContext(run);
+        if (context !== serverContext(main!)) { own.push(context === 0 ? "context unknown" : `context ${context}`); }
         if (drafter !== specDecodingLabel(main!.draftMethod)) { own.push(drafterWords(run)); }
         if (run.quant.trim() !== main!.quant.trim()) { own.push(quant === "" ? "quant unknown" : quant); }
     }

@@ -12,12 +12,13 @@ import * as JsonMod from "vok/json";
 import {Json} from "vok/json";
 import * as Security from "vok/security";
 import {
-    BenchModel, BenchEngine, BenchHardware, BenchRun, BenchFlag,
+    BenchModel, BenchEngine, BenchHardware, BenchRun, BenchFlag, BenchPast,
     BenchChallenge, BenchProfile, BenchRecord, BenchSubmission, BenchMeta,
     VIS_PUBLIC, VIS_PRIVATE, validVisibility,
     MAX_SLOTS, SEED_VERSION, defaultWorkloadForSlots, parseConditions, validFlagReason, validSourceKind, validStatus
 } from "./schema.vok";
 import * as Visibility from "./visibility.vok";
+import {serverSetup} from "./computers.vok";
 import {
     cleanText, cleanCommand, slugify, isoDay,
     canonicalOs, canonicalBackend, canonicalVendor,
@@ -361,8 +362,9 @@ function isStatisticalOutlier(
 }
 
 /** Validates, checks physical outliers, and upserts a benchmark run.
- * Slot-key rule: same submitter + same model/engine/version/hardware/quant/kv/draft/workload/slots updates in place;
- * a different `engine_version` is stored as a separate version row. */
+ * Slot-key rule: same submitter + same model/engine/version/hardware/quant/kv/draft/workload/slots, measured on a server
+ * with the same slots and context, updates in place, and the values that go are kept in BenchPast; a different
+ * `engine_version` or another server is stored as a separate row. */
 export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bool): SubmitResult throws string {
     const modelName = cleanText(raw.modelName, 120);
     const engineName = cleanText(raw.engineName === "" ? "Vok" : raw.engineName, 60);
@@ -476,7 +478,8 @@ export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bo
     // Private runs keep each measurement in history (deduplicated only by explicit idempotencyKey on queue retries).
     let existing: Option<BenchRun> = undefined;
     try {
-        existing = db.from<BenchRun>().filter((it) => it.dedupHash === slotHash && it.visibility === vis && it.status !== "removed").first();
+        const held = db.from<BenchRun>().filter((it) => it.dedupHash === slotHash && it.visibility === vis && it.status !== "removed").rows();
+        existing = vis === VIS_PRIVATE ? held.at(0) : held.find(each => serverSetup(each.contextLen, each.command) === serverSetup(raw.contextLen, command !== "" ? command : each.command));
     } catch (e) { throw `Could not check existing benchmark slot: ${e.message}`; }
 
     if (existing !== undefined) {
@@ -484,6 +487,15 @@ export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bo
         const keepVerified = prev.status === "verified" && !autoFlagged;
         const nextStatus = keepVerified ? "verified" : status;
         try {
+            // Sent again, the same measurement replaces nothing.
+            const other = prev.decodeSoloX10 !== soloX10 || prev.decodeAggX10 !== aggX10 || prev.prefillX10 !== prefillX10 || prev.ttftMs !== raw.ttftMs || prev.measuredDay !== day;
+            if (vis === VIS_PUBLIC && other) {
+                db.insert<BenchPast>({
+                    id: `past-${Data.newKey()}`, runId: prev.id, measuredDay: prev.measuredDay, decodeSoloX10: prev.decodeSoloX10,
+                    decodeAggX10: prev.decodeAggX10, prefillX10: prev.prefillX10, ttftMs: prev.ttftMs, contextLen: prev.contextLen,
+                    vramUsedMib: prev.vramUsedMib, command: prev.command, notes: prev.notes, replaced: now
+                });
+            }
             db.from<BenchRun>().filter((it) => it.id === prev.id).update(() => ({
                 suiteVersion,
                 track,
