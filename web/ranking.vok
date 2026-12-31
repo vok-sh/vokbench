@@ -8,7 +8,7 @@
 import * as Task from "vok/task";
 import {Cache} from "@vok/app";
 import {SNAPSHOT_TTL_MS, lazyCache, openCache} from "./api_util.vok";
-import {concurrencyBucket, groupWorkload, newerVersion, rankingGroupOf, sameComputer, sameVersion} from "./computers.vok";
+import {concurrencyBucket, groupWorkload, newerVersion, rankingGroupOf, repeats, sameComputer, sameVersion} from "./computers.vok";
 import {EVEN, EVEN_DIFF, measuredByUs, workloads, workloadLabel} from "./schema.vok";
 import {
     Catalog, Filter, RunView, entityFilter, filterRuns, filterRunsUnsorted, gpuShortLabel, gpuSlug
@@ -88,7 +88,14 @@ function isSuperseded(v: RunView): bool {
     return v.run.conditions.includes("superseded-weights");
 }
 
-/** Picks an engine's headline run in one group: its best run of its newest version; remaining runs open under it. */
+/** ROWS without the unverified runs that repeat a verified one (repeats). */
+export function settled(rows: Vec<RunView>): Vec<RunView> {
+    const again = repeats(rows.map(v => v.run));
+    return again.size() === 0 ? rows : rows.filter(v => !again.has(v.run.id));
+}
+
+/** Picks an engine's headline run in one group: its best run of its newest version, where a verified run goes before an
+ * unverified one of the same setup; remaining runs open under it. */
 function pickEngineBest(engRuns: Vec<RunView>, measure: Measure): { best: RunView; others: Vec<RunView>; } {
     if (engRuns.length === 1) { return { best: engRuns[0], others: [] }; }
     const active = engRuns.filter(v => !isSuperseded(v));
@@ -99,7 +106,7 @@ function pickEngineBest(engRuns: Vec<RunView>, measure: Measure): { best: RunVie
     for (const v of pool) { if (newerVersion(v.run, newest.run)) { newest = v; } }
     // Runs that name no version are one only when they are of one day.
     const named = !["", "unknown"].includes(newest.run.engineVersion.trim().toLowerCase());
-    let newestCands = pool.filter(v => sameVersion(v.run, newest.run) && (named || v.run.measuredDay === newest.run.measuredDay));
+    let newestCands = settled(pool).filter(v => sameVersion(v.run, newest.run) && (named || v.run.measuredDay === newest.run.measuredDay));
     newestCands.sort((a, b) => compareViews(a, b, measure));
     const best = newestCands[0];
 

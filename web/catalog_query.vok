@@ -27,7 +27,7 @@ import {slugify} from "./normalize.vok";
 
 export {fmtTpsX10, fmtTpsShort, fmtVram};
 
-import {concurrencyBucket, newerVersion, rankingGroupOf, sameVersion, serverSetup, versionCompare} from "./computers.vok";
+import {concurrencyBucket, newerVersion, rankingGroupOf, repeats, sameVersion, serverSetup, versionCompare} from "./computers.vok";
 
 export type RunView = {
     run: BenchRun;
@@ -1111,6 +1111,7 @@ export function inferenceSummaryWire(context: Table.Context, viewerOpt: Option<V
     // A row speaks for one version: the newest that has a comparable run, or else the newest.
     let lead = new Map<string, BenchRun>();
     let reports = new Map<string, i64>();
+    const again = repeats(cat.runs);
     const comparable = (r: BenchRun): bool => isComparableTrack(r.track) && isRanked(r) && !codeOnly(r.workload);
     for (const r of cat.runs) {
         if (r.status === "removed" || r.status === "flagged") { continue; }
@@ -1121,6 +1122,7 @@ export function inferenceSummaryWire(context: Table.Context, viewerOpt: Option<V
     }
     for (const r of cat.runs) {
         if (r.status === "removed" || r.status === "flagged") { continue; }
+        if (again.has(r.id)) { continue; }
         const v = hydrate(cat, r);
         const k = keyOf(v);
         if (!sameVersion(r, lead.get(k)!)) { continue; }

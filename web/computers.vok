@@ -98,6 +98,24 @@ export function seriesOf(r: BenchRun): string {
     return [r.engineVersion.trim(), serverSetup(r.contextLen, r.command), specDecodingLabel(r.draftMethod), r.quant.trim()].join("|");
 }
 
+/** The ids of the unverified runs in RUNS that repeat a verified one: the same test and number of users, on the same
+ * hardware, with the same setup. The verified run speaks for the setup, also when the other is faster; an effort that a
+ * run does not name is no difference. */
+export function repeats(runs: Vec<BenchRun>): Set<string> {
+    const key = (r: BenchRun): string =>
+        [r.modelSlug, r.hardwareSlug, r.engineSlug, r.workload, `${r.slots}`, seriesOf(r), r.kvFormat.trim(), r.conditions].join("|").toLowerCase();
+    let efforts = new Map<string, Vec<string>>();
+    for (const r of runs) { if (r.status === "verified") { efforts.set(key(r), [...(efforts.get(key(r)) ?? []), effortOf(r)]); } }
+    let out = new Set<string>();
+    if (efforts.size() === 0) { return out; }
+    for (const r of runs) {
+        if (r.status !== "unverified") { continue; }
+        const own = effortOf(r);
+        if ((efforts.get(key(r)) ?? []).some(each => each === own || each === "" || own === "")) { out.add(r.id); }
+    }
+    return out;
+}
+
 /** Groups near concurrency values into one canonical bucket (e.g. 30–32 -> 32, 60–64 -> 64, 15–16 -> 16). */
 export function concurrencyBucket(slots: i64): i64 {
     if (slots <= 1) { return 1; }

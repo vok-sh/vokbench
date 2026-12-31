@@ -22,7 +22,7 @@ import {
 } from "./computers.vok";
 import {
     Board, Boards, Measure, QuickPick, UnifiedTable,
-    boards, better, compactGpuName, levelViews, measureOf, topPairs, unifiedTable, valueOf, widestMultiPair, widestPair
+    boards, better, compactGpuName, levelViews, measureOf, settled, topPairs, unifiedTable, valueOf, widestMultiPair, widestPair
 } from "./ranking.vok";
 import {displayEngineVersion, filterHref, provenanceBadgeLabel, runHref} from "./format.vok";
 
@@ -365,7 +365,7 @@ function scalingCurvesFromBoards(computed: Boards, allRows: Vec<RunView>, withOt
 
     // The best run of each engine with more users than the lines have stands below the chart in words.
     let highByEng = new Map<string, RunView>();
-    for (const v of allRows) {
+    for (const v of settled(allRows)) {
         if (v.gap !== "" || concurrencyBucket(v.run.slots) <= last || v.run.decodeAggX10 <= 0 || v.run.workload !== `parallel-${v.run.slots}x`) { continue; }
         const prev = highByEng.get(v.engine.slug);
         if (prev === undefined || v.run.decodeAggX10 > prev!.run.decodeAggX10) {
@@ -554,7 +554,7 @@ function plain(v: RunView): bool { return ["solo-conv", "solo-prose", `parallel-
 
 function choices(rows: Vec<RunView>, by: string, f: Filter, base: string, lock: string): Vec<Choice> {
     let groups = new Map<string, Vec<RunView>>();
-    for (const v of rows) {
+    for (const v of settled(rows)) {
         const key = by === "model" ? v.model.slug : gpuSlug(v.hw.gpuModel);
         let some = groups.get(key) ?? []; some.push(v); groups.set(key, some);
     }
@@ -611,11 +611,15 @@ function lineSetup(v: RunView): string {
 
 /** The setups in POOL, the runs of one engine by number of users, each with its best run at each number. The first is the
  * line of the engine: of the newest version that has at least half as many numbers of users as the widest setup (an old
- * version must not win by one more point, nor a new one by its first), the widest setup, then the one with the larger sum. */
+ * version must not win by one more point, nor a new one by its first), the widest setup, the one with more verified runs, then
+ * the one with the larger sum. */
 function setupsOf(pool: Map<i64, Vec<RunView>>): Vec<Map<i64, RunView>> {
     let all = new Map<string, Map<i64, RunView>>();
     for (const [users, runs] of pool.entries()) {
-        for (const v of runs) {
+        // Only runs of one line stand against each other here: a series of another submitter stays whole.
+        let some = new Map<string, Vec<RunView>>();
+        for (const v of runs) { some.set(lineSetup(v), [...(some.get(lineSetup(v)) ?? []), v]); }
+        for (const v of [...some.values()].flatMap(own => settled(own))) {
             const key = lineSetup(v);
             let own = all.get(key) ?? new Map<i64, RunView>();
             const held = own.get(users);
@@ -624,6 +628,7 @@ function setupsOf(pool: Map<i64, Vec<RunView>>): Vec<Map<i64, RunView>> {
         }
     }
     const sum = (own: Map<i64, RunView>): i64 => [...own.values()].reduce((whole, v) => whole + Math.maxI64(v.run.decodeAggX10, v.run.decodeSoloX10), 0);
+    const checked = (own: Map<i64, RunView>): i64 => [...own.values()].filter(v => v.run.status === "verified").length;
     const newest = (own: Map<i64, RunView>): BenchRun => [...own.values()].map(v => v.run).reduce((best, r) => newerVersion(r, best) ? r : best, [...own.values()][0].run);
     const widest = [...all.values()].reduce((most, own) => Math.maxI64(most, own.size()), 0);
     const enough = Math.maxI64(Math.minI64(widest, 2), (widest + 1) / 2);
@@ -632,7 +637,8 @@ function setupsOf(pool: Map<i64, Vec<RunView>>): Vec<Map<i64, RunView>> {
         if (wide !== (b.size() >= enough)) { return wide; }
         const x = newest(a); const y = newest(b);
         if (!sameVersion(x, y)) { return newerVersion(x, y); }
-        return a.size() !== b.size() ? a.size() > b.size() : sum(a) > sum(b);
+        if (a.size() !== b.size()) { return a.size() > b.size(); }
+        return checked(a) !== checked(b) ? checked(a) > checked(b) : sum(a) > sum(b);
     });
 }
 
@@ -869,7 +875,7 @@ export function matrixView(cat: Catalog, f: Filter): Option<MatrixView> {
             if (tc > domTotal || (tc === domTotal && wl < domWl)) { domWl = wl; domTotal = tc; }
         }
         let byEng = new Map<string, RunView>();
-        for (const v of list) {
+        for (const v of settled(list)) {
             const prev = byEng.get(v.engine.slug);
             if (prev === undefined) { byEng.set(v.engine.slug, v); continue; }
             const vDom = v.run.workload === domWl; const pDom = prev!.run.workload === domWl;
@@ -924,7 +930,7 @@ function curves(rows: Vec<RunView>): Option<Curves> {
 function above(rows: Vec<RunView>, kept: Vec<Drawn>): Vec<RunView> {
     let best = new Map<string, RunView>();
     const last = lastUsers(kept);
-    for (const v of rows) {
+    for (const v of settled(rows)) {
         const held = best.get(v.engine.slug);
         if (concurrencyBucket(v.run.slots) > last && (held === undefined || v.run.decodeAggX10 > held!.run.decodeAggX10)) { best.set(v.engine.slug, v); }
     }
