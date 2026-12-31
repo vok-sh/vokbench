@@ -296,5 +296,21 @@
     "install_cmd": "trtllm-serve openai/gpt-oss-120b --tp_size 8",
     "engine_kind": "core",
     "base_engine": ""
+  },
+  {
+    "slug": "aldrise",
+    "name": "ALDRISE Engine",
+    "aliases": [],
+    "model_hints": [],
+    "license": "Apache-2.0",
+    "website": "https://github.com/Aldrise/aldrise-qwen4-spark",
+    "runtime_stack": "C++17 / CUDA engine for one model on DGX Spark",
+    "backends": "CUDA",
+    "os_list": "Linux",
+    "pros": "Kernels written for the GB10 chip of NVIDIA DGX Spark, with up to 1M tokens of context and 1 to 4 Sparks\nServer in C++ with image and video input, without Python or Docker; the code and the weights are Apache-2.0",
+    "cons": "Runs only Qwen4-35B-A3B on DGX Spark (GB10) with Linux\nUp to eight requests at once",
+    "install_cmd": "./scripts/setup_and_download.sh && ./scripts/start_aldrise_v82_native.sh",
+    "engine_kind": "core",
+    "base_engine": ""
   }
 ]

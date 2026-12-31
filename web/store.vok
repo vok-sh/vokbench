@@ -26,6 +26,7 @@ import {
     inferFamily, toX10, validFloat, resolveTokPerWX10, ensureDimensionStubs, configSlotHash, classifyForDb
 } from "./normalize.vok";
 import {applyBuiltinCatalog, builtinModelSlugs} from "./seed.vok";
+import {upsertEngineSpecs} from "./catalog.vok";
 import {engineSpecs} from "../common/engines.vok";
 
 export type SubmitInput = {
@@ -89,6 +90,9 @@ export type SubmitResult = {
     totalRuns: i64;
 };
 
+/** What the site says of an engine that it knows only from a run. */
+const SUBMITTED_ENGINE = "Submitted engine";
+
 function ownerOf(submitterId: string, submitter: string, sourceKind: string): string {
     return submitterId !== "" ? submitterId : (submitter !== "" ? submitter : sourceKind);
 }
@@ -145,6 +149,10 @@ export function bootstrap(db: Data.Db, importPath: string = ""): i64 throws stri
             }
             db.insertAll<BenchMeta>([{ key: "seed_version", value: SEED_VERSION, updated: sys.time() }], Query.Existing.replace());
         }
+        // An engine that is new in data/engines.json needs no new seed; one that a run named before gets its facts.
+        const known = db.from<BenchEngine>().rows().filter(each => each.runtimeStack !== SUBMITTED_ENGINE).map(each => each.slug);
+        const fresh = engineSpecs().filter(spec => !known.includes(spec.slug));
+        if (fresh.length > 0) { void(upsertEngineSpecs(db, fresh, sys.time())); }
         // One-time visibility backfill: pre-migration rows in existing DBs have visibility == "" and were public.
         const visMig = db.from<BenchMeta>().filter((it) => it.key === "visibility_v1").first();
         if (visMig === undefined) {
@@ -461,7 +469,7 @@ export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bo
         };
         const eRec: BenchEngine = {
             slug: engineSlug, name: engineName, license: "Unknown", website: "",
-            runtimeStack: "Submitted engine", backends: backend, osList: os,
+            runtimeStack: SUBMITTED_ENGINE, backends: backend, osList: os,
             pros: "", cons: "", installCmd: "", engineKind: "core", baseEngine: "", created: now, updated: now
         };
         const hRec: BenchHardware = {

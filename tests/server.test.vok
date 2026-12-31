@@ -32,7 +32,7 @@ import * as Ranking from "../web/ranking.vok";
 import * as Visibility from "../web/visibility.vok";
 import * as WebFormat from "../web/format.vok";
 import * as Schema from "../web/schema.vok";
-import {BenchMeta, BenchRecord, BenchRun, isRanked, rankGap} from "../web/schema.vok";
+import {BenchEngine, BenchMeta, BenchRecord, BenchRun, isRanked, rankGap} from "../web/schema.vok";
 import * as Bench from "vok/bench";
 import * as Text from "vok/text";
 import * as Comparisons from "../web/comparisons.vok";
@@ -217,6 +217,15 @@ test("bootstrap separates 32x sub-workloads and default view collapses older ver
         expect(Catalog.catalogMeta(tableCtx(ctx), Catalog.loadCatalog(tableCtx(ctx))).totalRuns).toBe(meta.totalRuns);
         const kept = ctx.db.from<BenchRun>().filter((it) => it.id === seedId).first()!;
         expect(`${kept.notes}|${kept.moderationNote}`).toBe("edited live in DB|kept");
+
+        // An engine that is new in the list comes in without a new seed, also when a run named it first; an edited one stays.
+        expect(Normalize.canonicalEngineSlug("ALDRISE", ctx.db)).toBe("aldrise");
+        ctx.db.from<BenchEngine>().filter((it) => it.slug === "aldrise").update(() => ({ name: "ALDRISE", runtimeStack: "Submitted engine" }));
+        ctx.db.from<BenchEngine>().filter((it) => it.slug === "infernix").remove();
+        ctx.db.from<BenchEngine>().filter((it) => it.slug === "vllm").update(() => ({ pros: "edited live" }));
+        Store.bootstrap(ctx.db, "");
+        const engineOf = (slug: string): BenchEngine => ctx.db.from<BenchEngine>().filter((it) => it.slug === slug).first()!;
+        expect(`${engineOf("aldrise").name}|${engineOf("infernix").name}|${engineOf("vllm").pros}`).toBe("ALDRISE Engine|Infernix|edited live");
 
         // Zero-deploy DB catalog API (/api/v1/admin/catalog): blocks non-admins (403) and lets admins upsert/remove live.
         const anonCat = ctx.answer(Request("GET", "/api/v1/admin/catalog", [], b""));
