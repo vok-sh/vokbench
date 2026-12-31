@@ -585,6 +585,11 @@ test("VokApp SPA shell, hashed kernel script, brand SVGs, and admin curated sour
         expect(gpu.includes("NVIDIA GeForce RTX 5090")).toBe(true);
         expect(gpu.includes("href=\"/engines/vok\"")).toBe(true);
 
+        // A card without a run asks for the first one; a card that Vok has no backend for does not.
+        const none = string(ctx.answer(Request("GET", "/llm?gpu=nvidia-geforce-rtx-3080", [], b"")).body);
+        expect(none.includes("No run yet for this card with these filters")).toBe(true);
+        expect(string(ctx.answer(Request("GET", "/llm?gpu=intel-arc-b580", [], b"")).body).includes("Vok should work on it")).toBe(false);
+
         // Unknown entities and retired paths answer 404.
         for (const p of ["/models/no-such-model", "/gpus/no-such-gpu", "/users/nobody", "/cli", "/benchmarks", "/u/alice", "/api/benchmarks", "/api/inference/benchmarks"]) {
             const r = ctx.answer(Request("GET", p, [], b""));

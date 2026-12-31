@@ -22,6 +22,11 @@ export type ModItem = {
 /** What a list of runs was asked for: the filter, the page it stands on, and the kind that the page itself fixes. */
 export type Asked = { f: Filter; base: string; lock: string; };
 
+/** Whether Vok has a backend for GPU, a page key such as nvidia-geforce-rtx-3090: NVIDIA, AMD and Apple, not Intel. */
+export function vokMayRun(gpu: string): bool {
+    return gpu.startsWith("nvidia-") || gpu.startsWith("amd-") || gpu.startsWith("apple-");
+}
+
 export function statusBadgeClass(status: string): string {
     if (status === "verified") { return "b-pill b-verified"; }
     if (status === "flagged") { return "b-pill b-flagged"; }

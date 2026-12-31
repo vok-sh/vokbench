@@ -20,7 +20,8 @@ import {UnifiedRow, UnifiedTable, QuickPick, valueOf} from "../web/ranking.vok";
 import {
     Asked, osOptions, backendOptions, displaySourceText, displayEngineVersion, filterHref, sortHref,
     hasActiveFilters, hiddenChoices, memorySizes, plural, runHref,
-    provenanceBadgeLabel, isVersionUnknown, sourceTooltip, extractVarianceNote
+    provenanceBadgeLabel, isVersionUnknown, sourceTooltip, extractVarianceNote,
+    vokMayRun
 } from "../web/format.vok";
 import {
     Choice, Curves, LeaderSummary, LlmHeadline, Match, MatrixView, ParetoChart, ParetoDot, Shown, Tick,
@@ -874,7 +875,8 @@ function sourcePlainClass(r: RunView): string {
             </template>
 
             <section if={s.rows === 0} class="ui-card b-empty">
-                <h2>No runs match this filter</h2>
+                <h2>{vokMayRun(f.gpu) ? "No run yet for this card with these filters" : "No runs match this filter"}</h2>
+                <p if={vokMayRun(f.gpu)}>Vok should work on it, so be the first: start <code>vok serve MODEL</code>, then <code>vok bench login</code> and <code>vok bench run ai/endpoint -- --url http://127.0.0.1:8000 --submit</code>. If it does not work, <a href="https://github.com/vok-sh/vok/issues/new?template=bug.yml">tell us</a>.</p>
                 <p class="hint">Loosen a filter or measure your own server with <code>vok bench</code>.</p>
                 <p>
                     <a class="ui-button" href={x.base} data-keep-scroll="">Start again</a>

@@ -7,7 +7,7 @@ import {
     Filter, CatalogMeta, EntityPage, EntityRow,
     entityHref, kindPath, kindLabel
 } from "../web/catalog_query.vok";
-import {lines, plural, coverage, indexLede} from "../web/format.vok";
+import {lines, plural, coverage, indexLede, vokMayRun} from "../web/format.vok";
 import * as Conditions from "./Conditions.vhtml";
 import {Shown} from "../web/answers.vok";
 import * as RunBoards from "./RunBoards.vhtml";
@@ -72,7 +72,7 @@ function metaSummaryLabel(kind: string, hasTradeoffs: bool): string {
                         <div>
                             <h1>{e.title}</h1>
                             <p if={s.runs > 0} class="b-lede">{plural(s.runs, "current run") + " · " + coverage(e.kind, s) + (s.lastDay !== "" ? " · " + s.lastDay : "")}</p>
-                            <p if={s.runs === 0} class="b-lede">No runs recorded yet.</p>
+                            <p if={s.runs === 0} class="b-lede">{e.kind === "gpu" && vokMayRun(e.key) ? "No run yet for this card. Vok should work on it: be the first." : "No runs recorded yet."}</p>
                         </div>
                     </div>
                     <div class="b-hero-actions">
