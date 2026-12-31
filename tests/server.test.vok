@@ -31,7 +31,8 @@ import * as Computers from "../web/computers.vok";
 import * as Ranking from "../web/ranking.vok";
 import * as Visibility from "../web/visibility.vok";
 import * as WebFormat from "../web/format.vok";
-import {BenchRecord, BenchRun, isRanked, rankGap} from "../web/schema.vok";
+import * as Schema from "../web/schema.vok";
+import {BenchMeta, BenchRecord, BenchRun, isRanked, rankGap} from "../web/schema.vok";
 import * as Bench from "vok/bench";
 import * as Text from "vok/text";
 import * as Comparisons from "../web/comparisons.vok";
@@ -1275,6 +1276,37 @@ test("a run is an outlier only against a verified run of the same quant, drafter
         expect(send(257.0, "none", plain, "NVFP4", "@e", false).status).toBe("flagged");
         expect(send(250.0, "DFlash 2", plain, "NVFP4", "@lab", true).status).toBe("verified");
         expect(send(900.0, "DFlash2", plain, "NVFP4", "@f", false).status).toBe("flagged");
+    } finally { cleanupDb(dbPath); }
+});
+test("a run of many requests for code only is a test of its own, also when it was stored as the mixed one", () => {
+    expect(["parallel-64x|420|", "parallel-512x|418|", "parallel-24x|512|Polyglot code, 24 prompts", "parallel-32x|256|", "parallel-32x|512|", "parallel-32x-h2h|420|", "solo-code|420|swarm"].map(each => {
+        const [workload, tokens, notes] = each.split("|"); return Schema.testOf(workload, Text.parseI64(tokens).valueOr(0), notes);
+    }).join(" ")).toBe("code-64x code-512x code-24x parallel-32x parallel-32x parallel-32x-h2h solo-code");
+    const { ctx, dbPath } = freshContext("code-only");
+    try {
+        const runs = (): Vec<BenchRun> => ctx.db.trusted().from<BenchRun>().rows()!;
+        for (const [users, agg] of [[4, 300.0], [8, 500.0], [64, 900.0]]) { sendRun(ctx, { engine: "Vok", users: i64(users), agg }); }
+        const code = sendRun(ctx, { engine: "Vok", users: 64, agg: 2500.0, tokens: 420 });
+        const more = sendRun(ctx, { engine: "Vok", users: 512, agg: 6272.2, tokens: 419 });
+        expect(`${code.workload} ${more.workload}`).toBe("code-64x code-512x");
+        // A database from before the rule: the rows get the test at the next start, and none is lost or changes its numbers.
+        const facts = (): string => runs().map(r => `${r.id} ${r.decodeAggX10} ${r.measuredDay} ${r.status} ${r.workload} ${r.dedupHash}`).toSorted().join("\n");
+        const after = facts();
+        const oldKey = Normalize.configSlotHash(code.submitterId, "vok", "v1", code.modelSlug, code.hardwareSlug, code.quant, code.kvFormat, code.draftMethod, "parallel-64x", 64, code.track);
+        ctx.db.trusted().from<BenchRun>().filter((it) => it.id === code.id).update(() => ({ workload: "parallel-64x", dedupHash: oldKey }))!;
+        ctx.db.trusted().from<BenchMeta>().filter((it) => it.key === "code_only_v1").remove()!;
+        Store.bootstrap(ctx.db.trusted())!;
+        expect(facts()).toBe(after);
+        // No line, rank, "vs" or sentence of the mixed test has it; it has a board with a plain name.
+        const cat = Catalog.loadCatalog(tableCtx(ctx))!;
+        const shown = Answers.shown(tableCtx(ctx), cat, { ...Catalog.entityFilter("gpu", CARD), model: "qwen4-35b-a3b" }, "/", "");
+        expect(shown.curves!.charts[0].lines.map(line => line.dots.map(dot => `${dot.users}:${dot.value / 10}`).join(" "))).toEqual(["4:300 8:500 64:900"]);
+        expect(shown.curves!.above.length).toBe(0);
+        expect(shown.boards.boards.filter(b => b.users >= 64).map(b => `${b.work} ${b.lead / 10}`).toSorted()).toEqual(["512 users, code only 6272", "64 users, code only 2500", "Concurrent (C=64) 900"]);
+        // It is no measure for an outlier of the mixed test, and a new code run takes the place of the old one.
+        const again = sendRun(ctx, { engine: "Vok", users: 64, agg: 2600.0, tokens: 420 });
+        expect(again.id).toBe(code.id);
+        expect(runs().filter(r => r.engineSlug === "vok" && r.slots === 64 && r.hardwareSlug === code.hardwareSlug).length).toBe(2);
     } finally { cleanupDb(dbPath); }
 });
 test("the start page takes a model and a GPU each by itself, and a pair without runs gives the nearest one and says so", () => {

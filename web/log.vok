@@ -13,7 +13,7 @@ import * as Catalog from "./catalog_query.vok";
 import * as Records from "./records.vok";
 import * as Visibility from "./visibility.vok";
 import {ChartTick, ChartPoint, ChartSeries, LineChart} from "./chart.vok";
-import {BenchRecord, VIS_PRIVATE, VIS_PUBLIC, isComparableServingRun, workloadLabel, workloads} from "./schema.vok";
+import {BenchRecord, VIS_PRIVATE, VIS_PUBLIC, codeOnly, isComparableServingRun, workloadLabel, workloads} from "./schema.vok";
 import {builtinCardLabel} from "./seed.vok";
 import {roof} from "./answers.vok";
 import {isoDay} from "../common/format.vok";
@@ -206,7 +206,7 @@ function normalizeMachineKey(s: string): string {
 function defaultMetricForWorkload(workload: string): string {
     if (workload.startsWith("prefill-")) { return "prefill"; }
     if (workload === "prefix-cache") { return "first"; }
-    if (workload.startsWith("parallel-") || workload.startsWith("mixed-")) { return "all"; }
+    if (workload.startsWith("parallel-") || workload.startsWith("mixed-") || codeOnly(workload)) { return "all"; }
     if (workload === "answers") { return "right"; }
     return "solo";
 }

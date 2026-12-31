@@ -15,7 +15,7 @@ import {BenchRuntime, SNAPSHOT_TTL_MS, lazyCache, openCache, runtimeFor} from ".
 import {
     BenchModel, BenchEngine, BenchHardware, BenchRun, BenchFlag, BenchPast,
     VIS_PUBLIC, VIS_PRIVATE,
-    workloadLabel, sourceLabel, statusLabel, exactLabel, trackLabel,
+    codeOnly, workloadLabel, sourceLabel, statusLabel, exactLabel, trackLabel,
     isComparableTrack, isStandardRankTrack, parseConditions, isRanked, rankGap, measuredByUs, MEASURED_BY_US,
     engineKindLabel, engineLineageShort, canonicalEngineKind
 } from "./schema.vok";
@@ -883,7 +883,7 @@ export function matchesWorkload(workload: string, asked: string): bool {
     if (workload === asked) { return true; }
     if (asked === "chat") { return workload === "solo-conv"; }
     if (asked === "prose") { return workload === "solo-prose" || workload === "parallel-32x-prose"; }
-    if (asked === "code") { return workload === "solo-code"; }
+    if (asked === "code") { return workload === "solo-code" || codeOnly(workload); }
     if (asked === "json") { return workload === "solo-json" || workload === "parallel-16x-shared" || workload === "parallel-32x-h2h"; }
     if (asked === "jsonl") { return workload === "solo-jsonl" || workload === "parallel-32x-jsonl"; }
     if (asked === "prefill") { return workload.startsWith("prefill-"); }
@@ -1111,7 +1111,7 @@ export function inferenceSummaryWire(context: Table.Context, viewerOpt: Option<V
     // A row speaks for one version: the newest that has a comparable run, or else the newest.
     let lead = new Map<string, BenchRun>();
     let reports = new Map<string, i64>();
-    const comparable = (r: BenchRun): bool => isComparableTrack(r.track) && isRanked(r);
+    const comparable = (r: BenchRun): bool => isComparableTrack(r.track) && isRanked(r) && !codeOnly(r.workload);
     for (const r of cat.runs) {
         if (r.status === "removed" || r.status === "flagged") { continue; }
         const k = keyOf(hydrate(cat, r));

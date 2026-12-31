@@ -8,6 +8,7 @@ import * as Pages from "@vok/app/pages";
 import * as Table from "@vok/app/table";
 import * as Model from "@vok/model/model";
 import {
+    codeOnly,
     BenchEngine, BenchHardware, BenchModel, BenchRun,
     estimateWeightMib, workloadLabel, workloadShort, workloads, specDecodingLabel, engineLineageShort
 } from "./schema.vok";
@@ -365,7 +366,7 @@ function scalingCurvesFromBoards(computed: Boards, allRows: Vec<RunView>, withOt
     // The best run of each engine with more users than the lines have stands below the chart in words.
     let highByEng = new Map<string, RunView>();
     for (const v of allRows) {
-        if (v.gap !== "" || concurrencyBucket(v.run.slots) <= last || v.run.decodeAggX10 <= 0) { continue; }
+        if (v.gap !== "" || concurrencyBucket(v.run.slots) <= last || v.run.decodeAggX10 <= 0 || v.run.workload !== `parallel-${v.run.slots}x`) { continue; }
         const prev = highByEng.get(v.engine.slug);
         if (prev === undefined || v.run.decodeAggX10 > prev!.run.decodeAggX10) {
             highByEng.set(v.engine.slug, v);
@@ -396,6 +397,7 @@ function withinLines(drawn: Vec<Drawn>): Vec<Drawn> {
     return drawn.filter(line => line.main !== undefined || line.runs.length > 1 || concurrencyBucket(line.runs[0].run.slots) <= last);
 }
 
+function usersOf(b: Board): string { return `${b.users} users${codeOnly(b.workloadId) ? ", code only" : ""}`; }
 /** The best run of each engine in each speed test of COMPUTED: all users together, or one user. */
 function barsOf(computed: Boards): Vec<Bar> {
     const tests = computed.boards.filter(b => (b.measure === "all" || b.measure === "one") && b.lead > 0)
@@ -404,7 +406,7 @@ function barsOf(computed: Boards): Vec<Bar> {
     return tests.flatMap(b => b.entries.map((e): Bar => {
         const value = valueOf(e.view, b.measure);
         return {
-            engine: e.view.engine.name, work: b.users > 1 ? `${b.users} users` : `1 user, ${workloadShort(b.workloadId)}`, value: `${fmtTpsShort(value)} tok/s`,
+            engine: e.view.engine.name, work: b.users > 1 ? usersOf(b) : `1 user, ${workloadShort(b.workloadId)}`, value: `${fmtTpsShort(value)} tok/s`,
             percent: Math.maxI64(1, value * 100 / top), href: runHref(e.view.run), best: e.place === 1
         };
     })).filter(bar => bar.value !== "").slice(0, MOST_BARS);
@@ -466,6 +468,7 @@ export function buildHeadline(cat: Catalog, f: Filter, allowFeatured: bool): Opt
     let manyCandidates = manyBoards.filter(b => b.measure === "all" && b.users > 1 && b.users <= 64 && b.workloadId === `parallel-${b.users}x`);
     if (manyCandidates.length === 0) {
         manyCandidates = manyBoards.filter(b => b.measure === "all" && b.users > 1);
+        if (manyCandidates.some(b => !codeOnly(b.workloadId))) { manyCandidates = manyCandidates.filter(b => !codeOnly(b.workloadId)); }
     }
     manyCandidates.sort((a, b) => {
         const aMulti = a.entries.length > 1;
@@ -488,7 +491,7 @@ export function buildHeadline(cat: Catalog, f: Filter, allowFeatured: bool): Opt
         soloBoard = pairBoards.boards.find(b => b.measure === "one");
     }
 
-    const many = manyBoard !== undefined ? summarizeLeader(manyBoard!, `Many users (${manyBoard!.users} users)`) : undefined;
+    const many = manyBoard !== undefined ? summarizeLeader(manyBoard!, `Many users (${usersOf(manyBoard!)})`) : undefined;
     const soloLabel = soloBoard !== undefined ? `Single user (${workloadShort(soloBoard!.workloadId)})` : "Single user";
     const solo = soloBoard !== undefined ? summarizeLeader(soloBoard!, soloLabel) : undefined;
     const mMeta = cat.models.get(modelSlug);
@@ -559,7 +562,7 @@ function choices(rows: Vec<RunView>, by: string, f: Filter, base: string, lock: 
     for (const [key, some] of groups.entries()) {
         let one: Option<RunView> = undefined; let many: Option<RunView> = undefined; let used: i64 = 0; let least = some[0].hw.vramTotalMib; let most = least;
         for (const v of some) {
-            if (v.run.status === "flagged") { continue; }
+            if (v.run.status === "flagged" || codeOnly(v.run.workload)) { continue; }
             const m = measureOf(v);
             if (m === "one" && v.run.decodeSoloX10 > 0 && (one === undefined || before(v, one!, m))) { one = v; }
             if (m === "all" && v.run.decodeAggX10 > 0 && (many === undefined || before(v, many!, m))) { many = v; }
@@ -794,7 +797,7 @@ export function matrixView(cat: Catalog, f: Filter): Option<MatrixView> {
     if (targetModel === "") { return undefined; }
     const modelMeta = cat.models.get(targetModel);
     const modelName = modelMeta !== undefined ? modelMeta!.name : targetModel;
-    const rows = filterRuns(cat, { ...f, model: targetModel, gpu: "" }).filter(v => v.gap === "");
+    const rows = filterRuns(cat, { ...f, model: targetModel, gpu: "" }).filter(v => v.gap === "" && (!codeOnly(v.run.workload) || f.workload === v.run.workload));
     if (rows.length === 0) { return undefined; }
 
     const metric = f.sort === "solo" ? "solo"

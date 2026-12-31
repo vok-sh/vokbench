@@ -10,6 +10,7 @@ import {Json} from "vok/json";
 import * as Security from "vok/security";
 import * as Task from "vok/task";
 import {
+    testOf,
     BenchModel, BenchEngine, BenchHardware, BenchRun, BenchMeta,
     VIS_PUBLIC, VIS_PRIVATE, validVisibility,
     MAX_SLOTS, defaultWorkloadForSlots, validSourceKind, validStatus, canonicalEngineKind
@@ -213,7 +214,8 @@ function upsertCatalogRuns(
             ? slugify(rawHw)
             : canonicalHardwareSlug(rawHw, Math.maxI64(1, item.field("gpu_count").integerOr(1)), item.field("vram_per_gpu_mib").integerOr(0), canonicalOs(item.field("os").text()), canonicalBackend(item.field("backend").text(), rawHw));
         const slots = Math.maxI64(1, Math.minI64(MAX_SLOTS, item.field("slots").integerOr(1)));
-        const workload = cleanText(item.field("workload").text() !== "" ? item.field("workload").text() : defaultWorkloadForSlots(slots), 32);
+        const named = cleanText(item.field("workload").text() !== "" ? item.field("workload").text() : defaultWorkloadForSlots(slots), 32);
+        const workload = testOf(named, item.field("output_tokens").integerOr(0), item.field("notes").text());
         const engineVersion = cleanText(item.field("engine_version").text() !== "" ? item.field("engine_version").text() : "unknown", 64);
         const quant = cleanText(item.field("quant").text() !== "" ? item.field("quant").text() : "Unknown", 32);
         const kvFormat = cleanText(item.field("kv_format").text() !== "" ? item.field("kv_format").text() : "auto", 32);
@@ -248,7 +250,7 @@ function upsertCatalogRuns(
         const rawId = cleanText(item.field("id").text(), 96);
         const id = rawId !== ""
             ? rawId
-            : `cat-${Security.digest(utf8(`${modelSlug}|${engineSlug}|${hwSlug}|${quant}|${kvFormat}|${draftMethod}|${workload}|${slots}|${engineVersion}`)).byteSlice(0, 16)}`;
+            : `cat-${Security.digest(utf8(`${modelSlug}|${engineSlug}|${hwSlug}|${quant}|${kvFormat}|${draftMethod}|${named}|${slots}|${engineVersion}`)).byteSlice(0, 16)}`;
         const catCmd = cleanCommand(item.field("command").text(), 400);
         const catNotes = cleanText(item.field("notes").text(), 600);
         const catCpu = pickStr(item, "cpu_model", "", 80);

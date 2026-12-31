@@ -5,6 +5,7 @@
 import * as Text from "vok/text";
 import * as Pages from "@vok/app/pages";
 import {
+    codeOnly,
     BenchRun, BenchFlag, VIS_PRIVATE,
     parseConditions, conditionLabel, conditionSummary,
     sourceLabel, shortSourceLabel, statusLabel, trackLabel, engineKindLabel, measuredByUs, MEASURED_BY_US
@@ -199,7 +200,8 @@ export function clientReproCommand(v: RunView): string {
         if (tok.byteLength >= 2 && tok.byteLength <= 5) { port = tok; }
     }
     let parts: Vec<string> = [`vok bench run ai/endpoint -- --url http://127.0.0.1:${port}`];
-    if (r.slots > 1 || r.workload.startsWith("prefill-")) { parts.push("--suite full"); }
+    if (codeOnly(r.workload)) { parts.push(`--suite swarm --concs ${r.slots}`); }
+    else if (r.slots > 1 || r.workload.startsWith("prefill-")) { parts.push("--suite full"); }
     if (r.quant !== "" && r.quant.toLowerCase() !== "unknown") {
         parts.push(r.quant.includes(" ") ? `--quant "${r.quant}"` : `--quant ${r.quant}`);
     }

@@ -15,7 +15,7 @@ import {
     BenchModel, BenchEngine, BenchHardware, BenchRun, BenchFlag, BenchPast,
     BenchChallenge, BenchProfile, BenchRecord, BenchSubmission, BenchMeta,
     VIS_PUBLIC, VIS_PRIVATE, validVisibility,
-    MAX_SLOTS, SEED_VERSION, defaultWorkloadForSlots, parseConditions, validFlagReason, validSourceKind, validStatus
+    MAX_SLOTS, SEED_VERSION, defaultWorkloadForSlots, testOf, parseConditions, validFlagReason, validSourceKind, validStatus
 } from "./schema.vok";
 import * as Visibility from "./visibility.vok";
 import {drafterSetup, serverSetup} from "./computers.vok";
@@ -89,6 +89,25 @@ export type SubmitResult = {
     totalRuns: i64;
 };
 
+function ownerOf(submitterId: string, submitter: string, sourceKind: string): string {
+    return submitterId !== "" ? submitterId : (submitter !== "" ? submitter : sourceKind);
+}
+
+/** Gives the stored runs that asked only for code the test of their own (testOf), removed ones too. Ids, numbers and days
+ * stay. The key by which the same setup is found again moves along, so a later run replaces the right one. */
+function nameCodeRuns(db: Data.Db): void throws Model.Rejection {
+    for (const r of db.from<BenchRun>().filter((it) => it.workload.startsWith("parallel-")).rows()) {
+        const workload = testOf(r.workload, r.outputTokens, r.notes);
+        if (workload === r.workload) { continue; }
+        const key = (test: string): string => configSlotHash(
+            ownerOf(r.submitterId, r.submitter, r.sourceKind), r.engineSlug, r.engineVersion, r.modelSlug, r.hardwareSlug,
+            r.quant, r.kvFormat, r.draftMethod, test, r.slots, r.track
+        );
+        const dedupHash = r.dedupHash === key(r.workload) ? key(workload) : r.dedupHash;
+        db.from<BenchRun>().filter((it) => it.id === r.id).update(() => ({ workload, dedupHash }));
+    }
+}
+
 /** DB-first bootstrap: seeds the built-in catalog once per SEED_VERSION without clobbering live DB edits on later restarts. */
 export function bootstrap(db: Data.Db, importPath: string = ""): i64 throws string {
     try {
@@ -132,6 +151,10 @@ export function bootstrap(db: Data.Db, importPath: string = ""): i64 throws stri
             void(db.from<BenchRun>().filter((it) => it.visibility === "").update(() => ({ visibility: VIS_PUBLIC })));
             void(db.from<BenchRecord>().filter((it) => it.visibility === "").update(() => ({ visibility: VIS_PUBLIC })));
             db.insertAll<BenchMeta>([{ key: "visibility_v1", value: "1", updated: sys.time() }], Query.Existing.replace());
+        }
+        if (db.from<BenchMeta>().filter((it) => it.key === "code_only_v1").first() === undefined) {
+            nameCodeRuns(db);
+            db.insertAll<BenchMeta>([{ key: "code_only_v1", value: "1", updated: sys.time() }], Query.Existing.replace());
         }
     } catch (e: Error) {
         throw `benchmark seed failed: ${e.message}`;
@@ -190,7 +213,7 @@ function importOneRunRecord(db: Data.Db, r: Json, idx: i64): i64 throws string {
         : `legacy-${Security.digest(utf8(`${idx}|${ts}|${day}|${gpu}|${modelRaw}|${soloX10}|${aggX10}|${slots}|${ttftMs}|${notes}`)).byteSlice(0, 16)}`;
 
     const workloadRaw = cleanText(r.field("workload").text(), 32);
-    const workload = workloadRaw !== "" ? workloadRaw : defaultWorkloadForSlots(slots);
+    const workload = testOf(workloadRaw !== "" ? workloadRaw : defaultWorkloadForSlots(slots), r.field("output_tokens").integerOr(0), notes);
 
     const srcRaw = cleanText(r.field("source_kind").text(), 24);
     const sourceKind = validSourceKind(srcRaw) ? srcRaw : "monitor";
@@ -388,7 +411,7 @@ export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bo
     const kvFormat = cleanText(raw.kvFormat === "" ? "auto" : raw.kvFormat, 32);
     const draftMethod = cleanText(raw.draftMethod === "" ? "none" : raw.draftMethod, 48);
     const engineVersion = cleanText(raw.engineVersion === "" ? "unknown" : raw.engineVersion, 64);
-    const workload = cleanText(raw.workload === "" ? (raw.slots > 1 ? `parallel-${raw.slots}x` : "solo-prose") : raw.workload, 32);
+    const workload = testOf(cleanText(raw.workload === "" ? defaultWorkloadForSlots(raw.slots) : raw.workload, 32), raw.outputTokens, raw.notes);
     const suiteVersion = cleanText(raw.suiteVersion, 32);
     const srcKind = trustedAdmin && validSourceKind(raw.sourceKind)
         ? raw.sourceKind
@@ -404,7 +427,7 @@ export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bo
     const submitter = cleanText(raw.submitter, 60);
     const submitterId = cleanText(raw.submitterId, 120);
     const submitterAvatar = cleanText(raw.submitterAvatar, 240);
-    const submitterKey = submitterId !== "" ? submitterId : (submitter !== "" ? submitter : srcKind);
+    const submitterKey = ownerOf(submitterId, submitter, srcKind);
     const sourceLabelStr = cleanText(raw.sourceLabel, 60);
     const day = cleanText(raw.measuredDay, 16) !== "" ? cleanText(raw.measuredDay, 16) : isoDay(now);
     const hfRepo = cleanText(raw.modelHfRepo !== "" ? raw.modelHfRepo : (modelName.includes("/") ? modelName : ""), 140);
@@ -484,7 +507,7 @@ export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bo
     let existing: Option<BenchRun> = undefined;
     try {
         const held = db.from<BenchRun>().filter((it) => it.dedupHash === slotHash && it.visibility === vis && it.status !== "removed").rows();
-        existing = vis === VIS_PRIVATE ? held.at(0) : held.find(each => serverSetup(each.contextLen, each.command) === serverSetup(raw.contextLen, command !== "" ? command : each.command));
+        existing = vis === VIS_PRIVATE ? held.at(0) : held.find(each => each.workload === workload && serverSetup(each.contextLen, each.command) === serverSetup(raw.contextLen, command !== "" ? command : each.command));
     } catch (e) { throw `Could not check existing benchmark slot: ${e.message}`; }
 
     if (existing !== undefined) {

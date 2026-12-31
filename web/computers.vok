@@ -5,7 +5,7 @@
 // same workload, and same (or near, e.g. 30–32) concurrency. Computer identity sets the tie tolerance (2% on one
 // computer vs 5% on different computers) — it never excludes an engine from the ranking.
 import * as Text from "vok/text";
-import {BenchRun, isRanked, specDecodingLabel} from "./schema.vok";
+import {BenchRun, codeOnly, isRanked, specDecodingLabel} from "./schema.vok";
 
 type Known = { model: string; engine: string; version: string; day: string; computer: string; effort: string; };
 /** The computers and the reasoning effort of runs from before a run kept them, from the log of the people who measured them. What is not here is not known. */
@@ -113,6 +113,7 @@ export function groupWorkload(workload: string, slots: i64): string {
     if (workload.startsWith("parallel-") && workload.endsWith("x") && slots > 1) {
         return `parallel-${concurrencyBucket(slots)}x`;
     }
+    if (codeOnly(workload) && slots > 1) { return `code-${concurrencyBucket(slots)}x`; }
     return workload;
 }
 

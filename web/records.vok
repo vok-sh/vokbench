@@ -116,7 +116,7 @@ export function publish(db: Data.Db, document: string, now: i64): bool throws st
 
 function knownWorkload(id: string): bool {
     if (id === "answers" || workloads().some(w => w.id === id)) { return true; }
-    const prefix = id.startsWith("parallel-") ? "parallel-" : id.startsWith("mixed-") ? "mixed-" : "";
+    const prefix = id.startsWith("parallel-") ? "parallel-" : id.startsWith("mixed-") ? "mixed-" : id.startsWith("code-") ? "code-" : "";
     if (prefix === "" || !id.endsWith("x")) { return false; }
     const slots = Text.parseI64(id.withoutPrefix(prefix).withoutSuffix("x")).valueOr(0);
     return slots >= 2 && slots <= MAX_SLOTS && id === `${prefix}${slots}x`;

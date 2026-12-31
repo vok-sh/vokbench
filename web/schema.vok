@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // VokBench relational schema (VokModel @Table definitions + canonical enums/constants).
+import * as Text from "vok/text";
 import {Table, Key, Index, Column} from "@vok/model/model";
 import {VERSION, USER_AGENT, MAX_SLOTS, trimTrailingSlash} from "../common/format.vok";
 
@@ -353,6 +354,10 @@ export function workloads(): Vec<WorkloadInfo> {
         { id: "parallel-128x", label: "Concurrent (C=128)", shortLabel: "Concurrent", summary: "128 concurrent requests in parallel." },
         { id: "parallel-256x", label: "Concurrent (C=256)", shortLabel: "Concurrent", summary: "256 concurrent requests in parallel." },
         { id: "parallel-512x", label: "Concurrent (C=512)", shortLabel: "Concurrent", summary: "512 concurrent requests in parallel." },
+        { id: "code-64x", label: "64 users, code only", shortLabel: "Code only", summary: "64 requests at once, each for a program of up to 420 tokens. Code is easy to predict, so this is a test of its own." },
+        { id: "code-128x", label: "128 users, code only", shortLabel: "Code only", summary: "128 requests for code at once." },
+        { id: "code-256x", label: "256 users, code only", shortLabel: "Code only", summary: "256 requests for code at once." },
+        { id: "code-512x", label: "512 users, code only", shortLabel: "Code only", summary: "512 requests for code at once." },
         { id: "prefix-cache", label: "Prefix cache", shortLabel: "Prefix cache", summary: "Warm TTFT when the prompt prefix is already cached in KV memory." },
         { id: "custom", label: "Custom", shortLabel: "Custom", summary: "Custom workload prompts." }
     ];
@@ -362,11 +367,27 @@ export function defaultWorkloadForSlots(slots: i64): string {
     return slots > 1 ? `parallel-${slots}x` : "solo-prose";
 }
 
+/** True for a test in which every one of the many requests asks for code (`vok bench` calls it the suite swarm). */
+export function codeOnly(workload: string): bool { return workload.startsWith("code-") && workload.endsWith("x"); }
+
+/** The test that a run sent as WORKLOAD belongs to. The suite swarm asks only for code, up to 420 tokens each, but older
+ * clients name it parallel-Nx, as the mixed prompts of 256 tokens: the number of tokens or the NOTES tell it, and it
+ * becomes code-Nx. This is the only place with that rule: new runs, the catalog and the stored rows all go through it. */
+export function testOf(workload: string, outputTokens: i64, notes: string): string {
+    if (!workload.startsWith("parallel-") || !workload.endsWith("x")) { return workload; }
+    const users = workload.slice(9, workload.length - 1);
+    if (Text.parseI64(users).valueOr(0) < 2) { return workload; }
+    const said = notes.toLowerCase();
+    const code = (outputTokens >= 415 && outputTokens <= 420) || ["swarm", "polyglot code", "polyglot coding"].some(word => said.includes(word));
+    return code ? `code-${users}x` : workload;
+}
+
 export function workloadLabel(id: string): string {
     for (const w of workloads()) { if (w.id === id) { return w.label; } }
     if (id.startsWith("parallel-") && id.endsWith("x")) {
         return `Concurrent (C=${id.slice(9, id.length - 1)})`;
     }
+    if (codeOnly(id)) { return `${id.slice(5, id.length - 1)} users, code only`; }
     if (id.startsWith("mixed-") && id.endsWith("x")) {
         return `Mixed (C=${id.slice(6, id.length - 1)})`;
     }
@@ -376,6 +397,7 @@ export function workloadLabel(id: string): string {
 export function workloadShort(id: string): string {
     for (const w of workloads()) { if (w.id === id) { return w.shortLabel; } }
     if (id.startsWith("parallel-") && id.endsWith("x")) { return "Concurrent"; }
+    if (codeOnly(id)) { return "Code only"; }
     if (id.startsWith("mixed-") && id.endsWith("x")) { return "Mixed"; }
     return id === "" ? "Custom" : id;
 }
