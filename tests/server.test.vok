@@ -1305,6 +1305,67 @@ test("new values or another setup in the place of a verified run are unverified,
         expect(send(850.0, 310, "vok serve m --slots 32 --rows 512").status).toBe("flagged");
     } finally { cleanupDb(dbPath); }
 });
+test("runs named one by one move to the test for code only, with the reason and the same status", () => {
+    const { ctx, dbPath } = freshContext("code-named");
+    try {
+        const db = ctx.db.trusted();
+        const at = (id: string): BenchRun => db.from<BenchRun>().filter((it) => it.id === id).first()!;
+        const sent = sendRun(ctx, { engine: "vLLM", users: 4, agg: 700.0 });
+        const plain = sendRun(ctx, { engine: "vLLM", users: 8, agg: 900.0 });
+        db.insert<BenchRun>({ ...sent, id: "run-01a2752608700fa0459f" })!;
+        db.from<BenchRun>().filter((it) => it.id === sent.id).remove()!;
+        // The catalog itself names the cited rows by what they are; an older database has the old name.
+        const cited = at("cur-vl-q38fn-pro6000-b12x-c8"); expect(cited.workload).toBe("code-8x");
+        db.from<BenchRun>().filter((it) => it.id === cited.id).update(() => ({ workload: "parallel-8x", moderationNote: "Source read." }))!;
+        const again = (): void => { db.from<BenchMeta>().filter((it) => it.key === "code_only_v2").remove()!; void(Store.bootstrap(db)!); };
+        const total = db.from<BenchRun>().count(); again();
+        const moved = at("run-01a2752608700fa0459f"); const quoted = at(cited.id);
+        expect(`${moved.workload} ${moved.status} ${moved.decodeAggX10} ${moved.measuredDay}`).toBe(`code-4x ${sent.status} 7000 ${sent.measuredDay}`);
+        expect(moved.moderationNote).toContain("all of its prompts ask for code");
+        expect(`${quoted.workload} ${quoted.status} ${quoted.dedupHash}`).toBe(`code-8x ${cited.status} ${cited.dedupHash}`);
+        expect(quoted.moderationNote.startsWith("Source read. Moved to")).toBe(true);
+        expect(at(plain.id).workload).toBe("parallel-8x");
+        again(); expect(JSON.stringify(at(cited.id))).toBe(JSON.stringify(quoted)); expect(db.from<BenchRun>().count()).toBe(total);
+        // The same setup, sent as code only, takes the place of the moved run.
+        expect(sendRun(ctx, { engine: "vLLM", users: 4, agg: 710.0, tokens: 420 }).id).toBe(moved.id);
+    } finally { cleanupDb(dbPath); }
+});
+test("a catalog patch that changes the values of a verified run takes its check away, unless it names a status", () => {
+    const { ctx, dbPath } = freshContext("patch-check");
+    try {
+        const id = "patch-1";
+        const patch = (agg: f64, status: string = "", notes: string = "n"): BenchRun => {
+            const named = status === "" ? "" : `,"status":"${status}"`;
+            const sent = ctx.answer(Request("POST", "/api/v1/admin/catalog", [Header("authorization", `Bearer ${ctx.auth.ingestToken}`), Header("content-type", "application/json")],
+                utf8(`{"runs":[{"id":"${id}","model":"Qwen4-35B-A3B","engine":"vLLM","gpu_model":"NVIDIA GeForce RTX 4080","workload":"parallel-4x","slots":4,"decode_agg_tps":${agg},"output_tokens":256,"source_kind":"curated","source_url":"https://example.com/r","measured_day":"2026-12-20","notes":"${notes}"${named}}]}`)));
+            expect(sent.status).toBe(200);
+            return ctx.db.from<BenchRun>().filter((it) => it.id === id).first()!;
+        };
+        const says = (r: BenchRun): string => `${r.status} ${r.moderatedBy}|${r.moderationNote}|${r.moderatedAt > 0}`;
+        expect(patch(800.0).status).toBe("verified");
+        void(Store.moderateRun(ctx.db, id, "verify", "Source read.", "@lead", 1798700000000)!);
+        // Only other words: the check stays.
+        expect(says(patch(800.0, "", "better words"))).toBe("verified @lead|Source read.|true"); expect(Catalog.pastOf(ctx.db, id).length).toBe(0);
+        expect(says(patch(850.0))).toBe("unverified ||false");
+        const old = Catalog.pastOf(ctx.db, id)[0]; expect(`${old.decodeAggX10} ${old.status} ${old.moderatedBy} ${old.moderationNote}`).toBe("8000 verified @lead Source read.");
+        expect(says(patch(860.0, "verified"))).toBe("verified catalog||true");
+        // A removed or flagged run does not come back with new values.
+        void(Store.moderateRun(ctx.db, id, "remove", "Wrong source.", "@lead", 1798700000001)!);
+        expect(patch(870.0).status).toBe("removed");
+    } finally { cleanupDb(dbPath); }
+});
+test("the sitemap names public pages only, each once, and each of them opens", () => {
+    const { ctx, dbPath } = freshContext("sitemap");
+    try {
+        const sent = ctx.answer(Request("GET", "/sitemap.xml", [], b"")); const text = string(sent.body);
+        expect(sent.status).toBe(200); expect(Http.header(sent.headers, "content-type") ?? "").toContain("application/xml");
+        const paths = text.split("<loc>").slice(1).map(part => part.slice(ctx.auth.origin.length, part.indexOf("</loc>")));
+        expect(new Set<string>(paths).size()).toBe(paths.length);
+        for (const wanted of ["/", "/llm", "/engines/vok", "/models/qwen4-35b-a3b", "/gpus/nvidia-geforce-rtx-5090"]) { expect(paths).toContain(wanted); }
+        expect(paths.some(path => path.includes("?") || path.startsWith("/users") || path.startsWith("/runs") || path.startsWith("/moderate"))).toBe(false);
+        for (const path of paths) { expect(`${path} ${ctx.answer(Request("GET", path, [], b"")).status}`).toBe(`${path} 200`); }
+    } finally { cleanupDb(dbPath); }
+});
 test("a verified run stands for its setup before a faster unverified one, in the ranking and as a line", () => {
     const { ctx, dbPath } = freshContext("verified-first");
     try {
@@ -2430,6 +2491,7 @@ test("bounded concurrent renders return 503 Retry-After while kept pages, /healt
         const robots = ctx.answer(Request("GET", "/robots.txt", [], b""));
         expect(robots.status).toBe(200);
         expect(string(robots.body).includes("Disallow: /*?")).toBe(true);
+        expect(string(robots.body)).toContain(`Sitemap: ${ctx.auth.origin}/sitemap.xml`);
 
         const filtered = ctx.answer(Request("GET", "/llm?sort=ttft", [], b""));
         expect(filtered.status).toBe(200);

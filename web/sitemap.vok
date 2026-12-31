@@ -1,0 +1,39 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// `/sitemap.xml`: the public pages that a search engine should list. It names the overview pages and one page for each model, GPU,
+// engine and published suite. The pages of single runs are reached from these, and pages about people are not offered.
+import * as Http from "vok/http";
+import * as Model from "@vok/model/model";
+import * as Table from "@vok/app/table";
+import * as Catalog from "./catalog_query.vok";
+import * as Comparisons from "./comparisons.vok";
+import * as Visibility from "./visibility.vok";
+
+/** The paths in the sitemap, each once: only pages that a visitor without an account can open. */
+export function paths(context: Table.Context): Vec<string> throws Model.Rejection {
+    let out: Vec<string> = ["/", "/llm", "/compare", "/models", "/gpus", "/engines", "/how-we-measure"];
+    const held = Comparisons.loadHeld(context);
+    const areas: Vec<{ root: string; view: Option<Comparisons.AreaPage>; }> = [
+        { root: "/databases", view: Comparisons.databaseView(held, "clickbench", "") },
+        { root: "/languages", view: Comparisons.languageView(held, "langarena", "", "") },
+        { root: "/web", view: Comparisons.webView(held, "") }
+    ];
+    for (const area of areas) {
+        if (area.view === undefined) { continue; }
+        // The first suite of an area is the page of the area itself.
+        out.push(area.root);
+        out.push(...area.view!.tabs.filter(tab => !tab.active).map(tab => tab.href));
+    }
+    const cat = Catalog.loadCatalog(context, false, "", "", Visibility.anonymousViewer());
+    for (const kind of ["model", "gpu", "engine"]) {
+        for (const row of Catalog.entityIndex(cat, kind)) { if (row.stats.runs > 0) { out.push(`/${kind}s/${Http.encode(row.key)}`); } }
+    }
+    return out;
+}
+
+export function sitemap(origin: string, context: Table.Context): string throws Model.Rejection {
+    // Http.encode leaves no character that XML gives a meaning.
+    const urls = paths(context).map(path => `<url><loc>${origin}${path}</loc></url>`).join("\n");
+    return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`;
+}

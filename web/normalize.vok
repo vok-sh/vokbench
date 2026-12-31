@@ -8,7 +8,7 @@ import * as Data from "@vok/model/data";
 import * as Query from "@vok/model/query";
 import * as Security from "vok/security";
 import {
-    BenchModel, BenchEngine, BenchHardware, BenchRun, VIS_PUBLIC,
+    BenchModel, BenchEngine, BenchHardware, BenchRun, BenchPast, VIS_PUBLIC,
     canonicalEngineKind, isUnifiedHardware, classifyRun, RunClassification
 } from "./schema.vok";
 import {
@@ -206,4 +206,27 @@ export function classifyForDb(
         explicitTrack, explicitConditions, ek, suiteVersion, command, kvFormat, draftMethod, notes,
         paramsTotalM, quant, vramTotalMib, isUnifiedHardware(backend, hardwareSlug)
     );
+}
+
+/** Whether A and B are the same measurement: the same setup with the same measured values. Text about a run (notes, source, who
+ * sent it) does not count. A check of A holds for B only then; new runs and the admin catalog both ask here. */
+export function sameMeasurement(a: BenchRun, b: BenchRun): bool {
+    return a.modelSlug === b.modelSlug && a.engineSlug === b.engineSlug && a.hardwareSlug === b.hardwareSlug && a.engineVersion === b.engineVersion
+        && a.quant === b.quant && a.kvFormat === b.kvFormat && a.draftMethod === b.draftMethod && a.workload === b.workload && a.slots === b.slots
+        && a.decodeSoloX10 === b.decodeSoloX10 && a.decodeAggX10 === b.decodeAggX10 && a.prefillX10 === b.prefillX10 && a.ttftMs === b.ttftMs
+        && a.measuredDay === b.measuredDay && a.promptTokens === b.promptTokens && a.cachedTokens === b.cachedTokens && a.outputTokens === b.outputTokens
+        && a.contextLen === b.contextLen && a.watts === b.watts && a.tokPerWX10 === b.tokPerWX10 && a.exactPass === b.exactPass
+        && a.vramUsedMib === b.vramUsedMib && a.ramUsedMib === b.ramUsedMib && a.wallMs === b.wallMs && a.cpuModel === b.cpuModel
+        && a.hostRamMib === b.hostRamMib && a.topology === b.topology && a.command === b.command && a.suiteVersion === b.suiteVersion
+        && a.track === b.track && a.conditions === b.conditions;
+}
+
+/** Keeps the values of RUN, and who checked them, before newer ones take their place. */
+export function keepPast(db: Data.Db, run: BenchRun, now: i64): void throws Model.Rejection {
+    db.insert<BenchPast>({
+        id: `past-${Data.newKey()}`, runId: run.id, measuredDay: run.measuredDay, decodeSoloX10: run.decodeSoloX10,
+        decodeAggX10: run.decodeAggX10, prefillX10: run.prefillX10, ttftMs: run.ttftMs, contextLen: run.contextLen,
+        vramUsedMib: run.vramUsedMib, command: run.command, notes: run.notes,
+        status: run.status, moderationNote: run.moderationNote, moderatedBy: run.moderatedBy, moderatedAt: run.moderatedAt, replaced: now
+    });
 }

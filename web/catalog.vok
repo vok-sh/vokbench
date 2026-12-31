@@ -20,7 +20,7 @@ import {
     cleanText, cleanCommand, slugify, isoDay,
     canonicalOs, canonicalBackend, canonicalVendor,
     canonicalEngineSlug, canonicalModelSlug, canonicalHardwareSlug,
-    inferFamily, toX10, validFloat, resolveTokPerWX10, ensureDimensionStubs, classifyForDb
+    inferFamily, toX10, validFloat, resolveTokPerWX10, ensureDimensionStubs, classifyForDb, sameMeasurement, keepPast
 } from "./normalize.vok";
 
 export type CatalogSyncResult = {
@@ -335,6 +335,21 @@ function upsertCatalogRuns(
                 created: seedMode ? itemCreated : (cur !== undefined ? cur!.created : itemCreated),
                 updated: seedMode ? itemUpdated : now
             };
+            if (cur !== undefined && !seedMode) {
+                // A check was of the values that stood there. Other values lose it, unless this patch itself names a status.
+                const same = sameMeasurement(cur!, rec);
+                const next = validStatus(statusRaw) ? statusRaw : !same && cur!.status === "verified" ? "unverified" : cur!.status;
+                const kept = same && next === cur!.status;
+                if (!same && cur!.visibility === VIS_PUBLIC) { keepPast(db, cur!, now); }
+                db.insertAll<BenchRun>([{
+                    ...rec, status: next,
+                    moderationNote: same ? cur!.moderationNote : "",
+                    moderatedBy: kept ? cur!.moderatedBy : next === "unverified" ? "" : "catalog",
+                    moderatedAt: kept ? cur!.moderatedAt : next === "unverified" ? 0 : now
+                }], Query.Existing.replace());
+                updated += 1;
+                continue;
+            }
             db.insertAll<BenchRun>([rec], Query.Existing.replace());
             if (cur === undefined) { created += 1; } else { updated += 1; }
         } catch (e) { throw `Failed saving catalog run ${id}: ${e.message}`; }

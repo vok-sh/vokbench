@@ -386,7 +386,7 @@ export function testOf(workload: string, outputTokens: i64, notes: string): stri
     const users = workload.slice(9, workload.length - 1);
     if (Text.parseI64(users).valueOr(0) < 2) { return workload; }
     const said = notes.toLowerCase();
-    const code = (outputTokens >= 415 && outputTokens <= 420) || ["swarm", "polyglot code", "polyglot coding"].some(word => said.includes(word));
+    const code = (outputTokens >= 415 && outputTokens <= 420) || ["swarm", "polyglot code", "polyglot coding", "polyglot prompts"].some(word => said.includes(word));
     return code ? `code-${users}x` : workload;
 }
 

@@ -12,10 +12,10 @@ import * as JsonMod from "vok/json";
 import {Json} from "vok/json";
 import * as Security from "vok/security";
 import {
-    BenchModel, BenchEngine, BenchHardware, BenchRun, BenchFlag, BenchPast,
+    BenchModel, BenchEngine, BenchHardware, BenchRun, BenchFlag,
     BenchChallenge, BenchProfile, BenchRecord, BenchSubmission, BenchMeta,
     VIS_PUBLIC, VIS_PRIVATE, validVisibility,
-    MAX_SLOTS, SEED_VERSION, defaultWorkloadForSlots, testOf, parseConditions, validFlagReason, validSourceKind, validStatus
+    MAX_SLOTS, SEED_VERSION, defaultWorkloadForSlots, testOf, codeOnly, parseConditions, validFlagReason, validSourceKind, validStatus
 } from "./schema.vok";
 import * as Visibility from "./visibility.vok";
 import {drafterSetup, serverSetup} from "./computers.vok";
@@ -23,7 +23,7 @@ import {
     cleanText, cleanCommand, slugify, isoDay,
     canonicalOs, canonicalBackend, canonicalVendor,
     canonicalEngineSlug, canonicalModelSlug, canonicalHardwareSlug,
-    inferFamily, toX10, validFloat, resolveTokPerWX10, ensureDimensionStubs, configSlotHash, classifyForDb
+    inferFamily, toX10, validFloat, resolveTokPerWX10, ensureDimensionStubs, configSlotHash, classifyForDb, sameMeasurement, keepPast
 } from "./normalize.vok";
 import {applyBuiltinCatalog, builtinModelSlugs} from "./seed.vok";
 import {upsertEngineSpecs} from "./catalog.vok";
@@ -97,18 +97,42 @@ function ownerOf(submitterId: string, submitter: string, sourceKind: string): st
     return submitterId !== "" ? submitterId : (submitter !== "" ? submitter : sourceKind);
 }
 
+/** The key by which the setup of R is found again when R stands in TEST. The key of a row that a catalog gave stays. */
+function keyAs(r: BenchRun, test: string): string {
+    const key = (name: string): string => configSlotHash(
+        ownerOf(r.submitterId, r.submitter, r.sourceKind), r.engineSlug, r.engineVersion, r.modelSlug, r.hardwareSlug,
+        r.quant, r.kvFormat, r.draftMethod, name, r.slots, r.track
+    );
+    return r.dedupHash === key(r.workload) ? key(test) : r.dedupHash;
+}
+
 /** Gives the stored runs that asked only for code the test of their own (testOf), removed ones too. Ids, numbers and days
  * stay. The key by which the same setup is found again moves along, so a later run replaces the right one. */
 function nameCodeRuns(db: Data.Db): void throws Model.Rejection {
     for (const r of db.from<BenchRun>().filter((it) => it.workload.startsWith("parallel-")).rows()) {
         const workload = testOf(r.workload, r.outputTokens, r.notes);
         if (workload === r.workload) { continue; }
-        const key = (test: string): string => configSlotHash(
-            ownerOf(r.submitterId, r.submitter, r.sourceKind), r.engineSlug, r.engineVersion, r.modelSlug, r.hardwareSlug,
-            r.quant, r.kvFormat, r.draftMethod, test, r.slots, r.track
-        );
-        const dedupHash = r.dedupHash === key(r.workload) ? key(workload) : r.dedupHash;
+        const dedupHash = keyAs(r, workload);
         db.from<BenchRun>().filter((it) => it.id === r.id).update(() => ({ workload, dedupHash }));
+    }
+}
+
+const ONLY_CODE_PROMPTS = "Moved to the test for code only: all of its prompts ask for code, so it is not compared with the runs of mixed prompts.";
+/** Stored runs that asked only for code, although neither the number of tokens nor the notes say it in the usual words. */
+const CODE_RUNS = [
+    "run-01a2751f351339d91317", "run-01a27526086f8489816d", "run-01a2752608700fa0459f", "run-01a275260872a0ca98d9",
+    "cur-vl-q38fn-pro6000-b12x-c4", "cur-vl-q38fn-pro6000-b12x-c8", "cur-vl-q38fn-pro6000-hyudryu-c4", "cur-vl-q38fn-pro6000-hyudryu-c8"
+];
+
+/** Moves CODE_RUNS to the test for code only and says why in the note of each. The status, the numbers and the day stay. */
+function moveCodeRuns(db: Data.Db): void throws Model.Rejection {
+    for (const id of CODE_RUNS) {
+        const r = db.from<BenchRun>().filter((it) => it.id === id).first();
+        if (r === undefined || !(r!.workload.startsWith("parallel-") || codeOnly(r!.workload)) || r!.moderationNote.includes(ONLY_CODE_PROMPTS)) { continue; }
+        const workload = r!.workload.replace("parallel-", "code-");
+        const moderationNote = r!.moderationNote === "" ? ONLY_CODE_PROMPTS : `${r!.moderationNote} ${ONLY_CODE_PROMPTS}`;
+        const dedupHash = keyAs(r!, workload);
+        db.from<BenchRun>().filter((it) => it.id === id).update(() => ({ workload, dedupHash, moderationNote }));
     }
 }
 
@@ -163,6 +187,10 @@ export function bootstrap(db: Data.Db, importPath: string = ""): i64 throws stri
         if (db.from<BenchMeta>().filter((it) => it.key === "code_only_v1").first() === undefined) {
             nameCodeRuns(db);
             db.insertAll<BenchMeta>([{ key: "code_only_v1", value: "1", updated: sys.time() }], Query.Existing.replace());
+        }
+        if (db.from<BenchMeta>().filter((it) => it.key === "code_only_v2").first() === undefined) {
+            moveCodeRuns(db);
+            db.insertAll<BenchMeta>([{ key: "code_only_v2", value: "1", updated: sys.time() }], Query.Existing.replace());
         }
     } catch (e: Error) {
         throw `benchmark seed failed: ${e.message}`;
@@ -524,23 +552,16 @@ export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bo
         const said = command !== "" ? command : prev.command;
         // Somebody checked the values that stand there, so other values or another setup begin again without a check. The
         // same measurement sent again changes nothing.
-        const same = prev.decodeSoloX10 === soloX10 && prev.decodeAggX10 === aggX10 && prev.prefillX10 === prefillX10 && prev.ttftMs === raw.ttftMs
-            && prev.measuredDay === day && prev.promptTokens === raw.promptTokens && prev.cachedTokens === raw.cachedTokens && prev.outputTokens === raw.outputTokens
-            && prev.contextLen === raw.contextLen && prev.watts === raw.watts && prev.tokPerWX10 === tokPerWX10 && prev.exactPass === exactPass
-            && prev.vramUsedMib === raw.vramUsedMib && prev.ramUsedMib === raw.ramUsedMib && prev.wallMs === wall && prev.cpuModel === cpu
-            && prev.hostRamMib === raw.hostRamMib && prev.topology === board && prev.command === said && prev.suiteVersion === suiteVersion
-            && prev.track === track && prev.conditions === conditions;
+        const same = sameMeasurement(prev, {
+            ...prev, decodeSoloX10: soloX10, decodeAggX10: aggX10, prefillX10, ttftMs: raw.ttftMs, measuredDay: day, promptTokens: raw.promptTokens,
+            cachedTokens: raw.cachedTokens, outputTokens: raw.outputTokens, contextLen: raw.contextLen, watts: raw.watts, tokPerWX10, exactPass,
+            vramUsedMib: raw.vramUsedMib, ramUsedMib: raw.ramUsedMib, wallMs: wall, cpuModel: cpu, hostRamMib: raw.hostRamMib, topology: board,
+            command: said, suiteVersion, track, conditions
+        });
         const checkedNow = status === "verified" && (!same || prev.status !== "verified");
         const nextStatus = !same || checkedNow ? status : prev.status;
         try {
-            if (vis === VIS_PUBLIC && !same) {
-                db.insert<BenchPast>({
-                    id: `past-${Data.newKey()}`, runId: prev.id, measuredDay: prev.measuredDay, decodeSoloX10: prev.decodeSoloX10,
-                    decodeAggX10: prev.decodeAggX10, prefillX10: prev.prefillX10, ttftMs: prev.ttftMs, contextLen: prev.contextLen,
-                    vramUsedMib: prev.vramUsedMib, command: prev.command, notes: prev.notes,
-                    status: prev.status, moderationNote: prev.moderationNote, moderatedBy: prev.moderatedBy, moderatedAt: prev.moderatedAt, replaced: now
-                });
-            }
+            if (vis === VIS_PUBLIC && !same) { keepPast(db, prev, now); }
             db.from<BenchRun>().filter((it) => it.id === prev.id).update(() => ({
                 suiteVersion,
                 track,

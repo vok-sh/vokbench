@@ -12,10 +12,12 @@ import * as Task from "vok/task";
 import * as Text from "vok/text";
 import * as Data from "@vok/model/data";
 import * as Pages from "@vok/app/pages";
+import * as Table from "@vok/app/table";
 import {tables} from "../.tables";
 import {site} from "../pages/.routes";
 import {AuthConfig, peopleConfig} from "./auth.vok";
 import * as Device from "./device.vok";
+import {sitemap} from "./sitemap.vok";
 import * as Store from "./store.vok";
 import {benchThemeCss} from "./theme.vok";
 import {BenchRuntime, busyResponse, registerRuntime, trustedProxies} from "./api_util.vok";
@@ -36,6 +38,17 @@ function embeddedAsset(path: string, contentType: string, text: string, cacheCon
     return { asset: Http.assetAt(path, contentType, body), cacheControl, etag };
 }
 
+function sitemapReply(request: Request, origin: string, context: Table.Context): Response {
+    const type = Http.Header("content-type", "application/xml; charset=utf-8");
+    try {
+        const text = sitemap(origin, context);
+        return Response(200, [type, Http.Header("cache-control", "public, max-age=3600")], request.method === "HEAD" ? b"" : utf8(text));
+    } catch (fault) {
+        sys.printError(`sitemap: ${fault.message}`);
+        return Response(Http.STATUS_INTERNAL_ERROR, [Http.Header("content-type", "text/plain; charset=utf-8"), Http.Header("cache-control", "no-store")], utf8("The sitemap could not be made.\n"));
+    }
+}
+
 function embeddedStaticMount(origin: string): Pages.Mounting {
     const items: Vec<EmbeddedAsset> = [
         embeddedAsset("/assets/logo-light.svg", "image/svg+xml; charset=utf-8", LOGO_LIGHT_SVG, "public, max-age=3600"),
@@ -44,15 +57,16 @@ function embeddedStaticMount(origin: string): Pages.Mounting {
         embeddedAsset("/favicon.ico", "image/svg+xml; charset=utf-8", MARK_SVG, "public, max-age=86400"),
         embeddedAsset("/favicon.svg", "image/svg+xml; charset=utf-8", MARK_SVG, "public, max-age=86400"),
         embeddedAsset("/install.sh", "text/x-shellscript; charset=utf-8", INSTALL_SH, "public, max-age=300"),
-        embeddedAsset("/robots.txt", "text/plain; charset=utf-8", "User-agent: *\nDisallow: /*?\n", "public, max-age=3600"),
+        embeddedAsset("/robots.txt", "text/plain; charset=utf-8", `User-agent: *\nDisallow: /*?\nSitemap: ${origin}/sitemap.xml\n`, "public, max-age=3600"),
         embeddedAsset("/healthz", "text/plain; charset=utf-8", "ok\n", "no-store"),
         embeddedAsset("/.well-known/oauth-authorization-server", "application/json", Device.described(origin), "public, max-age=300")
     ];
-    return (_context, _shell): Pages.Mount => {
+    return (context, _shell): Pages.Mount => {
         return {
             answer: (request: Request, _owner: bool): Option<Http.ReplyPlan> => {
                 if (request.method !== "GET" && request.method !== "HEAD") { return undefined; }
                 const path = Http.pathOf(request);
+                if (path === "/sitemap.xml") { return Option.some(sitemapReply(request, origin, context()).plan()); }
                 for (const item of items) {
                     if (item.asset.path !== path) { continue; }
                     let reply = Http.assetReply(request, item.asset, [
