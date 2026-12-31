@@ -7,8 +7,8 @@
 // - Compact provenance & status badges (`badge`)
 // - Dense table with sortable headings, unit sublabels, ratio-tinted cells, inline bars, dividers, and expandable details (`dataTable`, `tintForRatio`)
 // - Responsive SVG line/scatter chart with axes, units, solid/dashed series, and optional Pareto frontier (`lineChart`)
-import {ChartTick, ChartAxis, ChartPoint, ChartSeries} from "../web/chart.vok";
-export {ChartTick, ChartAxis, ChartPoint, ChartSeries};
+import {ChartTick, ChartAxis, ChartPoint, ChartSeries, ChartTip} from "../web/chart.vok";
+export {ChartTick, ChartAxis, ChartPoint, ChartSeries, ChartTip};
 
 export type Tab = { key: string; href: string; label: string; count?: string; };
 
@@ -218,10 +218,24 @@ function hasDetail(r: Row): bool {
     </div>
 </template>
 
-<template fn="lineChart(width: i64, height: i64, left: i64, right: i64, top: i64, bottom: i64, xAxis: ChartAxis, yAxis: ChartAxis, series: Vec<ChartSeries>, frontierPath: string, ariaLabel: string)" export>
+<!-- The point of a line chart: a link to its run, with what the tooltip says of it. -->
+<template fn="plotPoint(pt: ChartPoint)" export>
+    <template const={t = pt.tip}/>
+    <a if={(pt.href ?? "") !== ""} href={pt.href!} aria-label={pt.title} data-at={t.at} data-x={string(pt.x)} data-y={string(pt.y)} data-head={t.head} data-name={t.name} data-ver={t.version} data-num={`${t.num}`} data-val={t.text} data-side={t.side} data-facts={t.facts.join("|")}>{plotDot(pt)}</a>
+    <g if={(pt.href ?? "") === ""} role="img" tabindex="0" aria-label={pt.title} data-at={t.at} data-x={string(pt.x)} data-y={string(pt.y)} data-head={t.head} data-name={t.name} data-ver={t.version} data-num={`${t.num}`} data-val={t.text} data-side={t.side} data-facts={t.facts.join("|")}>{plotDot(pt)}</g>
+</template>
+
+<template fn="plotDot(pt: ChartPoint)">
+    <circle class="c-hit" cx={string(pt.x)} cy={string(pt.y)} r="12"/>
+    <circle if={pt.frontier} class="lb-dot-frontier" cx={string(pt.x)} cy={string(pt.y)} r="8"/>
+    <circle class="c-dot" cx={string(pt.x)} cy={string(pt.y)} r="4.5"/>
+    <text if={pt.label !== ""} class="lb-pt-c" x={string(pt.x)} y={string(pt.y - 9)} text-anchor="middle">{pt.label}</text>
+</template>
+
+<template fn="lineChart(width: i64, height: i64, left: i64, right: i64, top: i64, bottom: i64, xAxis: ChartAxis, yAxis: ChartAxis, series: Vec<ChartSeries>, frontierPath: string, ariaLabel: string, kind: string, note: string, low: bool)" export>
     <section class="lb-pareto-card ui-card">
         <div class="in">
-            <svg class="lb-pareto-svg" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={ariaLabel}>
+            <svg class="lb-pareto-svg" viewBox={`0 0 ${width} ${height}`} role="group" aria-label={ariaLabel} data-chart={kind} data-note={note} data-left={string(left)} data-right={string(right)} data-low={low ? "1" : "0"}>
                 <g each={t of yAxis.ticks}>
                     <line class="c-grid" x1={string(left)} y1={string(t.at)} x2={string(right)} y2={string(t.at)}/>
                     <text class="c-tick" x={string(left - 8)} y={string(t.at + 4)} text-anchor="end">{t.text}</text>
@@ -232,25 +246,11 @@ function hasDetail(r: Row): bool {
                 </g>
                 <text class="lb-axis-title" x={string((left + right) / 2)} y={string(bottom + 44)} text-anchor="middle">{xAxis.label}</text>
                 <text class="lb-axis-title" x="16" y={string((top + bottom) / 2)} text-anchor="middle" transform={`rotate(-90 16 ${(top + bottom) / 2})`}>{yAxis.label}</text>
+                <line class="c-guide" x1={string(left)} x2={string(left)} y1={string(top)} y2={string(bottom)}/>
                 <path if={frontierPath !== ""} class="lb-frontier-path" d={frontierPath} fill="none"/>
                 <g each={s of series} class={`c-line c-s${chartSlot(s.slot)}${s.dashed ? " c-quoted" : ""}`}>
                     <path d={s.path} fill="none"/>
-                    <template each={pt of s.points}>
-                        <a if={(pt.href ?? "") !== ""} href={pt.href!}>
-                            <title>{pt.title}</title>
-                            <circle class="c-hit" cx={string(pt.x)} cy={string(pt.y)} r="12"/>
-                            <circle if={pt.frontier} class="lb-dot-frontier" cx={string(pt.x)} cy={string(pt.y)} r="8"/>
-                            <circle class="c-dot" cx={string(pt.x)} cy={string(pt.y)} r="4.5"/>
-                            <text if={pt.label !== ""} class="lb-pt-c" x={string(pt.x)} y={string(pt.y - 9)} text-anchor="middle">{pt.label}</text>
-                        </a>
-                        <g if={(pt.href ?? "") === ""}>
-                            <title>{pt.title}</title>
-                            <circle class="c-hit" cx={string(pt.x)} cy={string(pt.y)} r="12"/>
-                            <circle if={pt.frontier} class="lb-dot-frontier" cx={string(pt.x)} cy={string(pt.y)} r="8"/>
-                            <circle class="c-dot" cx={string(pt.x)} cy={string(pt.y)} r="4.5"/>
-                            <text if={pt.label !== ""} class="lb-pt-c" x={string(pt.x)} y={string(pt.y - 9)} text-anchor="middle">{pt.label}</text>
-                        </g>
-                    </template>
+                    <template each={pt of s.points}>{plotPoint(pt)}</template>
                 </g>
                 <text each={s of series} class="c-end" x={string(s.labelX)} y={string(s.labelY + 4)}>{s.label ?? s.name}</text>
             </svg>

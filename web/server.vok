@@ -3,6 +3,7 @@
 
 // VokBench Pages composition root: wires `Pages.appOn`, `.tables`, `pages/.routes`, `public/`,
 // `OAuth.github`, `cors`, `throttle`, theme tokens, and client island enhancements.
+import {CHART_TIP_JS} from "./chart_tip.vok";
 import * as Http from "vok/http";
 import {Request, Response} from "vok/http";
 import * as Crypto from "vok/crypto";
@@ -342,6 +343,7 @@ export function buildApplication(
         .throttle("/api/v1/challenge", 60, 3600000, proxies)
         .throttle("/api/v1/ingest/monitor", 60, 3600000, proxies)
         .enhanceText("bench-analytics", ANALYTICS_JS, "")
+        .enhanceText("bench-chart-tip", CHART_TIP_JS, "")
         .enhanceText("bench-monitor-handoff", MONITOR_HANDOFF_JS, "");
     return { app, rt };
 }

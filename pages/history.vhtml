@@ -218,7 +218,8 @@ const data = loadHistory(context, request);
             c.yAxis,
             c.series,
             "",
-            `${v.modelLabel} on ${v.cardLabel} (${v.workloadLabel} · ${v.metricLabel}) over commits`
+            `${v.modelLabel} on ${v.cardLabel} (${v.workloadLabel} · ${v.metricLabel}) over commits`,
+            "columns", v.metricLabel, v.unit === "ms"
         )}
     </template>
 

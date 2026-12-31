@@ -701,7 +701,12 @@ function buildHistoryChart(
                 label: n <= 8 ? formatMetricValue(r.val, unit) : "",
                 title: `${engName} ${buildStr}${r.date !== "" ? ` (${r.date})` : ""}: ${valStr}${dStr}${lStr}`,
                 href: r.runHref !== "" ? r.runHref : undefined,
-                frontier: false
+                frontier: false,
+                tip: {
+                    at: `${px}`, head: [shortCommitLabel(r.build, r.date), r.date].filter((word, k) => word !== "" && (k === 0 || word !== shortCommitLabel(r.build, r.date))).join(" · "),
+                    name: engName, version: buildStr, num: r.val, text: valStr, side: "",
+                    facts: [`${dStr}${lStr}`.withoutPrefix(" · ")].filter(fact => fact !== "")
+                }
             });
             segs.push(`${segs.length === 0 ? "M" : "L"} ${px} ${py}`);
         }

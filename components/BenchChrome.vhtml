@@ -101,6 +101,7 @@ export function activeNavForPath(path: string): string {
         <slot/>
     </main>
     <bench-analytics></bench-analytics>
+    <bench-chart-tip></bench-chart-tip>
     <footer class="gb-footer">
         <div class="gb-footer-in">
             <p class="gb-footer-copy"><strong>VokBench</strong> · Open benchmark archive (Apache-2.0), run by the makers of <a href="https://vok.sh">Vok</a>; Vok is measured alongside peer systems on identical rules.</p>

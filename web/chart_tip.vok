@@ -1,0 +1,156 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+/** The tooltip of every line chart of the site (the element bench-chart-tip, once in a page). A chart is an
+ * svg[data-chart] whose points carry what they say (`plotPoint` of components/BenchKit.vhtml), so it asks the server for
+ * nothing. The mouse, a finger or the arrow keys choose the nearest column of points; the tooltip names all of them, the
+ * best first, and gives the setup of the nearest one. In a chart of kind "points" the nearest point chooses the column. */
+export const CHART_TIP_JS = `
+class BenchChartTip extends HTMLElement {
+  connectedCallback() {
+    if (window.__benchChartTip) return;
+    window.__benchChartTip = true;
+    const GAP = 16, EDGE = 8, MOST = 10;
+    let tip = null, chart = null, near = null, touch = false, wanted = null;
+    const make = (kind, name, text) => { const e = document.createElement(kind); e.className = name; if (text) e.textContent = text; return e; };
+    const pointsOf = (svg) => [...svg.querySelectorAll("[data-at]")];
+    const x = (p) => Number(p.dataset.x), y = (p) => Number(p.dataset.y);
+    const pointOf = (e) => e.target && e.target.closest ? e.target.closest("svg[data-chart] [data-at]") : null;
+    const chartOf = (e) => e.target && e.target.closest ? e.target.closest("svg[data-chart]") : null;
+    const isOpen = () => !!tip && !tip.hidden;
+    const unmark = () => {
+      for (const p of document.querySelectorAll("[data-at].on")) { p.classList.remove("on", "near"); }
+      for (const p of document.querySelectorAll("[aria-describedby=c-tip]")) { p.removeAttribute("aria-describedby"); }
+      for (const g of document.querySelectorAll("svg[data-chart].tipped")) { g.classList.remove("tipped"); }
+    };
+    const hide = () => { wanted = null; if (isOpen()) { tip.hidden = true; unmark(); } chart = near = null; };
+    const nearest = (svg, cx, cy) => {
+      const m = svg.getScreenCTM();
+      if (!m) return null;
+      const at = new DOMPoint(cx, cy).matrixTransform(m.inverse());
+      const guide = svg.querySelector(".c-guide");
+      if (!guide || at.x < Number(svg.dataset.left) - 14 || at.x > Number(svg.dataset.right) + 14 || at.y > Number(guide.getAttribute("y2")) + 40) return null;
+      let best = null, least = [Infinity, Infinity];
+      for (const p of pointsOf(svg)) {
+        const dx = Math.abs(x(p) - at.x), dy = Math.abs(y(p) - at.y);
+        const far = svg.dataset.chart === "points" ? [Math.hypot(dx, dy), 0] : [dx, dy];
+        if (far[0] < least[0] || (far[0] === least[0] && far[1] < least[1])) { best = p; least = far; }
+      }
+      return best;
+    };
+    const place = () => {
+      if (!isOpen() || !near) return;
+      const m = near.isConnected ? chart.getScreenCTM() : null;
+      if (!m) { hide(); return; }
+      const seen = (p) => new DOMPoint(x(p), y(p)).matrixTransform(m);
+      const at = seen(near), box = chart.getBoundingClientRect();
+      const wide = document.documentElement.clientWidth, high = window.innerHeight;
+      if (at.y < 0 || at.y > high) { tip.style.visibility = "hidden"; return; }
+      tip.style.visibility = "";
+      const w = tip.offsetWidth, h = tip.offsetHeight;
+      const middle = Math.max(EDGE, Math.min(wide - w - EDGE, at.x - w / 2));
+      const beside = Math.max(EDGE, Math.min(high - h - EDGE, at.y - h / 2));
+      const right = at.x + GAP, left = at.x - GAP - w, up = at.y - h - GAP, down = at.y + GAP;
+      const spots = [[right, beside], [left, beside], [right, up], [left, up], [right, down], [left, down], [middle, box.top - h - 4], [middle, box.bottom + 4]];
+      const lit = pointsOf(chart).filter((p) => p.dataset.at === near.dataset.at).map(seen);
+      const cost = (s) => (s[0] < EDGE || s[0] + w > wide - EDGE || s[1] < EDGE || s[1] + h > high - EDGE ? 100 : 0)
+        + lit.filter((p) => p.x > s[0] - 8 && p.x < s[0] + w + 8 && p.y > s[1] - 8 && p.y < s[1] + h + 8).length;
+      const spot = spots.reduce((best, s) => cost(s) < cost(best) ? s : best);
+      tip.style.left = Math.round(Math.max(EDGE, Math.min(wide - w - EDGE, spot[0]))) + "px";
+      tip.style.top = Math.round(Math.max(EDGE, Math.min(high - h - EDGE, spot[1]))) + "px";
+    };
+    const show = (svg, p) => {
+      if (isOpen() && chart === svg && near === p) return;
+      if (!tip || !tip.isConnected) {
+        tip = make("div", "c-tip"); tip.id = "c-tip"; tip.hidden = true;
+        tip.setAttribute("role", "tooltip");
+        document.body.append(tip);
+      }
+      unmark();
+      chart = svg; near = p;
+      const low = svg.dataset.low === "1";
+      const num = (each) => Number(each.dataset.num);
+      const all = pointsOf(svg).filter((each) => each.dataset.at === p.dataset.at).sort((a, b) => low ? num(a) - num(b) : num(b) - num(a));
+      for (const each of all) { each.classList.add("on"); }
+      p.classList.add("near"); p.setAttribute("aria-describedby", "c-tip"); svg.classList.add("tipped");
+      const guide = svg.querySelector(".c-guide");
+      guide.setAttribute("x1", p.dataset.x); guide.setAttribute("x2", p.dataset.x);
+      const head = make("div", "c-tip-head");
+      head.append(make("strong", "", p.dataset.head), make("span", "", svg.dataset.note));
+      const list = make("div", "c-tip-rows");
+      let rows = all.slice(0, MOST);
+      if (!rows.includes(p)) { rows = [...rows.slice(0, MOST - 1), p]; }
+      for (const each of rows) {
+        const row = make("div", "c-tip-row" + (each === p ? " near" : ""));
+        const color = [...each.closest(".c-line").classList].find((name) => name.startsWith("c-s"));
+        const name = make("span", "c-tip-name");
+        name.append(make("b", "", each.dataset.name), " ", make("small", "", each.dataset.ver));
+        const value = make("span", "c-tip-value", each.dataset.val);
+        if (each.dataset.side) { value.append(make("small", "", each.dataset.side)); }
+        const off = Math.round((num(each) / num(all[0]) - 1) * 100);
+        row.append(make("i", color || ""), name, value, make("span", "c-tip-off", all.length < 2 ? "" : each === all[0] ? "best" : (off > 0 ? "+" : off < 0 ? "\u2212" : "") + Math.abs(off) + "%"));
+        list.append(row);
+      }
+      if (all.length > rows.length) { list.append(make("div", "c-tip-rest", "and " + (all.length - rows.length) + " more")); }
+      const foot = make("div", "c-tip-foot");
+      if (all.length > 1) { foot.append(make("b", "", p.dataset.name)); }
+      for (const fact of (p.dataset.facts || "").split("|")) { if (fact) foot.append(make("span", "", fact)); }
+      if (touch && p.matches("a")) { foot.append(make("em", "", "Tap the point again to open the run.")); }
+      tip.replaceChildren(head, list, foot);
+      tip.hidden = false;
+      place();
+    };
+    document.addEventListener("pointermove", (e) => {
+      if (e.pointerType === "touch") return;
+      touch = false;
+      const svg = chartOf(e);
+      if (!svg) { if (wanted || (isOpen() && !near.matches(":focus-visible"))) hide(); return; }
+      const first = !wanted;
+      wanted = [svg, e.clientX, e.clientY];
+      if (first) requestAnimationFrame(() => {
+        if (!wanted) return;
+        const [on, cx, cy] = wanted; wanted = null;
+        const p = nearest(on, cx, cy);
+        if (p) { show(on, p); } else { hide(); }
+      });
+    }, { passive: true });
+    document.documentElement.addEventListener("pointerleave", (e) => { if (e.pointerType !== "touch") hide(); });
+    document.addEventListener("pointerdown", (e) => { touch = e.pointerType === "touch"; if (touch && !chartOf(e)) hide(); }, true);
+    // A finger has no hover: its first tap shows the numbers, and one more on the same point opens the run.
+    window.addEventListener("click", (e) => {
+      const svg = chartOf(e);
+      if (!svg) return;
+      const own = pointOf(e);
+      if (!touch || e.detail === 0 || (own && isOpen() && own === near)) { if (own) hide(); return; }
+      e.preventDefault(); e.stopImmediatePropagation();
+      const p = own || nearest(svg, e.clientX, e.clientY);
+      if (p) { show(svg, p); } else { hide(); }
+    }, true);
+    // The points of a chart are one stop of the Tab key: left and right go along a line, up and down across the lines.
+    document.addEventListener("focusin", (e) => {
+      const p = pointOf(e);
+      if (!p || touch || !p.matches(":focus-visible")) return;
+      const svg = chartOf(e);
+      for (const each of pointsOf(svg)) { each.setAttribute("tabindex", each === p ? "0" : "-1"); }
+      show(svg, p);
+    });
+    document.addEventListener("focusout", (e) => { if (pointOf(e) && !touch) hide(); });
+    document.addEventListener("keydown", (e) => {
+      touch = false;
+      if (e.key === "Escape" && isOpen()) { hide(); return; }
+      const p = pointOf(e);
+      if (!p || e.altKey || e.ctrlKey || e.metaKey) return;
+      const line = [...p.closest(".c-line").querySelectorAll("[data-at]")];
+      const column = pointsOf(chartOf(e)).filter((each) => each.dataset.at === p.dataset.at).sort((a, b) => y(a) - y(b));
+      const to = e.key === "ArrowRight" ? line[line.indexOf(p) + 1] : e.key === "ArrowLeft" ? line[line.indexOf(p) - 1]
+        : e.key === "ArrowUp" ? column[column.indexOf(p) - 1] : e.key === "ArrowDown" ? column[column.indexOf(p) + 1]
+        : e.key === "Home" ? line[0] : e.key === "End" ? line[line.length - 1] : undefined;
+      if (["ArrowRight", "ArrowLeft", "ArrowUp", "ArrowDown", "Home", "End"].includes(e.key)) { e.preventDefault(); if (to) to.focus({ focusVisible: true }); }
+    });
+    window.addEventListener("scroll", place, { passive: true, capture: true });
+    window.addEventListener("resize", place);
+    window.addEventListener("popstate", hide);
+  }
+}
+if (!customElements.get("bench-chart-tip")) customElements.define("bench-chart-tip", BenchChartTip);
+`;

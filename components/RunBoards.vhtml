@@ -7,11 +7,12 @@
 // - Restored 12-26 dual scaling curves (All users together & Each user, users 1..64) + inline Pareto switch
 // - Clean <=10-row default table with 'Show all', GPU x engine view switch, row checkboxes -> Compare,
 //   no redundant Workload column, and Quant/Draft/Check/VRAM neatly inside each opened row
+import {concurrencyBucket, drafterWords, serverSlots} from "../web/computers.vok";
 import * as Picker from "../web/picker.vok";
 import * as Http from "vok/http";
 import * as Text from "vok/text";
 import {
-    workloadLabel, workloadShort, specDecodingLabel, conditionLabel, parseConditions
+    measuredByUs, workloadLabel, workloadShort, specDecodingLabel, conditionLabel, parseConditions
 } from "../web/schema.vok";
 import {
     Filter, RunView, CatalogMeta, Facet, entityHref, fmtTpsShort, fmtTokPerWShort, fmtVramGb, fmtCtxShort,
@@ -25,8 +26,8 @@ import {
     vokMayRun
 } from "../web/format.vok";
 import {
-    Choice, Curves, LeaderSummary, LlmHeadline, Match, MatrixView, ParetoChart, ParetoDot, Shown, Tick,
-    WIDTH, HEIGHT, LEFT, RIGHT, BOTTOM, P_WIDTH, P_HEIGHT, P_LEFT, P_RIGHT, P_TOP, P_BOTTOM, effortWords
+    Choice, Curves, Dot, Line, LeaderSummary, LlmHeadline, Match, MatrixView, ParetoChart, ParetoDot, Shown, Tick,
+    WIDTH, HEIGHT, LEFT, RIGHT, TOP, BOTTOM, P_WIDTH, P_HEIGHT, P_LEFT, P_RIGHT, P_TOP, P_BOTTOM, effortWords
 } from "../web/answers.vok";
 import * as BenchKit from "./BenchKit.vhtml";
 
@@ -375,6 +376,29 @@ function paretoDotTitle(engine: string, d: ParetoDot): string {
 function chartTicks(list: Vec<Tick>): Vec<BenchKit.ChartTick> {
     return list.map((t): BenchKit.ChartTick => ({ at: t.at, text: t.text }));
 }
+function usersText(users: i64): string { return users === 1 ? "1 user" : `${users} users`; }
+/** What the tooltip says of the run V, in the column of USERS, without its value. */
+function tipOf(v: RunView, users: i64, name: string): BenchKit.ChartTip {
+    const r = v.run; const slots = serverSlots(r); const quant = r.quant.trim(); const who = userHandle(r);
+    const version = displayEngineVersion(r.engineVersion);
+    const own = r.slots === users ? "" : usersText(r.slots);
+    return {
+        at: `${users}`, head: usersText(users), name, version: [version === "" ? "version unknown" : version, own].filter(word => word !== "").join(", "),
+        num: 0.0, text: "", side: "",
+        facts: [
+            [quant.toLowerCase() === "unknown" ? "" : quant, drafterWords(r), slots === "" ? "" : `${slots} slots`, r.slots === 1 ? workloadShort(r.workload) : ""].filter(word => word !== "").join(" · "),
+            r.ttftMs > 0 ? `First token ${Text.grouped(r.ttftMs)} ms` : "",
+            [r.measuredDay, provenanceBadgeLabel(r), who !== "" && !measuredByUs(r) ? `@${who}` : "", r.status === "verified" ? "verified" : "not verified"].filter(word => word !== "").join(" · ")
+        ].filter(fact => fact !== "")
+    };
+}
+function curvePoint(l: Line, d: Dot): BenchKit.ChartPoint {
+    const value = `${fmtTpsShort(d.value)} tok/s`;
+    return {
+        x: d.x, y: d.y, label: "", title: `${l.label}, ${usersText(d.users)}: ${value}`, href: runHref(d.view.run), frontier: false,
+        tip: { ...tipOf(d.view, concurrencyBucket(d.users), l.mark === "" ? l.engine : `${l.mark}: ${l.engine}`), num: f64(d.value), text: value }
+    };
+}
 function paretoSeries(p: ParetoChart): Vec<BenchKit.ChartSeries> {
     return p.lines.map((l): BenchKit.ChartSeries => {
         let lastLabeledX: i64 = -9999;
@@ -387,7 +411,11 @@ function paretoSeries(p: ParetoChart): Vec<BenchKit.ChartSeries> {
             if (showLbl) { lastLabeledX = d.x; lastLabeledY = d.y; }
             pts.push({
                 x: d.x, y: d.y, label: showLbl ? `${d.slots}u` : "", title: paretoDotTitle(l.engine, d),
-                href: runHref(d.view.run), frontier: d.frontier
+                href: runHref(d.view.run), frontier: d.frontier,
+                tip: {
+                    ...tipOf(d.view, d.slots, l.engine), num: f64(d.aggX10), text: `${fmtTpsShort(d.aggX10)} tok/s`,
+                    side: d.slots > 1 ? `${fmtTpsShort(d.soloX10)} each` : ""
+                }
             });
         }
         return {
@@ -457,20 +485,17 @@ function sourcePlainClass(r: RunView): string {
     <div class="c-charts">
         <figure each={g of c.charts} class="vb-chart-box">
             <figcaption>{g.title}</figcaption>
-            <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} role="img" aria-label={g.title + ` over 1 to ${c.last} users`}>
+            <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} role="group" aria-label={g.title + ` over 1 to ${c.last} users`} data-chart="columns" data-note={g.title.split(",")[0]} data-left={string(LEFT)} data-right={string(RIGHT)}>
                 <g each={t of g.up}>
                     <line class="c-grid" x1={string(LEFT)} y1={string(t.at)} x2={string(RIGHT)} y2={string(t.at)}/>
                     <text class="c-tick" x={string(LEFT - 6)} y={string(t.at + 4)} text-anchor="end">{t.text}</text>
                 </g>
                 <text each={t of g.across} class="c-tick" x={string(t.at)} y={string(BOTTOM + 17)} text-anchor="middle">{t.text}</text>
                 <text class="c-tick" x={string((LEFT + RIGHT) / 2)} y={string(BOTTOM + 36)} text-anchor="middle">users at once</text>
+                <line class="c-guide" x1={string(LEFT)} x2={string(LEFT)} y1={string(TOP)} y2={string(BOTTOM)}/>
                 <g each={l of g.lines} class={`c-line c-s${l.slot}${l.gap === "" ? "" : " c-quoted"}`}>
                     <path if={l.path !== ""} d={l.path} fill="none"/>
-                    <a each={d of l.dots} href={runHref(d.view.run)}>
-                        <title>{`${l.label}, ${d.users} ${d.users === 1 ? "user" : "users"}: ${fmtTpsShort(d.value)} tokens/s`}</title>
-                        <circle class="c-hit" cx={string(d.x)} cy={string(d.y)} r="12"/>
-                        <circle class="c-dot" cx={string(d.x)} cy={string(d.y)} r="4.5"/>
-                    </a>
+                    <template each={d of l.dots}>{BenchKit.plotPoint(curvePoint(l, d))}</template>
                 </g>
                 <circle each={l of g.lines.filter(each => each.mark === "")} class={`c-key c-s${l.slot}`} cx={string(l.labelX + 1)} cy={string(l.labelY)} r="3"/>
                 <text each={l of g.lines} class="c-end" x={string(l.mark === "" ? l.labelX + 8 : l.labelX)} y={string(l.labelY + 4)} text-anchor={l.mark === "" ? "start" : "middle"}>{l.mark === "" ? l.engine : l.mark}</text>
@@ -748,7 +773,7 @@ function sourcePlainClass(r: RunView): string {
         { label: "Each user (tok/s ↑)", ticks: chartTicks(p.xTicks) },
         { label: "All users together (tok/s ↑)", ticks: chartTicks(p.yTicks) },
         paretoSeries(p), p.frontierPath,
-        "Throughput vs latency chart: X is Each user tok/s, Y is All users together tok/s"
+        "Throughput vs latency chart: X is Each user tok/s, Y is All users together tok/s", "points", "All users together", false
     )}
 </template>
 

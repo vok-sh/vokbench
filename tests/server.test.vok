@@ -3101,8 +3101,8 @@ test("home domain cards report consistent counts (verified <= total, never doubl
         const pareto = ctx.answer(Request("GET", "/llm?view=pareto&model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-5090&engine=ollama", [], b""));
         expect(pareto.status).toBe(200);
         const paretoHtml = string(pareto.body);
-        expect(paretoHtml).toContain("<title>Ollama · 1 user ·");
-        expect(paretoHtml).toContain("<title>Ollama · 4 users ·");
+        expect(paretoHtml).toContain("aria-label=\"Ollama · 1 user ·");
+        expect(paretoHtml).toContain("aria-label=\"Ollama · 4 users ·");
         expect(paretoHtml).not.toContain("Ollama unknown");
     } finally {
         cleanupDb(dbPath);

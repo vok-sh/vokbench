@@ -468,6 +468,94 @@ function verifyPicker(b: mut Browser): void throws string {
     console.log("model and GPU of the start page ok");
 }
 
+function pairOf(b: mut Browser, script: string): Vec<f64> throws string { return b.eval(script).valueOr(Json.null()).list().map(n => n.numberOr(0.0)); }
+function moveTo(b: mut Browser, x: f64, y: f64): void throws string { void(b.call("Input.dispatchMouseEvent", `{"type":"mouseMoved","x":${`${x}`},"y":${`${y}`}}`)); }
+function point(b: mut Browser, phone: bool, x: f64, y: f64): void throws string { if (phone) { b.tapAt(x, y); } else { moveTo(b, x, y); } }
+function tipShot(b: mut Browser, dir: string, name: string, what: string): void {
+    if (dir !== "") { Task.sleep(150); try { sys.replaceFile(`${dir}/${name}-${what}.png`, b.screenshot()); } catch {} }
+}
+/** The tooltip of the line charts with a real mouse, finger and keyboard. PHONE: taps in place of the mouse. */
+function verifyChartTip(b: mut Browser, phone: bool, shotDir: string): void throws string {
+    const name = phone ? "tip-390" : "tip-1440";
+    // The screen place of point K of line L in chart C.
+    const spot = (c: i64, l: i64, k: i64): string => `(() => { const s = document.querySelectorAll('svg[data-chart]')[${c}], g = s.querySelectorAll('.c-line')[${l}], p = [...g.querySelectorAll('[data-at]')].at(${k});`
+        +" const q = new DOMPoint(+p.dataset.x, +p.dataset.y).matrixTransform(s.getScreenCTM()); return [q.x, q.y]; })()";
+    const open = "!!document.querySelector('#c-tip:not([hidden])')";
+    // Inside the window, over none of the marked points, all engines of the column, the best first.
+    const sound = "(() => { const t = document.querySelector('#c-tip'), r = t.getBoundingClientRect(), s = document.querySelector('svg.tipped'); if (!s || t.hidden) return false;"
+        +" const on = [...s.querySelectorAll('.on')], m = s.getScreenCTM();"
+        +" const free = on.every(p => { const q = new DOMPoint(+p.dataset.x, +p.dataset.y).matrixTransform(m); return q.x < r.left || q.x > r.right || q.y < r.top || q.y > r.bottom; });"
+        +" const column = [...s.querySelectorAll('[data-at]')].filter(p => p.dataset.at === on[0].dataset.at).length;"
+        +" return free && r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && on.length === column && t.querySelectorAll('.c-tip-row').length === Math.min(10, column) && t.querySelectorAll('.c-tip-row.near').length === 1"
+        +" && (column < 2 || t.querySelector('.c-tip-off').textContent === 'best') && document.documentElement.scrollWidth <= innerWidth + 1; })()";
+    for (const path of ["/", "/llm?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-5090", "/llm?view=pareto&model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-5090", "/models/qwen4-35b-a3b", "/gpus/nvidia-geforce-rtx-5090"]) {
+        b.goto(`http://${HOST}${path}`);
+        b.until("document.readyState === 'complete' && !!window.__benchChartTip", 15000);
+        const charts = i64(b.eval("document.querySelectorAll('svg[data-chart]').length").valueOr(Json.null()).numberOr(0.0));
+        if (charts === 0) { console.log(`no line chart on ${path}`); continue; }
+        for (const c of range(0, charts)) {
+            void(b.eval(`document.querySelectorAll('svg[data-chart]')[${c}].scrollIntoView({ block: 'center' })`));
+            const high = b.eval("document.documentElement.scrollHeight").valueOr(Json.null()).numberOr(0.0);
+            for (const k of [0, 1, -1]) {
+                const p = pairOf(b, spot(c, 0, k)); if (p.length < 2) { continue; }
+                if (phone) { b.tapAt(p[0], p[1]); } else { moveTo(b, p[0] + 4.0, p[1] + 3.0); }
+                try { b.until(sound, 5000); } catch (_) {
+                    tipShot(b, shotDir, name, "fault");
+                    throw `the tooltip of chart ${c} of ${path} at point ${k} (${p[0]}, ${p[1]}) is not sound: ${b.eval("(document.querySelector('#c-tip')?.outerHTML ?? 'none').slice(0, 700)").valueOr(Json.string("")).text()}`;
+                }
+                if (path === "/" || path.includes("pareto")) { tipShot(b, shotDir, name, `${path === "/" ? "home" : "pareto"}-${c}-${k}`); }
+            }
+            if (b.eval("document.documentElement.scrollHeight").valueOr(Json.null()).numberOr(0.0) !== high) { throw `the tooltip changed the height of ${path}`; }
+            if (phone) { b.tapAt(5.0, 5.0); } else { moveTo(b, 5.0, 5.0); }
+            b.until(`!(${open}) && !document.querySelector('.on, svg.tipped')`, 5000);
+        }
+    }
+    // Between two columns the nearer one is chosen, and the run opens with a press on its point.
+    b.goto(`http://${HOST}/`);
+    b.until("document.readyState === 'complete' && !!window.__benchChartTip", 15000);
+    void(b.eval("document.querySelector('svg[data-chart]').scrollIntoView({ block: 'center' })"));
+    const one = pairOf(b, spot(0, 0, 0)); const two = pairOf(b, spot(0, 0, 1));
+    point(b, phone, one[0] + (two[0] - one[0]) * 0.4, one[1] - 30.0);
+    b.until("document.querySelector('svg .near')?.dataset.at === document.querySelector('svg .c-line [data-at]').dataset.at", 5000);
+    point(b, phone, one[0] + (two[0] - one[0]) * 0.6, one[1] - 30.0);
+    b.until("document.querySelector('svg .near')?.dataset.at === document.querySelectorAll('svg .c-line [data-at]')[1].dataset.at", 5000);
+    void(b.eval("document.documentElement.dataset.theme = 'dark'")); tipShot(b, shotDir, name, "dark"); void(b.eval("delete document.documentElement.dataset.theme"));
+    if (!phone) {
+        // Along the chart the tooltip stays open: no blink between the columns.
+        void(b.eval("window.__blinks = 0; new MutationObserver(all => { for (const m of all) { if (m.target.hidden) window.__blinks++; } }).observe(document.querySelector('#c-tip'), { attributes: true, attributeFilter: ['hidden'] })"));
+        const end = pairOf(b, spot(0, 0, -1));
+        for (const i of range(0, 41)) { moveTo(b, one[0] + (end[0] - one[0]) * f64(i) / 40.0, one[1] - 20.0); }
+        b.until("document.querySelector('svg .near')?.dataset.at === [...document.querySelector('svg[data-chart] .c-line').querySelectorAll('[data-at]')].at(-1).dataset.at", 5000);
+        b.require("window.__blinks === 0");
+        // The keys: one stop of Tab, the arrows along and across, Escape closes.
+        moveTo(b, 5.0, 5.0);
+        void(b.eval("document.querySelector('.vb-pick-all').focus()"));
+        for (const _ of range(0, 12)) { void(b.key("Tab", "Tab", 9, 0)); if (b.eval("document.activeElement.matches('[data-at]')").valueOr(Json.null()).booleanOr(false)) { break; } }
+        b.until(`${open} && document.activeElement.matches('[data-at].near')`, 5000);
+        void(b.eval("window.__at = document.activeElement.dataset.at"));
+        void(b.key("ArrowRight", "ArrowRight", 39, 0));
+        b.until("document.activeElement.matches('[data-at].near') && document.activeElement.dataset.at !== window.__at && document.activeElement.getAttribute('aria-describedby') === 'c-tip'", 5000);
+        b.require(sound);
+        void(b.eval("window.__at = document.activeElement.dataset.name"));
+        void(b.key("ArrowDown", "ArrowDown", 40, 0)); void(b.key("ArrowUp", "ArrowUp", 38, 0)); void(b.key("ArrowUp", "ArrowUp", 38, 0));
+        b.until("document.activeElement.matches('[data-at].near')", 5000);
+        tipShot(b, shotDir, name, "keys");
+        void(b.key("Escape", "Escape", 27, 0));
+        b.until(`!(${open})`, 5000);
+        void(b.key("Tab", "Tab", 9, 0));
+        b.require("!document.activeElement.closest('svg[data-chart]') || document.activeElement.closest('svg[data-chart]') !== document.querySelector('svg[data-chart]')");
+    }
+    const p = pairOf(b, spot(0, 0, 1));
+    b.tapAt(p[0], p[1]);
+    if (phone) {
+        b.until(sound, 5000);
+        b.require("location.pathname === '/'");
+        b.tapAt(p[0], p[1]);
+    }
+    b.until(`location.pathname.startsWith('/runs/') && !(${open})`, 10000);
+    console.log(`chart tooltip ok (${name})`);
+}
+
 function verifyMobile(b: mut Browser, label: string, shotDir: string, hasCompare: bool): void throws string {
     const issues = auditMobileViewport(b, label, shotDir, hasCompare);
     if (issues.length > 0) {
@@ -553,12 +641,12 @@ function main(): i64 {
     if (shotDir !== "") { try { sys.makeDirectories(shotDir); } catch {} }
     let failure = "";
     let desk = Cdp.launch(`${tmp}/chrome-desk`, rules, Cdp.Screen(1440, 900, 1, false));
-    try { verifyPicker(desk); verifyDesktop(desk, shotDir, hasCompare); } catch (e) { failure = `desktop: ${e}`; }
+    try { verifyPicker(desk); verifyChartTip(desk, false, shotDir); verifyDesktop(desk, shotDir, hasCompare); } catch (e) { failure = `desktop: ${e}`; }
     desk.dispose();
 
     if (failure === "") {
         let mob390 = Cdp.launch(`${tmp}/chrome-mob390`, rules, Cdp.phone());
-        try { verifyPicker(mob390); verifyMobile(mob390, "mob390", shotDir, hasCompare); } catch (e) { failure = `mobile-390:\n  - ${e}`; }
+        try { verifyPicker(mob390); verifyChartTip(mob390, true, shotDir); verifyMobile(mob390, "mob390", shotDir, hasCompare); } catch (e) { failure = `mobile-390:\n  - ${e}`; }
         mob390.dispose();
     }
     if (failure === "") {

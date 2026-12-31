@@ -5,7 +5,10 @@
 
 export type ChartTick = { at: i64; text: string; };
 export type ChartAxis = { label: string; ticks: Vec<ChartTick>; };
-export type ChartPoint = { x: i64; y: i64; label: string; title: string; href?: string; frontier: bool; };
+/** What the tooltip says of a point (web/chart_tip.vok). AT: the column of points it stands in, HEAD: the name of the column,
+ * NUM: the value to sort by, TEXT: the value with its unit, SIDE: a second value, FACTS: the lines for the nearest point. */
+export type ChartTip = { at: string; head: string; name: string; version: string; num: f64; text: string; side: string; facts: Vec<string>; };
+export type ChartPoint = { x: i64; y: i64; label: string; title: string; href?: string; frontier: bool; tip: ChartTip; };
 export type ChartSeries = {
     name: string;
     /** The words at the end of the line (name when absent). */
