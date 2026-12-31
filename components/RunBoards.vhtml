@@ -459,22 +459,22 @@ function sourcePlainClass(r: RunView): string {
                 <text each={t of g.across} class="c-tick" x={string(t.at)} y={string(BOTTOM + 17)} text-anchor="middle">{t.text}</text>
                 <text class="c-tick" x={string((LEFT + RIGHT) / 2)} y={string(BOTTOM + 36)} text-anchor="middle">users at once</text>
                 <g each={l of g.lines} class={`c-line c-s${l.slot}${l.gap === "" ? "" : " c-quoted"}`}>
-                    <path d={l.path} fill="none"/>
+                    <path if={l.path !== ""} d={l.path} fill="none"/>
                     <a each={d of l.dots} href={runHref(d.view.run)}>
-                        <title>{`${l.engine}, ${d.users} ${d.users === 1 ? "user" : "users"}: ${fmtTpsShort(d.value)} tokens/s`}</title>
+                        <title>{`${l.label}, ${d.users} ${d.users === 1 ? "user" : "users"}: ${fmtTpsShort(d.value)} tokens/s`}</title>
                         <circle class="c-hit" cx={string(d.x)} cy={string(d.y)} r="12"/>
                         <circle class="c-dot" cx={string(d.x)} cy={string(d.y)} r="4.5"/>
                     </a>
                 </g>
-                <text each={l of g.lines} class="c-end" x={string(l.labelX)} y={string(l.labelY + 4)}>{l.engine}</text>
+                <text each={l of g.lines} class="c-end" x={string(l.labelX)} y={string(l.labelY + 4)} text-anchor={l.mark === "" ? "start" : "middle"}>{l.mark === "" ? l.engine : l.mark}</text>
             </svg>
         </figure>
     </div>
     <div class="c-legend">
-        <span each={l of c.names}><i class={`c-s${l.slot}${l.gap === "" ? "" : " c-dashed"}`}></i><strong>{l.engine}</strong><span class="muted">{l.setup !== "" ? " " + l.setup : ""}{l.gap !== "" ? " (dashed: other host)" : ""}</span></span>
+        <span each={l of c.names}><i class={`c-s${l.slot}${l.gap === "" ? "" : " c-dashed"}`}></i><strong>{l.mark === "" ? l.engine : `${l.mark}: ${l.engine}`}</strong><span class="muted">{l.setup !== "" ? " " + l.setup : ""}{l.gap !== "" ? " (dashed: other host)" : ""}</span></span>
     </div>
     <p class="lb-table-note">
-        {"Solid lines ran on one computer; dashed lines ran on another computer or setup."}
+        {"Solid lines ran on one computer; dashed lines ran on another computer. A line joins only runs of one version, slot count, drafter and quant; other runs stand alone, with a letter."}
         <template if={c.above.length > 0}>
             {" Above 64 users: "}
             <template each={v, i of c.above}>{i > 0 ? ", " : ""}<a href={runHref(v.run)}>{`${v.engine.name} ${fmtTpsShort(v.run.decodeAggX10)} tok/s (${v.run.slots} users)`}</a></template>{"."}

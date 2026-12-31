@@ -16,7 +16,7 @@ import {
     catalogMeta, engineBaseName, entityFilter, entityHref, entityPage, filterRuns, filterRunsUnsorted, fmtTpsShort, fmtVram,
     gpuShortLabel, gpuSlug, loadCatalog
 } from "./catalog_query.vok";
-import {computerOf, concurrencyBucket, effortOf, rankingGroupOf, sameComputer, sharedComputer} from "./computers.vok";
+import {computerOf, concurrencyBucket, effortOf, rankingGroupOf, sameComputer, seriesOf, serverSlots, sharedComputer} from "./computers.vok";
 import {
     Board, Boards, Measure, QuickPick, UnifiedTable,
     boards, better, levelViews, measureOf, topPairs, unifiedTable, valueOf, widestMultiPair, widestPair
@@ -94,7 +94,9 @@ export type MatrixView = {
 
 /** Legacy compatibility curve types (kept for existing unit tests). */
 export type Dot = { x: i64; y: i64; users: i64; value: i64; view: RunView; };
-export type Line = { engine: string; setup: string; gap: string; slot: i64; path: string; dots: Vec<Dot>; labelX: i64; labelY: i64; };
+/** Runs of one engine in one setup (seriesOf). `label`: the engine, and for a setup that is not the engine's main one,
+ * how it differs; such a line has a letter (`mark`) at its last point, which the legend explains. */
+export type Line = { engine: string; label: string; mark: string; setup: string; gap: string; slot: i64; path: string; dots: Vec<Dot>; labelX: i64; labelY: i64; };
 export type Chart = { title: string; lines: Vec<Line>; across: Vec<Tick>; up: Vec<Tick>; };
 export type Curves = { charts: Vec<Chart>; names: Vec<Line>; above: Vec<RunView>; computer: string; unranked: Vec<string>; };
 
@@ -540,7 +542,7 @@ export function effortWords(r: BenchRun, some: bool): string {
 }
 
 function setupOf(v: RunView): string {
-    return [v.model.slug, v.hw.slug, v.run.engineVersion, v.run.quant, v.run.draftMethod, v.run.submitter, computerOf(v.run), effortOf(v.run)].join("|");
+    return [v.model.slug, v.hw.slug, v.run.engineVersion, v.run.quant, v.run.draftMethod, v.run.submitter, computerOf(v.run), effortOf(v.run), serverSlots(v.run)].join("|");
 }
 
 function setups(rows: Vec<RunView>, computer: string): Map<string, Map<i64, RunView>> {
@@ -842,23 +844,27 @@ function chart(title: string, engines: Map<string, Map<i64, RunView>>, counts: V
     const top = roof([...engines.values()].flatMap(own => [...own.values()]).reduce((most, v) => Math.max(most, f64(value(v)) / 10.0), 1.0));
     const y = (v: f64): i64 => BOTTOM - i64(Math.round(v / top * f64(BOTTOM - TOP)));
     let lines: Vec<Line> = [];
-    for (const [slug, own] of engines.entries()) {
+    const ranked = [...engines.values()].filter(own => [...own.values()].some(v => value(v) > 0)).toSorted((a, b) => {
+        const an = [...a.values()][0].engine.name; const bn = [...b.values()][0].engine.name;
+        return a.size() !== b.size() ? a.size() > b.size() : an < bn;
+    });
+    for (const own of ranked.slice(0, MOST_LINES)) {
         const dots = [...own.values()].filter(v => value(v) > 0).map((v): Dot => ({ x: x(v.run.slots), y: y(f64(value(v)) / 10.0), users: v.run.slots, value: value(v), view: v })).toSorted((a, b) => a.users < b.users);
-        if (dots.length === 0) { continue; }
-        const run = dots[0].view.run;
-        const cleanQuant = run.quant.trim().toLowerCase() === "unknown" ? "" : run.quant.trim();
-        const isOtherHost = computer !== "" && dots.every(d => computerOf(d.view.run) !== computer);
-        lines.push({
-            engine: dots[0].view.engine.name,
-            setup: [displayEngineVersion(run.engineVersion), cleanQuant, specDecodingLabel(run.draftMethod) !== "none" ? specDecodingLabel(run.draftMethod) : "", effortWords(run, effort)].filter(word => word !== "").join(", "),
-            gap: isOtherHost ? "another computer" : "",
-            slot: COLORED.indexOf(slug) + 1,
-            path: dots.map((d, i) => `${i === 0 ? "M" : "L"}${d.x} ${d.y}`).join(" "),
-            dots, labelX: dots[dots.length - 1].x + 10, labelY: dots[dots.length - 1].y
-        });
+        const parts = series(dots);
+        for (const i of range(0, parts.length)) { lines.push(lineOf(parts[i], i === 0 ? undefined : parts[0][0].view.run, computer, effort)); }
     }
-    lines.sort((a: Line, b: Line): bool => a.dots.length !== b.dots.length ? a.dots.length > b.dots.length : a.engine < b.engine);
-    lines = lines.slice(0, MOST_LINES).toSorted((a, b) => a.labelY < b.labelY);
+    // The letters go by the number of users, so both charts give a run the same one.
+    let besides = 0;
+    for (const n of counts) {
+        for (const i of range(0, lines.length)) {
+            if (lines[i].mark === "" || lines[i].dots[lines[i].dots.length - 1].view.run.slots !== n) { continue; }
+            lines[i].mark = "abcdefghijklmnopqrstuvwxyz".charAt(besides % 26); besides += 1;
+        }
+    }
+    // A name beside the end of a line would cover the lone points to its right: the names go to the edge.
+    if (besides > 0) { for (const i of range(0, lines.length)) { if (lines[i].mark === "") { lines[i].labelX = RIGHT + 10; } } }
+    const beside = lines.filter(line => line.mark !== ""); lines = lines.filter(line => line.mark === "");
+    lines.sort((a: Line, b: Line): bool => a.labelY < b.labelY);
     const minY = TOP + 10;
     const maxY = BOTTOM - 6;
     for (const i of range(0, lines.length)) {
@@ -883,7 +889,41 @@ function chart(title: string, engines: Map<string, Map<i64, RunView>>, counts: V
     }
     let up: Vec<Tick> = [];
     for (const i of range(0, 5)) { const v = top * f64(i) / 4.0; up.push({ at: y(v), text: i === 0 ? "0" : fmtTpsShort(i64(Math.round(v * 10.0))) }); }
-    return { title, lines, up, across: counts.map((n): Tick => ({ at: x(n), text: `${n}` })) };
+    return { title, lines: [...lines, ...beside.toSorted((a, b) => a.mark < b.mark)], up, across: counts.map((n): Tick => ({ at: x(n), text: `${n}` })) };
+}
+
+/** DOTS of one engine in parts of one setup each, the part with the most dots first: no line joins two setups. */
+function series(dots: Vec<Dot>): Vec<Vec<Dot>> {
+    let parts = new Map<string, Vec<Dot>>();
+    for (const d of dots) {
+        const key = seriesOf(d.view.run);
+        let own = parts.get(key) ?? []; own.push(d); parts.set(key, own);
+    }
+    return [...parts.values()].toSorted((a, b) => a.length !== b.length ? a.length > b.length : a[0].users < b[0].users);
+}
+/** The line through DOTS, all of one setup. MAIN: the run whose setup the engine's main line has, for another line. */
+function lineOf(dots: Vec<Dot>, main: Option<BenchRun>, computer: string, effort: bool): Line {
+    const run = dots[0].view.run; const last = dots[dots.length - 1];
+    const quant = run.quant.trim().toLowerCase() === "unknown" ? "" : run.quant.trim();
+    const drafter = specDecodingLabel(run.draftMethod); const slots = serverSlots(run) === "" ? "" : `${serverSlots(run)} slots`;
+    const version = displayEngineVersion(run.engineVersion);
+    const isOtherHost = computer !== "" && dots.every(d => computerOf(d.view.run) !== computer);
+    let own: Vec<string> = [];
+    if (main !== undefined) {
+        if (run.engineVersion.trim() !== main!.engineVersion.trim()) { own.push(version === "" ? "another build" : version); }
+        if (serverSlots(run) !== serverSlots(main!)) { own.push(slots === "" ? "slots unknown" : slots); }
+        if (drafter !== specDecodingLabel(main!.draftMethod)) { own.push(drafter === "none" ? "no drafter" : drafter); }
+        if (run.quant.trim() !== main!.quant.trim()) { own.push(quant === "" ? "quant unknown" : quant); }
+    }
+    const name = dots[0].view.engine.name;
+    return {
+        engine: name, label: [name, ...own].join(", "), mark: main === undefined ? "" : "?",
+        setup: [version, quant, main === undefined && drafter === "none" ? "" : drafter === "none" ? "no drafter" : drafter, slots, effortWords(run, effort)].filter(word => word !== "").join(", "),
+        gap: isOtherHost ? "another computer" : "",
+        slot: COLORED.indexOf(dots[0].view.engine.slug) + 1,
+        path: dots.length < 2 ? "" : dots.map((d, i) => `${i === 0 ? "M" : "L"}${d.x} ${d.y}`).join(" "),
+        dots, labelX: main === undefined ? last.x + 10 : last.x, labelY: main === undefined ? last.y : last.y - 12
+    };
 }
 
 /** The workloads that engines A and B both ran, taken from the exact same ranked boards as the main leaderboard. */

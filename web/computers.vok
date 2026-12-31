@@ -4,7 +4,7 @@
 // Machine identity and ranking-group helpers. One ranking groups runs of the same model, same GPU model & count,
 // same workload, and same (or near, e.g. 30–32) concurrency. Computer identity sets the tie tolerance (2% on one
 // computer vs 5% on different computers) — it never excludes an engine from the ranking.
-import {BenchRun, isRanked} from "./schema.vok";
+import {BenchRun, isRanked, specDecodingLabel} from "./schema.vok";
 
 type Known = { model: string; engine: string; version: string; day: string; computer: string; effort: string; };
 /** The computers and the reasoning effort of runs from before a run kept them, from the log of the people who measured them. What is not here is not known. */
@@ -55,6 +55,20 @@ export function sameComputer(a: BenchRun, b: BenchRun): bool {
 export function effortOf(r: BenchRun): string {
     const mark = "REASONING_EFFORT="; const at = r.command.indexOf(mark);
     return at < 0 ? known(r)?.effort ?? "" : r.command.slice(at + mark.length).split(" ")[0];
+}
+
+/** The number of requests that the server of R was started to serve at once, as its command says, or "". */
+export function serverSlots(r: BenchRun): string {
+    const words = r.command.replace("=", " ").split(" ").filter(word => word !== "");
+    for (const i of range(1, words.length)) {
+        if (["--slots", "--max-running", "--max-num-seqs", "--parallel", "-np"].includes(words[i - 1])) { return words[i]; }
+    }
+    return "";
+}
+/** What the runs of one line of a chart have in common: the engine version, the server's slots, the drafter and the
+ * quantization. Runs that differ in one of them are not one series. */
+export function seriesOf(r: BenchRun): string {
+    return [r.engineVersion.trim(), serverSlots(r), specDecodingLabel(r.draftMethod), r.quant.trim()].join("|");
 }
 
 /** Groups near concurrency values into one canonical bucket (e.g. 30–32 -> 32, 60–64 -> 64, 15–16 -> 16). */

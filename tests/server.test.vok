@@ -1045,12 +1045,12 @@ test("a submission loses the workload agents-N, whose speed was too high", () =>
     expect(refused(row("Agents-16x"))).toBe(true);
     expect(refused(row("parallel-32x"))).toBe(false);
 });
-type Sent = { engine: string; who?: string; kind?: string; agg: f64; version?: string; quant?: string; command?: string; wall?: i64; tokens?: i64; conditions?: string; users?: i64; used?: i64; watts?: i64; cpu?: string; };
+type Sent = { engine: string; who?: string; kind?: string; agg: f64; version?: string; quant?: string; command?: string; wall?: i64; tokens?: i64; conditions?: string; users?: i64; used?: i64; watts?: i64; cpu?: string; draft?: string; };
 /** Stores a run of four users (or SENT's) on one card, with everything that a place needs unless SENT says otherwise. */
 function sendRun(ctx: WebServer.BenchApp, sent: Sent): BenchRun {
     const kind = sent.kind ?? "cli"; const who = sent.who ?? "@someone"; const tokens = sent.tokens ?? 256; const users = sent.users ?? 4;
     return Store.submit(ctx.db, {
-        modelName: "Qwen4-35B-A3B", modelHfRepo: "", engineName: sent.engine, engineVersion: sent.version ?? "v1", quant: sent.quant ?? "NVFP4", kvFormat: "Q8", draftMethod: "none",
+        modelName: "Qwen4-35B-A3B", modelHfRepo: "", engineName: sent.engine, engineVersion: sent.version ?? "v1", quant: sent.quant ?? "NVFP4", kvFormat: "Q8", draftMethod: sent.draft ?? "none",
         os: "Linux", osVersion: "", backend: "CUDA", gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 4080", gpuArch: "", gpuCount: 1, vramPerGpuMib: 16376, cpuModel: sent.cpu ?? "EPYC 9474F",
         hostRamMib: 0, topology: "", workload: `parallel-${users}x`, suiteVersion: "suite-v1", conditions: sent.conditions, promptTokens: tokens > 0 ? 64 : 0, cachedTokens: 0, outputTokens: tokens,
         contextLen: 32768, slots: users, decodeSolo: sent.agg / f64(users), decodeAgg: sent.agg, prefillTps: 0.0, ttftMs: 60, watts: sent.watts ?? 0, tokPerW: 0.0, exactPass: 1, vramUsedMib: sent.used ?? 0, ramUsedMib: 0,
@@ -1095,6 +1095,26 @@ test("an older signed run keeps its place, and the page says when wall time was 
         expect(rankGap(old)).toBe("");
         const page = string(ctx.answer(Request("GET", `/llm?gpu=${CARD}`, [], b"")).body);
         for (const words of ["4×256 tok (wall time not stored)", "4×256 tok in 3.0 s"]) { expect(page).toContain(words); }
+    } finally { cleanupDb(dbPath); }
+});
+test("a line of the curve joins only runs of one version, slot count, drafter and quant, and each other run stands alone with its label", () => {
+    const { ctx, dbPath } = freshContext("series");
+    try {
+        const few = "vok serve m --slots 32 --kv 8"; const many = "vok serve m --slots=512 --kv 8 --drafts 0";
+        for (const [users, speed] of [[4, 228.0], [8, 232.0], [32, 221.0]]) { sendRun(ctx, { engine: "Vok", users: i64(users), agg: speed, command: few, draft: "DFlash 2" }); }
+        sendRun(ctx, { engine: "Vok", users: 64, agg: 3306.0, command: many });
+        sendRun(ctx, { engine: "vLLM", users: 4, agg: 150.0 }); sendRun(ctx, { engine: "vLLM", users: 8, agg: 300.0 });
+        sendRun(ctx, { engine: "vLLM", users: 16, agg: 500.0, quant: "Q4_K" });
+        const asked = { ...Catalog.entityFilter("gpu", CARD), model: "qwen4-35b-a3b" };
+        const curves = Answers.shown(tableCtx(ctx), Catalog.loadCatalog(tableCtx(ctx))!, asked, "/llm", "").curves!;
+        for (const chart of curves.charts) {
+            const seen = chart.lines.map(line => `${line.mark}${line.label}: ${line.dots.map(dot => `${dot.users}`).join(" ")}${line.path === "" ? " alone" : ""}`).toSorted();
+            expect(seen).toEqual(["Vok: 4 8 32", "avLLM, Q4_K: 16 alone", "bVok, 512 slots, no drafter: 64 alone", "vLLM: 4 8"]);
+        }
+        // Each point keeps its place on the axis that all lines share.
+        expect(curves.charts[0].across.map(tick => tick.text)).toEqual(["4", "8", "16", "32", "64"]);
+        const page = string(ctx.answer(Request("GET", `/llm?gpu=${CARD}&model=qwen4-35b-a3b`, [], b"")).body);
+        for (const words of ["Vok, 512 slots, no drafter, 64 users", "<strong>a: vLLM</strong>", "<strong>b: Vok</strong>"]) { expect(page).toContain(words); }
     } finally { cleanupDb(dbPath); }
 });
 test("a page answers what fits a memory, how the speed changes with concurrency, and two engines side by side", () => {
