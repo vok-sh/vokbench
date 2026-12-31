@@ -1253,6 +1253,24 @@ test("of two versions of one day the newer one stands for the engine, and no row
         expect(Answers.buildMultiCompare(cat, "qwen4-35b-a3b", CARD, "", "").selectedEngines[0].version).toBe("0.6.7");
     } finally { cleanupDb(dbPath); }
 });
+test("more than one thousand runs are all on the site, the slowest too", () => {
+    const { ctx, dbPath } = freshContext("many-runs");
+    try {
+        const one = sendRun(ctx, { engine: "Vok", users: 8, agg: 900.0 });
+        let more: Vec<BenchRun> = [];
+        for (const i of range(0, 2100)) { more.push({ ...one, id: `many-${i}`, engineVersion: `v2.${i}`, dedupHash: `many-${i}`, decodeAggX10: 9000 + i }); }
+        more.push({ ...one, id: "aa-read", workload: "prefill-2k", slots: 1, dedupHash: "aa-read", decodeAggX10: 0, decodeSoloX10: 0, prefillX10: 90000 });
+        more.push({ ...one, id: "zz-read", workload: "prefill-16k", slots: 1, dedupHash: "zz-read", decodeAggX10: 0, decodeSoloX10: 0, prefillX10: 90000 });
+        ctx.db.insertAll<BenchRun>(more)!;
+        const held = ctx.db.from<BenchRun>().filter((it) => it.visibility === "public" && it.status !== "removed").count();
+        expect(held > 2100).toBe(true);
+        const cat = Catalog.loadCatalog(tableCtx(ctx))!;
+        expect(cat.runs.length).toBe(held); expect(cat.runs[0].decodeAggX10 >= cat.runs[1].decodeAggX10).toBe(true);
+        for (const id of ["aa-read", "zz-read", "many-0", "many-2099"]) { expect(ctx.answer(Request("GET", `/runs/${id}`, [], b"")).status).toBe(200); }
+        const own = ctx.db.from<BenchRun>().filter((it) => it.modelSlug === one.modelSlug && it.engineSlug === "vok" && it.visibility === "public" && it.status !== "removed").count();
+        expect(Catalog.loadCatalog(tableCtx(ctx), false, one.modelSlug, "vok")!.runs.length).toBe(own);
+    } finally { cleanupDb(dbPath); }
+});
 test("new values or another setup in the place of a verified run are unverified, and the same run sent again changes nothing", () => {
     const { ctx, dbPath } = freshContext("replaced-check");
     try {

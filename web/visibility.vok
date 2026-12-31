@@ -12,6 +12,9 @@ import {BenchRun, BenchRecord, VIS_PUBLIC, VIS_PRIVATE, isPublicVisibility, isMa
 import * as Auth from "./auth.vok";
 import {runtimeFor} from "./api_util.vok";
 
+/** The most rows that one read of a table gives (vok/app). */
+const READ_ROWS = 1000;
+
 export type Viewer = {
     maker: bool;
     admin: bool;
@@ -56,33 +59,21 @@ export function readableRuns(
     modelFilter: string = "",
     engineFilter: string = ""
 ): Vec<BenchRun> throws Model.Rejection {
-    const runTbl = Table.table<BenchRun>(trustedContext(context), "decodeAggX10 desc, id asc");
+    const runTbl = Table.table<BenchRun>(trustedContext(context), "id asc");
     const pubOnly = !viewer.maker;
     const allowRemoved = includeRemoved && viewer.admin;
-    let rows: Vec<BenchRun>;
-    if (allowRemoved) {
-        rows = runTbl.rows();
-    } else if (pubOnly) {
-        if (modelFilter !== "" && engineFilter !== "") {
-            rows = runTbl.where(r => r.visibility === VIS_PUBLIC && r.status !== "removed" && r.modelSlug === modelFilter && r.engineSlug === engineFilter, "decodeAggX10 desc, id asc", 5000);
-        } else if (modelFilter !== "") {
-            rows = runTbl.where(r => r.visibility === VIS_PUBLIC && r.status !== "removed" && r.modelSlug === modelFilter, "decodeAggX10 desc, id asc", 5000);
-        } else if (engineFilter !== "") {
-            rows = runTbl.where(r => r.visibility === VIS_PUBLIC && r.status !== "removed" && r.engineSlug === engineFilter, "decodeAggX10 desc, id asc", 5000);
-        } else {
-            rows = runTbl.where(r => r.visibility === VIS_PUBLIC && r.status !== "removed", "decodeAggX10 desc, id asc", 5000);
-        }
-    } else {
-        if (modelFilter !== "" && engineFilter !== "") {
-            rows = runTbl.where(r => r.status !== "removed" && r.modelSlug === modelFilter && r.engineSlug === engineFilter, "decodeAggX10 desc, id asc", 5000);
-        } else if (modelFilter !== "") {
-            rows = runTbl.where(r => r.status !== "removed" && r.modelSlug === modelFilter, "decodeAggX10 desc, id asc", 5000);
-        } else if (engineFilter !== "") {
-            rows = runTbl.where(r => r.status !== "removed" && r.engineSlug === engineFilter, "decodeAggX10 desc, id asc", 5000);
-        } else {
-            rows = runTbl.where(r => r.status !== "removed", "decodeAggX10 desc, id asc", 5000);
-        }
+    const anyModel = modelFilter === ""; const anyEngine = engineFilter === "";
+    // One read of a table stops at READ_ROWS without an error, so the runs come in pages by id.
+    let rows: Vec<BenchRun> = [];
+    let last = "";
+    while (true) {
+        const some = runTbl.where(r => r.id > last && (!pubOnly || r.visibility === VIS_PUBLIC) && (allowRemoved || r.status !== "removed")
+            && (anyModel || r.modelSlug === modelFilter) && (anyEngine || r.engineSlug === engineFilter), "id asc", READ_ROWS);
+        rows.push(...some);
+        if (some.length < READ_ROWS) { break; }
+        last = some[some.length - 1].id;
     }
+    rows.sort((a, b) => a.decodeAggX10 !== b.decodeAggX10 ? a.decodeAggX10 > b.decodeAggX10 : a.id < b.id);
     const fault = context.meter.fault.load();
     if (fault.status >= 400) { throw fault; }
     return rows.filter(r => canRead(viewer, r.visibility) && (allowRemoved || r.status !== "removed"));
@@ -113,11 +104,17 @@ export function readableRecords(
     viewer: Viewer,
     onlyPublic: bool = false
 ): Vec<BenchRecord> throws Model.Rejection {
-    const tbl = Table.table<BenchRecord>(trustedContext(context), "published desc");
+    const tbl = Table.table<BenchRecord>(trustedContext(context), "id asc");
     const pubOnly = onlyPublic || !viewer.maker;
-    const rows = pubOnly
-        ? tbl.where(r => r.visibility === VIS_PUBLIC, "published desc", 5000)
-        : tbl.rows();
+    let rows: Vec<BenchRecord> = [];
+    let last = "";
+    while (true) {
+        const some = tbl.where(r => r.id > last && (!pubOnly || r.visibility === VIS_PUBLIC), "id asc", READ_ROWS);
+        rows.push(...some);
+        if (some.length < READ_ROWS) { break; }
+        last = some[some.length - 1].id;
+    }
+    rows.sort((a, b) => a.published !== b.published ? a.published > b.published : a.id < b.id);
     const fault = context.meter.fault.load();
     if (fault.status >= 400) { throw fault; }
     return rows.filter(r => pubOnly ? isPublicVisibility(r.visibility) : canRead(viewer, r.visibility));
