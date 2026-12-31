@@ -59,11 +59,18 @@ export function effortOf(r: BenchRun): string {
 
 /** The number of requests that the server of R was started to serve at once, as its command says, or "". */
 export function serverSlots(r: BenchRun): string {
-    const words = r.command.split("=").join(" ").split(" ").filter(word => word !== "");
+    const words = r.command.split("=").join(" ").split("'").join("").split("\"").join("").split(" ").filter(word => word !== "");
     for (const i of range(1, words.length)) {
         if (["--slots", "--max-running", "--max-running-requests", "--max-num-seqs", "--parallel", "-np"].includes(words[i - 1])) { return words[i]; }
     }
     return "";
+}
+/** The drafter of R in words. A log without a version and a command says "none" also when nobody noted the drafter. */
+export function drafterWords(r: BenchRun): string {
+    const label = specDecodingLabel(r.draftMethod); const raw = r.draftMethod.trim().toLowerCase(); const version = r.engineVersion.trim().toLowerCase();
+    if (label !== "none") { return label; }
+    if (raw === "auto") { return "drafter auto"; }
+    return raw === "" || (r.command.trim() === "" && (version === "" || version === "unknown")) ? "drafter not recorded" : "no drafter";
 }
 /** What the runs of one line of a chart have in common: the engine version, the server's slots, the drafter and the
  * quantization. Runs that differ in one of them are not one series. */

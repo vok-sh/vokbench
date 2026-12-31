@@ -389,7 +389,7 @@ function paretoSeries(p: ParetoChart): Vec<BenchKit.ChartSeries> {
             });
         }
         return {
-            name: l.engine, setup: l.setup, slot: l.slot, dashed: !l.comparable,
+            name: l.engine, label: l.label, setup: l.setup, slot: l.slot, dashed: !l.comparable,
             dashedNote: "other computer",
             path: l.path, labelX: l.labelX, labelY: l.labelY, points: pts
         };

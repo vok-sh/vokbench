@@ -8,6 +8,8 @@ export type ChartAxis = { label: string; ticks: Vec<ChartTick>; };
 export type ChartPoint = { x: i64; y: i64; label: string; title: string; href?: string; frontier: bool; };
 export type ChartSeries = {
     name: string;
+    /** The words at the end of the line (name when absent). */
+    label?: string;
     setup: string;
     slot: i64;
     dashed: bool;

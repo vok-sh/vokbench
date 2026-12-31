@@ -16,7 +16,7 @@ import {
     catalogMeta, engineBaseName, entityFilter, entityHref, entityPage, filterRuns, filterRunsUnsorted, fmtTpsShort, fmtVram,
     gpuShortLabel, gpuSlug, loadCatalog
 } from "./catalog_query.vok";
-import {computerOf, concurrencyBucket, effortOf, rankingGroupOf, sameComputer, seriesOf, serverSlots, sharedComputer} from "./computers.vok";
+import {computerOf, concurrencyBucket, drafterWords, effortOf, rankingGroupOf, sameComputer, seriesOf, serverSlots, sharedComputer} from "./computers.vok";
 import {
     Board, Boards, Measure, QuickPick, UnifiedTable,
     boards, better, levelViews, measureOf, topPairs, unifiedTable, valueOf, widestMultiPair, widestPair
@@ -43,6 +43,8 @@ export type ParetoDot = {
 /** One engine curve in the Throughput vs latency chart. */
 export type ParetoLine = {
     engineSlug: string; engine: string; setup: string;
+    /** The words beside the line: the engine, and with several setups of it, what sets this one apart. */
+    label: string;
     gap: string; comparable: bool; slot: i64;
     path: string; dots: Vec<ParetoDot>;
     labelX: i64; labelY: i64;
@@ -638,12 +640,20 @@ export function paretoChart(rows: Vec<RunView>): Option<ParetoChart> {
                 view: v
             });
         }
-        const draft = specDecodingLabel(firstRun.draftMethod);
         const cleanQuant = firstRun.quant.trim().toLowerCase() === "unknown" ? "" : firstRun.quant.trim();
-        const setup = [displayEngineVersion(firstRun.engineVersion), cleanQuant, draft !== "none" ? draft : "", effortWords(firstRun, false)].filter(w => w !== "").join(", ");
+        // The chart shows one setup of each engine, so it says which one, and how many there are.
+        const setupCount = new Set<string>(eligible.filter(v => v.engine.slug === s.slug).map(v => setupOf(v))).size();
+        const slotCounts = [...new Set<string>(sorted.map(v => serverSlots(v.run)))];
+        const slots = slotCounts.every(each => each === "") ? "" : `${slotCounts.map(each => each === "" ? "unknown" : each).join(" and ")} slots`;
+        const drafter = drafterWords(firstRun);
+        const setup = [
+            displayEngineVersion(firstRun.engineVersion), cleanQuant, drafter, slots, effortWords(firstRun, false),
+            setupCount > 1 ? `one of ${setupCount} setups` : ""
+        ].filter(w => w !== "").join(", ");
+        const label = setupCount > 1 ? [sorted[0].engine.name, slotCounts.length === 1 ? slots : "", drafter].filter(w => w !== "").join(", ") : sorted[0].engine.name;
         const last = dots[dots.length - 1];
         lines.push({
-            engineSlug: s.slug, engine: sorted[0].engine.name, setup, gap: s.gap, comparable: s.comparable,
+            engineSlug: s.slug, engine: sorted[0].engine.name, setup, label, gap: s.gap, comparable: s.comparable,
             slot: COLORED.indexOf(s.slug) + 1,
             // A path of several pieces: it breaks between runs of different setups (seriesOf).
             path: series(dots, (d: ParetoDot): BenchRun => d.view.run).map(part => part.map((d, i) => `${i === 0 ? "M" : "L"}${d.x} ${d.y}`).join(" ")).join(" "),
@@ -918,22 +928,23 @@ function lineOf(dots: Vec<Dot>, main: Option<BenchRun>, computer: string, effort
     const run = dots[0].view.run;
     const quant = run.quant.trim().toLowerCase() === "unknown" ? "" : run.quant.trim();
     const drafter = specDecodingLabel(run.draftMethod); const slots = serverSlots(run) === "" ? "" : `${serverSlots(run)} slots`;
-    // Two builds can have one shown version: then the whole one tells them apart.
-    const display = displayEngineVersion(run.engineVersion); const raw = run.engineVersion.trim();
-    const version = main !== undefined && raw !== main!.engineVersion.trim() && display === displayEngineVersion(main!.engineVersion) ? raw : display;
+    // Several builds can have one short version: a run of another build than the main line's gives its whole one.
+    const raw = run.engineVersion.trim();
+    const version = main === undefined || raw === main!.engineVersion.trim() ? displayEngineVersion(raw)
+        : raw === "" || raw.toLowerCase() === "unknown" ? "version unknown" : raw;
     const known = slots !== "" || main === undefined || serverSlots(main!) === "" ? slots : "slots unknown";
     const isOtherHost = computer !== "" && dots.every(d => computerOf(d.view.run) !== computer);
     let own: Vec<string> = [];
     if (main !== undefined) {
-        if (run.engineVersion.trim() !== main!.engineVersion.trim()) { own.push(version === "" ? "another build" : version); }
+        if (run.engineVersion.trim() !== main!.engineVersion.trim()) { own.push(version); }
         if (serverSlots(run) !== serverSlots(main!)) { own.push(slots === "" ? "slots unknown" : slots); }
-        if (drafter !== specDecodingLabel(main!.draftMethod)) { own.push(drafter === "none" ? "no drafter" : drafter); }
+        if (drafter !== specDecodingLabel(main!.draftMethod)) { own.push(drafterWords(run)); }
         if (run.quant.trim() !== main!.quant.trim()) { own.push(quant === "" ? "quant unknown" : quant); }
     }
     const name = dots[0].view.engine.name;
     return {
         engine: name, label: [name, ...own].join(", "), mark: main === undefined ? "" : "?",
-        setup: [version, quant, main === undefined && drafter === "none" ? "" : drafter === "none" ? "no drafter" : drafter, known, effortWords(run, effort)].filter(word => word !== "").join(", "),
+        setup: [version, quant, main === undefined && drafter === "none" ? "" : drafterWords(run), known, effortWords(run, effort)].filter(word => word !== "").join(", "),
         gap: isOtherHost ? "another computer" : "",
         slot: COLORED.indexOf(dots[0].view.engine.slug) + 1,
         path: "", dots, labelX: 0, labelY: 0

@@ -252,7 +252,7 @@ function hasDetail(r: Row): bool {
                         </g>
                     </template>
                 </g>
-                <text each={s of series} class="c-end" x={string(s.labelX)} y={string(s.labelY + 4)}>{s.name}</text>
+                <text each={s of series} class="c-end" x={string(s.labelX)} y={string(s.labelY + 4)}>{s.label ?? s.name}</text>
             </svg>
             <div class="c-legend">
                 <span each={s of series}><i class={`c-s${chartSlot(s.slot)}${s.dashed ? " c-dashed" : ""}`}></i>{s.name}<span class="muted">{s.setup !== "" ? " " + s.setup : ""}{s.dashed ? ` (${s.dashedNote ?? "dashed"})` : ""}</span></span>

@@ -1135,6 +1135,16 @@ test("lone runs near a usual number of users get letters of their own, and the l
         const line = Answers.shown(tableCtx(ctx), Catalog.loadCatalog(tableCtx(ctx))!, { ...asked, view: "pareto" }, "/llm", "").headline!.pareto!.lines[0];
         expect(line.dots.map(dot => dot.slots)).toEqual([4, 8, 30, 60]);
         expect(line.path.split("M").length - 1).toBe(3);
+        expect(line.setup).toContain("no drafter, 32 and 64 and unknown slots"); expect(line.label).toBe("SGLang");
+        // A log that noted neither version nor command does not say that there was no drafter.
+        const bare = sendRun(ctx, { engine: "Basalt", users: 4, agg: 100.0, version: "unknown", command: "" });
+        expect(Computers.drafterWords(bare)).toBe("drafter not recorded"); expect(Computers.drafterWords({ ...bare, engineVersion: "0.10.0" })).toBe("no drafter");
+        // Another setup of the engine: the line says which one it shows. Two lone builds of one short version differ in the legend.
+        for (const [users, version] of [[16, "v1.1+aaa"], [24, "v1.1+bbb"], [32, "74d0ac424"]]) { sendRun(ctx, { engine: "SGLang", users: i64(users), agg: 990.0, version, command: "sglang serve m --max-num-seqs '32'" }); }
+        const more = Answers.shown(tableCtx(ctx), Catalog.loadCatalog(tableCtx(ctx))!, { ...asked, view: "pareto" }, "/llm", "").headline!;
+        expect(more.pareto!.lines[0].label).toBe("SGLang, no drafter"); expect(more.pareto!.lines[0].setup).toContain("one of 4 setups");
+        const legend = Answers.shown(tableCtx(ctx), Catalog.loadCatalog(tableCtx(ctx))!, asked, "/llm", "").curves!.charts[0].lines.map(each => `${each.mark} ${each.setup}`);
+        for (const words of ["v1.1+aaa, NVFP4, no drafter, 32 slots", "v1.1+bbb, NVFP4, no drafter, 32 slots", "74d0ac424, NVFP4, no drafter, 32 slots"]) { expect(legend.some(each => each.endsWith(words))).toBe(true); }
     } finally { cleanupDb(dbPath); }
 });
 test("a page answers what fits a memory, how the speed changes with concurrency, and two engines side by side", () => {
