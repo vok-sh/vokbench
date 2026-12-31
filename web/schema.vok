@@ -225,6 +225,14 @@ export type BenchPast = {
     vramUsedMib: i64;
     command: string;
     notes: string;
+    /** The status that these values had, and who gave it, when and why: the newer measurement does not inherit it. */
+    status: string;
+    @Column("moderation_note")
+    moderationNote: string;
+    @Column("moderated_by")
+    moderatedBy: string;
+    @Column("moderated_at")
+    moderatedAt: i64;
     /** When the newer measurement came. */
     replaced: i64;
 };

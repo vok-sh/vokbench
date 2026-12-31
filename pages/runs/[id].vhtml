@@ -109,7 +109,7 @@ function pastText(old: BenchPast, users: i64): string {
     const speed = old.decodeSoloX10 > 0 || old.decodeAggX10 > 0
         ? `${Catalog.fmtTpsShort(users > 1 ? old.decodeAggX10 : old.decodeSoloX10)} tok/s`
         : `${Catalog.fmtTpsShort(old.prefillX10)} tok/s read`;
-    return [speed, old.ttftMs > 0 ? `first token ${Text.grouped(old.ttftMs)} ms` : "", old.command].filter(each => each !== "").join(" · ");
+    return [speed, old.ttftMs > 0 ? `first token ${Text.grouped(old.ttftMs)} ms` : "", old.command, old.status === "verified" ? "verified" : ""].filter(each => each !== "").join(" · ");
 }
 
 function isCircularSource(url: string): bool {

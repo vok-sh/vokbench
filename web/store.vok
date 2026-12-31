@@ -398,7 +398,7 @@ function isStatisticalOutlier(
 
 /** Validates, checks physical outliers, and upserts a benchmark run.
  * Slot-key rule: same submitter + same model/engine/version/hardware/quant/kv/draft/workload/slots, measured on a server
- * with the same slots and context, updates in place, and the values that go are kept in BenchPast; a different
+ * with the same slots and context, updates in place. The values that go are kept in BenchPast with their check, and the new ones are unverified; a different
  * `engine_version` or another server is stored as a separate row. */
 export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bool): SubmitResult throws string {
     const modelName = cleanText(raw.modelName, 120);
@@ -520,16 +520,25 @@ export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bo
 
     if (existing !== undefined) {
         const prev = existing!;
-        const keepVerified = prev.status === "verified" && !autoFlagged;
-        const nextStatus = keepVerified ? "verified" : status;
+        const cpu = cleanText(raw.cpuModel, 80); const board = cleanText(raw.topology, 120); const wall = raw.wallMs ?? 0;
+        const said = command !== "" ? command : prev.command;
+        // Somebody checked the values that stand there, so other values or another setup begin again without a check. The
+        // same measurement sent again changes nothing.
+        const same = prev.decodeSoloX10 === soloX10 && prev.decodeAggX10 === aggX10 && prev.prefillX10 === prefillX10 && prev.ttftMs === raw.ttftMs
+            && prev.measuredDay === day && prev.promptTokens === raw.promptTokens && prev.cachedTokens === raw.cachedTokens && prev.outputTokens === raw.outputTokens
+            && prev.contextLen === raw.contextLen && prev.watts === raw.watts && prev.tokPerWX10 === tokPerWX10 && prev.exactPass === exactPass
+            && prev.vramUsedMib === raw.vramUsedMib && prev.ramUsedMib === raw.ramUsedMib && prev.wallMs === wall && prev.cpuModel === cpu
+            && prev.hostRamMib === raw.hostRamMib && prev.topology === board && prev.command === said && prev.suiteVersion === suiteVersion
+            && prev.track === track && prev.conditions === conditions;
+        const checkedNow = status === "verified" && (!same || prev.status !== "verified");
+        const nextStatus = !same || checkedNow ? status : prev.status;
         try {
-            // Sent again, the same measurement replaces nothing.
-            const other = prev.decodeSoloX10 !== soloX10 || prev.decodeAggX10 !== aggX10 || prev.prefillX10 !== prefillX10 || prev.ttftMs !== raw.ttftMs || prev.measuredDay !== day;
-            if (vis === VIS_PUBLIC && other) {
+            if (vis === VIS_PUBLIC && !same) {
                 db.insert<BenchPast>({
                     id: `past-${Data.newKey()}`, runId: prev.id, measuredDay: prev.measuredDay, decodeSoloX10: prev.decodeSoloX10,
                     decodeAggX10: prev.decodeAggX10, prefillX10: prev.prefillX10, ttftMs: prev.ttftMs, contextLen: prev.contextLen,
-                    vramUsedMib: prev.vramUsedMib, command: prev.command, notes: prev.notes, replaced: now
+                    vramUsedMib: prev.vramUsedMib, command: prev.command, notes: prev.notes,
+                    status: prev.status, moderationNote: prev.moderationNote, moderatedBy: prev.moderatedBy, moderatedAt: prev.moderatedAt, replaced: now
                 });
             }
             db.from<BenchRun>().filter((it) => it.id === prev.id).update(() => ({
@@ -549,23 +558,25 @@ export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bo
                 exactPass,
                 vramUsedMib: raw.vramUsedMib,
                 ramUsedMib: raw.ramUsedMib,
-                wallMs: raw.wallMs ?? 0, cpuModel: cleanText(raw.cpuModel, 80), hostRamMib: raw.hostRamMib, topology: cleanText(raw.topology, 120),
-                command: command !== "" ? command : prev.command,
+                wallMs: wall, cpuModel: cpu, hostRamMib: raw.hostRamMib, topology: board,
+                command: said,
                 notes: notes !== "" ? notes : prev.notes,
                 submitter: submitter !== "" ? submitter : prev.submitter,
                 submitterAvatar: submitterAvatar !== "" ? submitterAvatar : prev.submitterAvatar,
                 sourceKind: srcKind,
                 sourceLabel: sourceLabelStr !== "" ? sourceLabelStr : prev.sourceLabel,
                 sourceUrl: checked.sourceUrl !== "" ? checked.sourceUrl : prev.sourceUrl,
-                attested: raw.attested || prev.attested,
+                attested: raw.attested || (same && prev.attested),
                 status: nextStatus,
-                moderationNote: autoFlagged ? modNote : prev.moderationNote,
+                moderationNote: same ? prev.moderationNote : modNote,
+                moderatedBy: checkedNow ? "admin" : same ? prev.moderatedBy : "",
+                moderatedAt: checkedNow ? now : same ? prev.moderatedAt : 0,
                 measuredDay: day,
-                updated: now
+                updated: same ? prev.updated : now
             }));
             const refreshed = db.from<BenchRun>().filter((it) => it.id === prev.id).first()!;
             const total = db.from<BenchRun>().filter((it) => it.status !== "removed" && it.visibility === VIS_PUBLIC).count();
-            return { run: refreshed, updated: true, duplicate: true, autoFlagged, totalRuns: total };
+            return { run: refreshed, updated: true, duplicate: true, autoFlagged: autoFlagged && !same, totalRuns: total };
         } catch (e) {
             throw `Could not update existing benchmark run: ${e.message}`;
         }

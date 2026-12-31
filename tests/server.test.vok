@@ -1253,6 +1253,68 @@ test("of two versions of one day the newer one stands for the engine, and no row
         expect(Answers.buildMultiCompare(cat, "qwen4-35b-a3b", CARD, "", "").selectedEngines[0].version).toBe("0.6.7");
     } finally { cleanupDb(dbPath); }
 });
+test("new values or another setup in the place of a verified run are unverified, and the same run sent again changes nothing", () => {
+    const { ctx, dbPath } = freshContext("replaced-check");
+    try {
+        const send = (agg: f64, watts: i64 = 300, command: string = "vok serve m --slots 32", attested: bool = true): BenchRun => Store.submit(ctx.db, {
+            modelName: "Qwen4-35B-A3B", modelHfRepo: "", engineName: "Vok", engineVersion: "v1", quant: "NVFP4", kvFormat: "Q8", draftMethod: "none",
+            os: "Linux", osVersion: "", backend: "CUDA", gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 4080", gpuArch: "", gpuCount: 1, vramPerGpuMib: 16376, cpuModel: "EPYC 9474F",
+            hostRamMib: 0, topology: "", workload: "parallel-4x", suiteVersion: "suite-v1", conditions: undefined, promptTokens: 64, cachedTokens: 0, outputTokens: 256,
+            contextLen: 32768, slots: 4, decodeSolo: agg / 4.0, decodeAgg: agg, prefillTps: 0.0, ttftMs: 60, watts, tokPerW: 0.0, exactPass: 1, vramUsedMib: 0, ramUsedMib: 0,
+            wallMs: 3000, command, notes: "", submitter: "@a", submitterId: "github:@a", submitterAvatar: "", sourceKind: "cli",
+            sourceLabel: "CLI", sourceUrl: "", attested, measuredDay: "2026-12-20", verified: false
+        }, sys.time(), false)!.run;
+        const check = (id: string): BenchRun => {
+            void(Store.moderateRun(ctx.db, id, "verify", "The log is right.", "@lead", 1798700000000)!);
+            return ctx.db.from<BenchRun>().filter((it) => it.id === id).first()!;
+        };
+        const seen = check(send(800.0).id);
+        expect(`${seen.status} ${seen.moderatedBy}`).toBe("verified @lead");
+        // The same run again: the check, its words and the time stay, and there is no earlier measurement.
+        expect(JSON.stringify(send(800.0))).toBe(JSON.stringify(seen));
+        expect(Catalog.pastOf(ctx.db, seen.id).length).toBe(0);
+        // A new value, one measured value beside the speed, and another command each lose it; the page keeps who checked what.
+        const history = (): string => { const old = Catalog.pastOf(ctx.db, seen.id)[0]; return `${old.decodeAggX10} ${old.status} ${old.moderatedBy} ${old.moderatedAt} ${old.moderationNote}`; };
+        const fresh = send(850.0, 300, "vok serve m --slots 32", false);
+        expect(`${fresh.id === seen.id} ${fresh.status} ${fresh.moderatedBy}|${fresh.moderationNote}|${fresh.moderatedAt} ${fresh.attested}`).toBe("true unverified ||0 false");
+        expect(history()).toBe("8000 verified @lead 1798700000000 The log is right.");
+        expect(string(ctx.answer(Request("GET", `/runs/${seen.id}`, [], b"")).body)).toContain("vok serve m --slots 32 · verified");
+        void(check(seen.id)); expect(send(850.0, 310).status).toBe("unverified"); expect(history()).toContain("8500 verified @lead");
+        void(check(seen.id)); expect(send(850.0, 310, "vok serve m --slots 32 --rows 512").status).toBe("unverified");
+        expect(Catalog.pastOf(ctx.db, seen.id).length).toBe(3);
+        // A flag stays when the same run comes again.
+        ctx.db.from<BenchRun>().filter((it) => it.id === seen.id).update(() => ({ status: "flagged" }));
+        expect(send(850.0, 310, "vok serve m --slots 32 --rows 512").status).toBe("flagged");
+    } finally { cleanupDb(dbPath); }
+});
+test("a verified run stands for its setup before a faster unverified one, in the ranking and as a line", () => {
+    const { ctx, dbPath } = freshContext("verified-first");
+    try {
+        const send = (users: i64, agg: f64, who: string, verified: bool, draft: string = "none"): BenchRun => Store.submit(ctx.db, {
+            modelName: "Qwen4-35B-A3B", modelHfRepo: "", engineName: "seppia", engineVersion: "0.8.6", quant: "UD-IQ4_XS", kvFormat: "FP8", draftMethod: draft,
+            os: "Linux", osVersion: "", backend: "CUDA", gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 4080", gpuArch: "", gpuCount: 1, vramPerGpuMib: 16376, cpuModel: "EPYC 9474F",
+            hostRamMib: 0, topology: "", workload: `parallel-${users}x`, suiteVersion: "suite-v1", conditions: undefined, promptTokens: 64, cachedTokens: 0, outputTokens: 256,
+            contextLen: 32768, slots: users, decodeSolo: agg / f64(users), decodeAgg: agg, prefillTps: 0.0, ttftMs: 60, watts: 0, tokPerW: 0.0, exactPass: 1, vramUsedMib: 0, ramUsedMib: 0,
+            wallMs: 3000, command: "seppia serve m", notes: "", submitter: who, submitterId: `github:${who}`, submitterAvatar: "", sourceKind: "cli",
+            sourceLabel: "CLI", sourceUrl: "", attested: true, measuredDay: "2026-12-29", verified
+        }, sys.time(), verified)!.run;
+        const pair = { ...Catalog.entityFilter("gpu", "nvidia-geforce-rtx-4080"), model: "qwen4-35b-a3b" };
+        const now = (): Catalog.Catalog => Catalog.loadCatalog(tableCtx(ctx))!;
+        const line = (): Vec<string> => Answers.shown(tableCtx(ctx), now(), pair, "/llm", "").curves!.charts[0].lines.filter(each => each.engine === "seppia").map(each => each.dots.map(dot => `${dot.value}`).join(" "));
+        const four = send(4, 1000.0, "@lab", true); const eight = send(8, 1450.0, "@lab", true);
+        const again = send(4, 1016.0, "@a", false); send(8, 1500.0, "@a", false);
+        const first = (users: i64): Ranking.Entry => boardsFor(now(), pair).boards.find(b => b.users === users)!.entries.find(e => e.view.engine.slug === "seppia")!;
+        expect(`${first(4).view.run.id} ${first(8).view.run.id}`).toBe(`${four.id} ${eight.id}`);
+        // The other run is not lost: it opens under the verified one.
+        expect(first(4).otherRuns.map(v => v.run.id)).toEqual([again.id]);
+        expect(line()).toEqual(["10000 14500"]);
+        // A wider series stays one whole line, and another setup is no repeat.
+        send(16, 1900.0, "@a", false);
+        expect(line()).toEqual(["10160 15000 19000"]);
+        const other = send(4, 1200.0, "@a", false, "DFlash 2");
+        expect(first(4).view.run.id).toBe(other.id);
+    } finally { cleanupDb(dbPath); }
+});
 test("a series on a server of other slots stays among the current runs beside the newer one", () => {
     const { ctx, dbPath } = freshContext("beside");
     try {
