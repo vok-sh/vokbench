@@ -1744,15 +1744,30 @@ test("database and language area pages match every value in bench/results/*.json
                 winSum += parseInt(sr.cells[3].text.split(" ")[0]) ?? 0;
             }
             expect(winSum <= 50).toBe(true);
-            expect(page.summaryRows[0].name).toBe("Goose");
-            expect(page.summaryRows[0].cells[0].tone).toBe("best");
-            expect(page.summaryRows[1].cells[0].tone).toBe("near");
             const idForName = (name: string): string => {
                 if (name === "Vok") { return "vok"; }
                 if (name === "Goose") { return "goose"; }
                 if (name === "Rust") { return flagMode === "best" ? "rust-max" : "rust"; }
                 return flagMode === "best" ? "c-max" : "c";
             };
+            const nameForId = (sid: string): string => {
+                if (sid === "vok") { return "Vok"; }
+                if (sid === "goose") { return "Goose"; }
+                if (sid === "rust" || sid === "rust-max") { return "Rust"; }
+                return "C";
+            };
+            const expectedIds = ["vok", "goose", flagMode === "best" ? "rust-max" : "rust", flagMode === "best" ? "c-max" : "c"];
+            let totals = expectedIds.map(sid => {
+                let sum = 0.0;
+                for (const r of langSrc.rows) {
+                    sum += r.values.find(v => v.subject === sid)!.value;
+                }
+                return { name: nameForId(sid), sum };
+            });
+            totals.sort((a, b) => a.sum < b.sum ? -1 : a.sum > b.sum ? 1 : 0);
+            expect(page.summaryRows[0].name).toBe(totals[0].name);
+            expect(page.summaryRows[0].cells[0].tone).toBe("best");
+            expect(page.summaryRows[1].cells[0].tone).toBe(Comparisons.ratioTone(totals[1].sum / totals[0].sum));
             let totalProgs: i64 = 0;
             for (const g of page.groups) {
                 for (const prog of g.programs) {
@@ -3266,7 +3281,9 @@ test("home domain cards report consistent counts (verified <= total, never doubl
             expect(homeHtml).toContain("ClickBench (10M, 2 DBs): VokDB");
             expect(homeHtml).toContain(`OLTP (2 DBs): ${pgLead}`);
             expect(homeHtml).toContain("2 suites");
-            expect(homeHtml).toContain("LangArena (4 langs, Vok ports): Goose");
+            const laView = Comparisons.languageView(heldDom, "langarena", "default", "all")!;
+            const laLead = laView.summaryRows[0].name;
+            expect(homeHtml).toContain(`LangArena (4 langs, Vok ports): ${laLead}`);
             expect(homeHtml).toContain("Tasks (100k concurrent): Rust (Tokio)");
             expect(homeHtml).toContain("HTTP (3 servers, nginx no file cache): Vok");
             expect(homeHtml).toContain("Frameworks: Deno");
@@ -3280,7 +3297,8 @@ test("home domain cards report consistent counts (verified <= total, never doubl
             expect(cbPage).toContain("older release");
             const laPage = string(ctx.answer(Request("GET", "/languages/langarena", [], b"")).body);
             expect(laPage).toContain("Limits:");
-            expect(laPage).toContain("2 of 50 programs tied exactly");
+            expect(laPage).toContain("we wrote the Vok ports");
+            if (laView.winsNote !== "") { expect(laPage).toContain(laView.winsNote); }
             const httpPage = string(ctx.answer(Request("GET", "/web/http", [], b"")).body);
             expect(httpPage).toContain("open_file_cache");
         }

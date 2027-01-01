@@ -15,7 +15,7 @@ import {Cache} from "@vok/app";
 import * as Table from "@vok/app/table";
 import {EVEN} from "./schema.vok";
 import {SNAPSHOT_TTL_MS, errJson, lazyCache, noStoreJson, openCache, runtimeFor} from "./api_util.vok";
-import {EntityRow, Facet} from "./catalog_query.vok";
+import {EntityRow, Facet, catalogDataVersion} from "./catalog_query.vok";
 import * as Records from "./records.vok";
 
 export const VIDEO_SUITE = "ai/video";
@@ -354,14 +354,16 @@ function buildDataset(context: Table.Context): VideoDataset {
     };
 }
 
-/** Loads the newest public `ai/video` dataset from `BenchRecord`, cached per runtime catalog version. */
+/** Loads the newest public `ai/video` dataset from `BenchRecord`, cached per runtime and DB data version. */
 export function loadDataset(context: Table.Context): VideoDataset {
     let cacheKey = "";
     let ver: i64 = 0;
     try {
         const rt = runtimeFor(context);
+        const dataVer = catalogDataVersion(rt, context);
+        if (dataVer === undefined) { return buildDataset(context); }
         cacheKey = `${rt.id}|video`;
-        ver = rt.catalogVersion.load();
+        ver = dataVer!;
     } catch {
         return buildDataset(context);
     }

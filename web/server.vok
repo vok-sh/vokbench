@@ -131,7 +131,7 @@ function embeddedStaticMount(origin: string, dataDir: string, authCfg: AuthConfi
                     const ctx = context();
                     try {
                         const rt = runtimeFor(ctx);
-                        if (!throttle(rt, request, "clip-upload", 300, 3600000)) {
+                        if (!throttle(rt, request, "clip-upload", 300, 1200)) {
                             return exchange.send(finishUploadReply(Response(
                                 Http.STATUS_TOO_MANY_REQUESTS,
                                 [Http.Header("retry-after", "60"), Http.Header("content-type", "application/json; charset=utf-8")],
