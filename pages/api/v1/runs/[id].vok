@@ -2,10 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import * as Http from "vok/http";
+import * as JsonMod from "vok/json";
 import * as Pages from "@vok/app/pages";
+import * as Auth from "../../../../web/auth.vok";
 import * as Catalog from "../../../../web/catalog_query.vok";
+import * as Store from "../../../../web/store.vok";
 import * as Visibility from "../../../../web/visibility.vok";
-import {noStoreJson, errJson} from "../../../../web/api_util.vok";
+import {BenchRun, VIS_PUBLIC} from "../../../../web/schema.vok";
+import {MAX_BODY_BYTES, runtimeFor, noStoreJson, errJson, invalidateCatalog} from "../../../../web/api_util.vok";
 
 export function GET(props: Pages.Props): Http.Response {
     try {
@@ -15,5 +19,51 @@ export function GET(props: Pages.Props): Http.Response {
         return noStoreJson(Catalog.runWire(view!));
     } catch (r) {
         return errJson(Http.STATUS_INTERNAL_ERROR, r.message);
+    }
+}
+
+export function PATCH(props: Pages.Props): Http.Response {
+    try {
+        const rt = runtimeFor(props.context);
+        const user = Auth.resolveContextUser(props.context, rt.auth);
+        const admin = Auth.isAdmin(rt.auth, props.request, user);
+        if (user === undefined && !admin) {
+            return errJson(Http.STATUS_UNAUTHORIZED, "Sign in or pass a personal token to correct run notes.");
+        }
+        const viewer = Visibility.viewerOf(props.context, props.request);
+        const runId = props.params.get("id");
+        const db = props.context.scoped!.trusted();
+        const found = db.from<BenchRun>().filter((it) => it.id === runId).first();
+        if (found === undefined || found!.status === "removed" || (found!.visibility !== VIS_PUBLIC && !viewer.maker && !admin)) {
+            return errJson(Http.STATUS_NOT_FOUND, "Benchmark run not found.");
+        }
+        if (!Store.canEditRunNotes(found!, user, admin)) {
+            return errJson(Http.STATUS_FORBIDDEN, "Only the submitter or an administrator can correct run notes.");
+        }
+        if (props.request.body.length > MAX_BODY_BYTES) {
+            return errJson(Http.STATUS_CONTENT_TOO_LARGE, "Payload too large.");
+        }
+        const parsed = JsonMod.parse(string(props.request.body)).maybe();
+        if (parsed === undefined || !parsed!.isObject()) {
+            return errJson(Http.STATUS_BAD_REQUEST, "Expected a JSON object with a notes field.");
+        }
+        const keys = parsed!.keys();
+        if (keys.length === 0 || !keys.includes("notes")) {
+            return errJson(Http.STATUS_BAD_REQUEST, "Missing notes field.");
+        }
+        for (const k of keys) {
+            if (k !== "notes") {
+                return errJson(Http.STATUS_BAD_REQUEST, `Field "${k}" cannot be changed; only notes may be corrected.`);
+            }
+        }
+        const notesVal = parsed!.field("notes");
+        if (notesVal.kind !== "string") {
+            return errJson(Http.STATUS_BAD_REQUEST, "notes must be a string.");
+        }
+        const updated = Store.correctRunNotes(db, runId, notesVal.text(), sys.time());
+        invalidateCatalog(props.context);
+        return noStoreJson({ ok: true, id: updated.id, notes: updated.notes, notes_corrected_at: updated.notesCorrectedAt });
+    } catch (why: string) {
+        return errJson(Http.STATUS_BAD_REQUEST, why);
     }
 }

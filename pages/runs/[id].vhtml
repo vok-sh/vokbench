@@ -31,6 +31,7 @@ export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
 let flagReason = "impossible-speed";
 let flagDetail = "";
 let modNote = "";
+let editNotes = "";
 let banner = "";
 let bannerKind = "note";
 
@@ -82,6 +83,26 @@ function moderateRun(action: string): void {
             : (action === "publish" ? "Run published to public leaderboard."
             : (action === "unpublish" ? "Run set to private."
             : (action === "remove" ? "Run removed." : "Run restored."))))));
+        bannerKind = "note";
+    } catch (why) {
+        banner = why;
+        bannerKind = "warning";
+    }
+}
+
+function saveNotes(): void {
+    let found: Option<BenchRun> = undefined;
+    try { found = Visibility.readableRunById(context, viewer, runId, isAdmin); } catch { found = undefined; }
+    if (found === undefined || !Store.canEditRunNotes(found!, user, isAdmin)) {
+        banner = "Only the submitter or an administrator can correct run notes.";
+        bannerKind = "warning";
+        return;
+    }
+    try {
+        const updated = Store.correctRunNotes(context.scoped!.trusted(), runId, editNotes, sys.time());
+        invalidateCatalog(context);
+        editNotes = updated.notes;
+        banner = "Run notes updated.";
         bannerKind = "note";
     } catch (why) {
         banner = why;
@@ -189,6 +210,7 @@ const varianceNote = r !== undefined ? extractVarianceNote(r!.notes) : "";
 const clientCmd = v !== undefined ? clientReproCommand(v!) : "";
 const primarySourceLabel = r !== undefined ? (r!.submitter !== "" ? r!.submitter : displaySourceText(r!)) : "";
 const hasHostHw = r !== undefined && (r!.cpuModel !== "" || r!.hostRamMib > 0);
+const canEditNotes = r !== undefined && Store.canEditRunNotes(r!, user, isAdmin);
 </script>
 
 <title>{v !== undefined ? `${v!.engine.name} · ${v!.model.name} · VokBench` : "Benchmark run not found · VokBench"}</title>
@@ -367,6 +389,17 @@ const hasHostHw = r !== undefined && (r!.cpuModel !== "" || r!.hostRamMib > 0);
                 <div class="ui-code"><div class="bar"><span>sh</span><button type="button" class="copy" data-copy="code">Copy</button></div><pre><code>{clientCmd}</code></pre></div>
             </div>
             <p if={r!.notes !== ""} class="b-notes"><strong>Run notes:</strong>{" " + r!.notes}</p>
+            <p if={r!.notesCorrectedAt !== ""} class="muted small">{"Notes corrected " + r!.notesCorrectedAt}</p>
+            <details if={canEditNotes} class="b-flag-fold">
+                <summary>Edit run notes</summary>
+                <form onsubmit={saveNotes()} class="b-form b-flag-form">
+                    <p class="hint">Correct host or setup wording without changing measured figures, versions, hardware fields, or the raw submitted document.</p>
+                    <label>Run notes
+                        <textarea value={editNotes} rows="3" maxlength="600" placeholder={r!.notes !== "" ? r!.notes : "Host, driver, or setup notes"}></textarea>
+                    </label>
+                    <div><button class="ui-button pri sm" type="submit">Save notes</button></div>
+                </form>
+            </details>
             <p if={r!.moderationNote !== ""} class="muted small"><strong>Moderation note:</strong> {r!.moderationNote}</p>
         </div>
     </section>
