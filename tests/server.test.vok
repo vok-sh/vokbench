@@ -44,6 +44,8 @@ import * as Auth from "../web/auth.vok";
 import * as ApiUtil from "../web/api_util.vok";
 import * as WebServer from "../web/server.vok";
 import * as Guides from "../web/guides.vok";
+import * as Og from "../web/og.vok";
+import * as Domains from "../web/domains.vok";
 import { builtinModelSlugs } from "../web/seed.vok";
 
 function freshContext(tag: string, importFile: string = "", origin: string = "http://127.0.0.1:18810"): { ctx: WebServer.BenchApp; dbPath: string; } {
@@ -3685,5 +3687,110 @@ test("First-look polish: GitHub header link, OG metadata & 1200x630 PNG cards, /
         expect(llmsBody).toContain("## Current Figures");
         expect(llmsBody).toContain("## Guides");
         expect(llmsBody).toContain("/api/v1/runs");
+    } finally { cleanupDb(dbPath); }
+});
+
+test("OG bundled fonts are strictly upright Pretendard and JetBrains Mono", () => {
+    const checks = Og.ogFontChecks();
+    expect(checks.length).toBe(4);
+    for (const c of checks) {
+        expect(`${c.name} upright=${c.upright}`).toBe(`${c.name} upright=true`);
+        expect(`${c.name} loaded=${c.loaded}`).toBe(`${c.name} loaded=true`);
+    }
+});
+
+test("OG home and model cards render 32-user newest-engine bar charts without cut words or double brackets", () => {
+    const { ctx, dbPath } = freshContext("og-bars");
+    try {
+        const home = Og.buildHomeCardSpec(ctx.app.context());
+        expect(home.bars.length >= 2).toBe(true);
+        expect(home.subtitle).toContain("tokens/s, higher is faster");
+        expect(home.footer).toContain("Measured by us: the makers of Vok");
+        expect(home.footer.includes("2026-") || home.footer.includes("2027-")).toBe(true);
+        expect(home.title.includes("...")).toBe(false);
+        expect(home.subtitle.includes("...")).toBe(false);
+        expect(home.footer.includes("...")).toBe(false);
+        for (let i = 0; i < home.bars.length; i += 1) {
+            expect(home.bars[i].engine !== "").toBe(true);
+            expect(home.bars[i].version !== "").toBe(true);
+            if (i > 0) { expect(home.bars[i - 1].value >= home.bars[i].value).toBe(true); }
+        }
+        const homePng = Og.renderCardPng(home);
+        expect(i64(homePng.readU32BE(16))).toBe(1200);
+        expect(i64(homePng.readU32BE(20))).toBe(630);
+
+        const modelSpec = Og.buildEntityCardSpec(ctx.app.context(), "model", "qwen4-35b-a3b");
+        expect(modelSpec !== undefined).toBe(true);
+        expect(modelSpec!.bars.length >= 2).toBe(true);
+        expect(modelSpec!.subtitle).toContain("tokens/s, higher is faster");
+        expect(modelSpec!.footer).toContain("Measured by us: the makers of Vok");
+        for (let i = 0; i < modelSpec!.bars.length; i += 1) {
+            expect(modelSpec!.bars[i].version !== "").toBe(true);
+            if (i > 0) { expect(modelSpec!.bars[i - 1].value >= modelSpec!.bars[i].value).toBe(true); }
+        }
+
+        // Domain overview cards include engine versions and never contain double brackets.
+        const cat = Catalog.loadCatalog(ctx.app.context());
+        const summaries = Domains.domainSummaries(ctx.app.context(), cat);
+        expect(summaries.length > 0).toBe(true);
+        for (const d of summaries) {
+            expect(d.headline.includes("((")).toBe(false);
+            expect(d.headline.includes("))")).toBe(false);
+            expect(d.secondLine.includes("((")).toBe(false);
+            expect(d.secondLine.includes("))")).toBe(false);
+        }
+    } finally { cleanupDb(dbPath); }
+});
+
+test("newest release rule prefers later Basalt 0.12.0 over earlier Basalt main 2026-12 and names versions everywhere", () => {
+    const { ctx, dbPath } = freshContext("newest-basalt");
+    try {
+        const now = sys.time();
+        const add = (engine: string, version: string, day: string, agg: f64, slots: i64, wl: string): BenchRun => Store.submit(ctx.db, {
+            modelName: "Qwen4-35B-A3B", modelHfRepo: "", engineName: engine, engineVersion: version,
+            quant: "NVFP4", kvFormat: "fp8", draftMethod: "none", os: "Linux", osVersion: "", backend: "CUDA",
+            gpuVendor: "NVIDIA", gpuModel: "NVIDIA GeForce RTX 5090", gpuArch: "sm_120",
+            gpuCount: 1, vramPerGpuMib: 32768, cpuModel: "Ryzen 9 9950X", hostRamMib: 65536, topology: "single-gpu",
+            workload: wl, suiteVersion: "v1", promptTokens: 512, cachedTokens: 0, outputTokens: 256,
+            contextLen: 8192, slots, decodeSolo: slots > 1 ? agg / f64(slots) : agg, decodeAgg: agg, prefillTps: 1000.0, ttftMs: 40,
+            watts: 350, tokPerW: agg / 350.0, exactPass: 1, vramUsedMib: 22000, ramUsedMib: 4000, wallMs: 5000,
+            command: "vok bench", notes: "",
+            submitter: "@vok", submitterId: "github:vok", submitterAvatar: "",
+            sourceKind: "internal", sourceLabel: "Measured by us", sourceUrl: "",
+            attested: true, measuredDay: day, verified: true, visibility: "public", track: "suite", conditions: ""
+        }, now, true)!.run;
+
+        const basaltMain = add("Basalt", "main 65d4735", "2026-12-23", 3250.0, 32, "parallel-32x");
+        const basalt012 = add("Basalt", "0.12.0", "2026-12-30", 2908.0, 32, "parallel-32x");
+        const vok067 = add("Vok", "0.6.7", "2026-12-30", 3413.0, 32, "parallel-32x");
+
+        // Core rule in web/computers.vok: later Basalt 0.12.0 beats earlier Basalt main 65d4735.
+        expect(Computers.newerVersion(basalt012, basaltMain)).toBe(true);
+        expect(Computers.newerVersion(basaltMain, basalt012)).toBe(false);
+        expect(vok067.engineVersion).toBe("0.6.7");
+
+        // Verify Ranking.boards, Answers.buildHeadline, and Og.buildEntityCardSpec all compare 0.12.0, never main.
+        const cat = Catalog.loadCatalog(ctx.app.context());
+        const f: Catalog.Filter = { ...Catalog.entityFilter("", ""), model: "qwen4-35b-a3b", gpu: "nvidia-geforce-rtx-5090" };
+        const latest = Catalog.filterRuns(cat, f);
+        const allPool = Catalog.filterRunsUnsorted(cat, { ...f, allVersions: true });
+        const computed = Ranking.boards(cat, f, latest, allPool);
+        const b32 = computed.boards.find(b => b.measure === "all" && b.users === 32 && b.workloadId === "parallel-32x");
+        expect(b32 !== undefined).toBe(true);
+        const basaltEntry = b32!.entries.find(e => e.view.engine.slug === "basalt");
+        expect(basaltEntry !== undefined).toBe(true);
+        expect(basaltEntry!.view.run.engineVersion).toBe("0.12.0");
+
+        const hl = Answers.buildHeadline(cat, f, false);
+        expect(hl !== undefined && hl!.many !== undefined).toBe(true);
+        expect(hl!.many!.margin).toContain("Basalt 0.12.0");
+        expect(hl!.many!.margin.includes("main")).toBe(false);
+        expect(hl!.many!.margin.includes("((") || hl!.many!.margin.includes("))")).toBe(false);
+
+        const modelCard = Og.buildEntityCardSpec(ctx.app.context(), "model", "qwen4-35b-a3b");
+        expect(modelCard !== undefined).toBe(true);
+        const basaltBar = modelCard!.bars.find(b => b.engine === "Basalt");
+        expect(basaltBar !== undefined).toBe(true);
+        expect(basaltBar!.version).toBe("0.12.0");
     } finally { cleanupDb(dbPath); }
 });
