@@ -7,6 +7,10 @@
 
 **VokBench** ([bench.vok.sh](https://bench.vok.sh)) answers which LLM engine, language, database or agent to choose, from measurements that anybody can repeat. The makers of [Vok](https://github.com/vok-sh/vok) run it, and Vok is one of the products on it.
 
+[Live Leaderboard (bench.vok.sh)](https://bench.vok.sh/llm) · [Submit your GPU run](https://bench.vok.sh/submit)
+
+[![VokBench LLM scaling leaderboard on RTX 5090](docs/images/vokbench-llm.png)](https://bench.vok.sh/llm?model=qwen4-35b-a3b&gpu=nvidia-geforce-rtx-5090)
+
 The site is one program, written in Vok.
 
 ## What is on it
