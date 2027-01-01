@@ -44,6 +44,7 @@ import * as Auth from "../web/auth.vok";
 import * as ApiUtil from "../web/api_util.vok";
 import * as WebServer from "../web/server.vok";
 import * as Guides from "../web/guides.vok";
+import { builtinModelSlugs } from "../web/seed.vok";
 
 function freshContext(tag: string, importFile: string = "", origin: string = "http://127.0.0.1:18810"): { ctx: WebServer.BenchApp; dbPath: string; } {
     const dbPath = `${sys.temporaryDir()!.temporaryPath()!}/vokbench-test-${tag}-${sys.time()}.db`;
@@ -3454,7 +3455,8 @@ test("guides: each file of guides/ is a page, on the pages of its model and GPUs
         // Every model and GPU that a guide names is in the catalogue; a key that is not fails here, not on the page.
         const cat = Catalog.loadCatalog(tableCtx(ctx))!;
         const keys = (kind: string): Vec<string> => Catalog.entityIndex(cat, kind).map(row => row.key);
-        expect(Guides.problems(keys("model"), keys("gpu"))).toEqual([]);
+        // A declared model counts before the seed has a run of it: its runs arrive through the site.
+        expect(Guides.problems([...keys("model"), ...builtinModelSlugs()], keys("gpu"))).toEqual([]);
         expect(Guides.problems([], keys("gpu")).some(p => p.includes("no model qwen4-35b-a3b"))).toBe(true);
         expect(Guides.problems(keys("model"), []).some(p => p.includes("no GPU nvidia-geforce-rtx-5090"))).toBe(true);
         // Front matter: a guide without a date or any key, or with a clip without a poster, names what is missing.
