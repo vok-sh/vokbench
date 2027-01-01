@@ -169,7 +169,7 @@ Some of these share an engine: Unsloth and LM Studio build on llama.cpp, and LM 
 Full compatibility list is in the [Vok README](https://github.com/vok-sh/vok#readme) and public runs are on [VokBench](/llm):
 
 - **RTX 40 (NVIDIA):** RTX 4090 is measured on [VokBench](/gpus/nvidia-geforce-rtx-4090); RTX 4060 Laptop is measured internally (no current public run); RTX 4070 Ti SUPER and RTX 4080 are in our daily use (no public run); RTX 4060 and RTX 4070 are untested.
-- **Other NVIDIA:** RTX 5090, RTX PRO 6000 and H100 are measured on [VokBench](/llm); RTX 3090 is in our daily use (no public run yet); RTX 5080 and GTX 1080 Ti are user-reported on VokBench; RTX 5060 Ti, RTX 3080 Ti, RTX 3060, A10 and DGX Spark are user-reported elsewhere; RTX 5070, RTX 3070, RTX 20, A100 and H200 are untested.
+- **Other NVIDIA:** RTX 5090, RTX PRO 6000 and H100 are measured on [VokBench](/llm); RTX 3090 is measured in the table below (no public run yet); RTX 5080 and GTX 1080 Ti are user-reported on VokBench; RTX 5060 Ti, RTX 3080 Ti, RTX 3060, A10 and DGX Spark are user-reported elsewhere; RTX 5070, RTX 3070, RTX 20, A100 and H200 are untested.
 - **AMD:** Strix Halo is measured on [VokBench](/llm); RX 9070 XT and RX 6800 are user-reported on [VokBench](/llm); **RX 7000 (including RX 7900 XTX), RX 9070 and MI300X are untested.** AMD requires ROCm on Linux or the HIP SDK on Windows.
 - **Mac (Apple silicon):** M5 Pro is measured internally (no current public run) and M4 Pro is user-reported elsewhere. **No public Mac run exists on VokBench yet**, and **M1–M3 and all other M4/M5 chips are untested.** Intel Macs use the CPU only.
 - **Not yet:** Intel Arc ([follow the issue](https://github.com/vok-sh/vok/issues/14)) and Windows on ARM. Alpine Linux uses the CPU only.
@@ -261,20 +261,24 @@ The first column is the normal command for a 24 GB card. The other two are the s
 
 Same model (`Qwen4-35B-A3B`), same suite, measured across three consumer GPUs at 1, 4, 8, 16 and 32 concurrent users.
 
-**Where Vok loses first:** <!-- TODO: fill from b4-4090-result.md — state first every card and concurrency where another engine beats Vok or is within 10% -->
+**Where Vok loses:** seppia is faster for 1, 8 and 16 users on the RTX 4090, and for 1 to 16 users on the RTX 3090. Basalt is faster for 1 to 4 users on the RTX 5090. Vok is ahead at 32 users on the RTX 4090 (14%) and RTX 3090 (7%), and at 4 users on the RTX 4090 (6%).
+
+**RTX 5090, a second comparison on the evening of January 1:** on another rented card, with long sampled answers (temperature 0.6, up to 1,024 tokens) and the engines run in turn, a newer Vok development build and Basalt 0.12.0 were level at 32 users (3,416 and 3,423). Basalt was ahead at every other count: 827 to 768 for 1 user, 1,484 to 988 for 4, 2,030 to 1,452 for 8, 2,946 to 2,400 for 16, 3,361 to 3,210 for 64 and 3,317 to 3,220 for 128. So the small Vok leads for 16 users in the table below depend on the prompts.
+
+One user is the chat test. Each RTX 3090 and RTX 4090 number is the median of three rounds on a rented card on January 1, 2027; these rounds are not on VokBench yet, so they have no run link. Basalt does not start on these two cards, and vLLM ran out of memory.
 
 | Card | Users | Vok | Fastest other engine | Other engines measured |
 | --- | ---: | ---: | ---: | --- |
-| RTX 3090 | 1 | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> |
-| RTX 3090 | 4 | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> |
-| RTX 3090 | 8 | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> |
-| RTX 3090 | 16 | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> |
-| RTX 3090 | 32 | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> |
-| RTX 4090 | 1 | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> |
-| RTX 4090 | 4 | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> |
-| RTX 4090 | 8 | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> |
-| RTX 4090 | 16 | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> |
-| RTX 4090 | 32 | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> |
+| RTX 3090 | 1 | 250 | seppia 0.8.7: **310** | llama.cpp: 132 |
+| RTX 3090 | 4 | 432 | seppia 0.8.7: **475** | llama.cpp: 247 |
+| RTX 3090 | 8 | 584 | seppia 0.8.7: **726** | llama.cpp: 340 |
+| RTX 3090 | 16 | 756 | seppia 0.8.7: **993** | llama.cpp: 443 |
+| RTX 3090 | 32 | **1,347** | seppia 0.8.7: 1,260 | llama.cpp: 514 |
+| RTX 4090 | 1 | 307 | seppia 0.8.7: **411** | llama.cpp: 156 |
+| RTX 4090 | 4 | **602** | seppia 0.8.7: 567 | llama.cpp: 293 |
+| RTX 4090 | 8 | 791 | seppia 0.8.7: **928** | llama.cpp: 420 |
+| RTX 4090 | 16 | 1,230 | seppia 0.8.7: **1,270** | llama.cpp: 520 |
+| RTX 4090 | 32 | **1,849** | seppia 0.8.7: 1,620 | llama.cpp: 609 |
 | RTX 5090 | 1 | [601](/runs/run-01a2cf1c5a2ac6ace97e) | Basalt 0.12.0: [**613**](/runs/run-01a2cf1606772a7abb1b) | seppia 0.8.6: [535](/runs/lab-q4-5090-20261229-seppia-solo-conv) · Strata 0.2.39: [440](/runs/lab-q4-5090-20261223-strata-solo-conv) |
 | RTX 5090 | 4 | [1,122](/runs/run-01a2cf1c5a335658603a) | Basalt 0.12.0: [**1,178**](/runs/run-01a2cf160681241611bd) | seppia 0.8.6: [1,009](/runs/lab-q4-5090-20261229-seppia-parallel-4x) · Strata 0.2.39: [570](/runs/lab-q4-5090-20261223-strata-parallel-4x) |
 | RTX 5090 | 8 | [**1,645**](/runs/run-01a2cf1c5a35b93ad5c1) | Basalt 0.12.0: [**1,677**](/runs/run-01a2cf160682b4a23145) | seppia 0.8.6: [1,455](/runs/lab-q4-5090-20261229-seppia-parallel-8x) · Strata 0.2.39: [676](/runs/lab-q4-5090-20261223-strata-parallel-8x) |
@@ -285,11 +289,10 @@ Same model (`Qwen4-35B-A3B`), same suite, measured across three consumer GPUs at
 
 | Engine | Version | Quantization | Drafter | Full command |
 | --- | --- | --- | --- | --- |
-| Vok | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> |
+| Vok | 0.6.8 pre-release (RTX 4090 and RTX 3090 with 1 to 16 users: `e254958de2`; RTX 3090 with 32 users: `2411436d39`) | NVFP4 (`Qwen4-35B-A3B-Vok-NV4`) | DFlash 2 (RTX 3090 with 32 users: off) | `vok serve vok-sh/Qwen4-35B-A3B-Vok-NV4 --slots 32 --context 32768 --kv 4 --no-vision --rows 1024` (RTX 3090 with 32 users: `--rows 512 --drafts 0`) |
 | Basalt | 0.12.0 | NVFP4 (`Qwen4-35B-A3B-NVFP4.basalt`) | DFlash 2 (on) | `bin/basalt serve models/Qwen4-35B-A3B-NVFP4.basalt --kv int8 --max-context 32768 --max-running 32 --ple-io ram` |
-| seppia | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> |
-| llama.cpp | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> |
-| Strata | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> |
+| seppia | 0.8.7 | `UD-IQ4_XS` | the faster of two settings in each row: DFlash 2, or none | `seppia serve Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf --quant kv=seal4 --drafter none --ctx 32768 --no-vision --max-batch 32`, or `--quant kv=int8 --drafter hybrid --drafter-path DFLASH2 --max-batch 16` |
+| llama.cpp | b13879 | `UD-IQ4_XS` | none | `llama-server -m Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf --no-mmproj --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU --reasoning off -ngl 99 -fa on -kvu -np 32 -c 65536 -ctk q8_0 -ctv q8_0 -ub 1024` |
 
 ### What other makers report
 
@@ -626,7 +629,7 @@ No. The n-gram table, about 20 billion of them, stays in RAM or on the SSD, and 
 4 bits, in most cases: NVFP4 on RTX 50 cards, `UD-Q4_K_XL` or `UD-IQ4_XS` as GGUF. Go to 8 bits if you have 48 GB or more, and below 3 bits only if nothing else fits.
 
 **Is Vok the fastest engine?**
-For 1 to 4 users on an RTX 5090, no: Basalt 0.12.0 is faster in chat, prose, code and JSON (tying with seppia 0.8.6 in code). At 8 and 32 users, Vok and Basalt 0.12.0 are level (under 2% apart), with Vok 5% ahead at 16 users and quicker to first token at 32 users (103 ms vs 325 ms). <!-- TODO: replace next sentence with RTX 3090 / 4090 verdict from b4-4090-result.md and remove "On the RTX 4090 we have not compared engines." --> On the RTX 4090 we have not compared engines. On Macs and AMD cards we do not have enough public runs to say.
+For 1 to 4 users on an RTX 5090, no: Basalt 0.12.0 is faster in chat, prose, code and JSON (tying with seppia 0.8.6 in code). At 8 and 32 users, Vok and Basalt 0.12.0 are level (under 2% apart), with Vok 5% ahead at 16 users and quicker to first token at 32 users (103 ms vs 325 ms). On the RTX 4090 and RTX 3090, Vok is ahead at 32 users, and seppia for one user. On Macs and AMD cards we do not have enough public runs to say.
 
 **Can I load the Vok package in llama.cpp or vLLM?**
 No. Use GGUF files for llama.cpp, and the Qwen, NVIDIA or RadixArk weights for vLLM and SGLang.
