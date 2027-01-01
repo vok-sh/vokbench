@@ -1191,7 +1191,7 @@ export type RunWire = {
     exact_pass: i64; exact_label: string; vram_used_mib: i64; ram_used_mib: i64; wall_ms: i64;
     /** Why the run has no place in a ranking, or "". */
     not_ranked: string;
-    command: string; notes: string; submitter: string; submitter_avatar: string;
+    command: string; notes: string; notes_corrected_at: string; submitter: string; submitter_avatar: string;
     source_kind: string; source_label: string; source_url: string; attested: bool;
     status: string; status_label: string; visibility: string; flag_count: i64; moderation_note: string;
     measured_day: string; created: i64; updated: i64;
@@ -1216,7 +1216,7 @@ export function runWire(v: RunView): RunWire {
         prefill_tps: f64(r.prefillX10) / 10.0, ttft_ms: r.ttftMs,
         watts: r.watts, tok_per_w: f64(r.tokPerWX10) / 10.0, exact_pass: r.exactPass, exact_label: exactLabel(r.exactPass),
         vram_used_mib: r.vramUsedMib, ram_used_mib: r.ramUsedMib, wall_ms: r.wallMs, not_ranked: v.gap,
-        command: r.command, notes: r.notes, submitter: r.submitter, submitter_avatar: r.submitterAvatar,
+        command: r.command, notes: r.notes, notes_corrected_at: r.notesCorrectedAt, submitter: r.submitter, submitter_avatar: r.submitterAvatar,
         source_kind: r.sourceKind, source_label: srcLbl, source_url: r.sourceUrl, attested: r.attested,
         status: r.status, status_label: statusLabel(r.status), visibility: r.visibility, flag_count: r.flagCount,
         moderation_note: r.moderationNote, measured_day: r.measuredDay, created: r.created, updated: r.updated

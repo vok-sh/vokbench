@@ -18,6 +18,7 @@ import {
     MAX_SLOTS, SEED_VERSION, defaultWorkloadForSlots, testOf, codeOnly, parseConditions, validFlagReason, validSourceKind, validStatus
 } from "./schema.vok";
 import * as Visibility from "./visibility.vok";
+import {User} from "./auth.vok";
 import {drafterSetup, serverSetup} from "./computers.vok";
 import {
     cleanText, cleanCommand, slugify, isoDay,
@@ -298,7 +299,7 @@ function importOneRunRecord(db: Data.Db, r: Json, idx: i64): i64 throws string {
             vramUsedMib: r.field("vram_used_mib").integerOr(0),
             ramUsedMib: r.field("ram_used_mib").integerOr(0),
             wallMs: r.field("wall_ms").integerOr(0), cpuModel: cleanText(r.field("cpu_model").text(), 80), hostRamMib: Math.maxI64(0, r.field("host_ram_mib").integerOr(0)), topology: cleanText(r.field("topology").text(), 120),
-            command, notes: notes === "" ? "Imported benchmark run." : notes,
+            command, notes: notes === "" ? "Imported benchmark run." : notes, rawNotes: "", notesCorrectedAt: "",
             submitter: cleanText(r.field("submitter").text(), 60),
             submitterId: cleanText(r.field("submitter_id").text(), 120),
             submitterAvatar: cleanText(r.field("submitter_avatar").text(), 240),
@@ -582,6 +583,8 @@ export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bo
                 wallMs: wall, cpuModel: cpu, hostRamMib: raw.hostRamMib, topology: board,
                 command: said,
                 notes: notes !== "" ? notes : prev.notes,
+                rawNotes: same ? prev.rawNotes : "",
+                notesCorrectedAt: same ? prev.notesCorrectedAt : "",
                 submitter: submitter !== "" ? submitter : prev.submitter,
                 submitterAvatar: submitterAvatar !== "" ? submitterAvatar : prev.submitterAvatar,
                 sourceKind: srcKind,
@@ -611,7 +614,7 @@ export function submit(db: Data.Db, raw: SubmitInput, now: i64, trustedAdmin: bo
         decodeSoloX10: soloX10, decodeAggX10: aggX10, prefillX10, ttftMs: raw.ttftMs,
         watts: raw.watts, tokPerWX10, exactPass,
         vramUsedMib: raw.vramUsedMib, ramUsedMib: raw.ramUsedMib, wallMs: raw.wallMs ?? 0, cpuModel: cleanText(raw.cpuModel, 80), hostRamMib: raw.hostRamMib, topology: cleanText(raw.topology, 120),
-        command, notes, submitter, submitterId, submitterAvatar,
+        command, notes, rawNotes: "", notesCorrectedAt: "", submitter, submitterId, submitterAvatar,
         sourceKind: srcKind, sourceLabel: sourceLabelStr, sourceUrl: checked.sourceUrl,
         attested: raw.attested, status, flagCount: 0,
         moderationNote: modNote, moderatedBy: trustedAdmin && raw.verified ? "admin" : "",
@@ -743,5 +746,41 @@ export function moderateRun(
         return db.from<BenchRun>().filter((it) => it.id === runId).first()!;
     } catch (e) {
         throw `Moderation failed: ${e.message}`;
+    }
+}
+
+/** True when the signed-in submitter or an administrator may correct the notes text of `r`. */
+export function canEditRunNotes(r: BenchRun, user: Option<User>, admin: bool): bool {
+    if (admin) { return true; }
+    if (user === undefined) { return false; }
+    const u = user!;
+    if (r.submitterId !== "") { return r.submitterId === u.sub; }
+    if (u.login === "") { return false; }
+    const lo = u.login.toLowerCase();
+    const subLo = r.submitter.trim().toLowerCase();
+    return subLo === `@${lo}` || subLo === lo;
+}
+
+/** Corrects only the notes text of a run, keeping its id, place, dedup key, measured figures, and original raw document notes intact. */
+export function correctRunNotes(db: Data.Db, runId: string, rawNotesInput: string, now: i64): BenchRun throws string {
+    let found: Option<BenchRun> = undefined;
+    try {
+        found = db.from<BenchRun>().filter((it) => it.id === runId).first();
+    } catch (e) { throw `Could not load benchmark run: ${e.message}`; }
+    if (found === undefined || found!.status === "removed") {
+        throw "Benchmark run not found.";
+    }
+    const cleaned = cleanText(rawNotesInput, 600);
+    const leak = Visibility.leakViolation(cleaned);
+    if (leak !== "") { throw leak; }
+    const orig = found!.notesCorrectedAt !== "" ? found!.rawNotes : found!.notes;
+    const correctedDay = isoDay(now);
+    try {
+        db.from<BenchRun>().filter((it) => it.id === runId).update(() => ({
+            notes: cleaned, rawNotes: orig, notesCorrectedAt: correctedDay, updated: now
+        }));
+        return db.from<BenchRun>().filter((it) => it.id === runId).first()!;
+    } catch (e) {
+        throw `Could not update run notes: ${e.message}`;
     }
 }

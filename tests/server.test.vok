@@ -3502,3 +3502,96 @@ test("guides: each file of guides/ is a page, on the pages of its model and GPUs
         expect(Http.header(get("/blog/no-such-post").headers, "location") ?? "").toBe("/guides");
     } finally { cleanupDb(dbPath); }
 });
+
+test("PATCH /api/v1/runs/ID lets owner or admin correct notes only, keeps raw document and dedup", () => {
+    const { ctx, dbPath } = freshContext("patch-notes");
+    try {
+        const aliceTok = issueTestUserToken(ctx, "alice", "1001");
+        const aliceCookie = sessionCookieHdr(ctx, "1001", "alice", "Alice Dev");
+        const bobTok = issueTestUserToken(ctx, "bob", "1002");
+        const bobCookie = sessionCookieHdr(ctx, "1002", "bob", "Bob Other");
+        const origNotes = "Host: vast.ai rental: desktop PC, Ryzen 7 9800X3D, driver 610.57.04, 64 GB. Run 3 of 3.";
+        const baseInput: Store.SubmitInput = {
+            modelName: "Qwen4-35B-A3B", modelHfRepo: "Qwen/Qwen4-35B-A3B",
+            engineName: "Vok", engineVersion: "0.6.8", quant: "Q4_K_M", kvFormat: "auto", draftMethod: "none",
+            os: "Linux", osVersion: "Ubuntu 24.04", backend: "CUDA", gpuVendor: "NVIDIA",
+            gpuModel: "NVIDIA GeForce RTX 5090", gpuArch: "Blackwell", gpuCount: 1, vramPerGpuMib: 32607,
+            cpuModel: "AMD Engineering Sample", hostRamMib: 39936, topology: "PCIe 5.0 x16",
+            workload: "solo-code", suiteVersion: "suite-v1", promptTokens: 512, cachedTokens: 0, outputTokens: 256,
+            contextLen: 4096, slots: 1, decodeSolo: 185.0, decodeAgg: 185.0, prefillTps: 1200.0, ttftMs: 42,
+            watts: 350, tokPerW: 0.53, exactPass: 1, vramUsedMib: 21000, ramUsedMib: 3200,
+            command: "vok serve --model qwen4-35b-a3b", notes: origNotes,
+            submitter: "@alice", submitterId: "github:1001", submitterAvatar: "",
+            sourceKind: "cli", sourceLabel: "", sourceUrl: "", attested: true, measuredDay: "2027-01-01", verified: true
+        };
+        const first = Store.submit(ctx.db.trusted(), baseInput, sys.time(), true)!;
+        const runId = first.run.id;
+        const origDedup = first.run.dedupHash;
+
+        const patch = (body: string, hdrs: Vec<Header> = []): Http.Response =>
+            ctx.answer(Request("PATCH", `/api/v1/runs/${runId}`, [Header("content-type", "application/json"), ...hdrs], utf8(body)));
+        const get = (path: string, hdrs: Vec<Header> = []): Http.Response =>
+            ctx.answer(Request("GET", path, hdrs, b""));
+
+        // 1. Signed out -> 401
+        expect(patch(`{"notes":"nope"}`).status).toBe(401);
+
+        // 2. Other user (token & cookie) -> 403
+        expect(patch(`{"notes":"hijack"}`, [Header("authorization", `Bearer ${bobTok}`)]).status).toBe(403);
+        expect(patch(`{"notes":"hijack"}`, [Header("cookie", bobCookie)]).status).toBe(403);
+
+        // 3. Figures, versions, or hardware fields refused -> 400
+        expect(patch(`{"notes":"ok","decode_solo_tps":999}`, [Header("authorization", `Bearer ${aliceTok}`)]).status).toBe(400);
+        expect(patch(`{"notes":"ok","engine_version":"9.9.9"}`, [Header("authorization", `Bearer ${aliceTok}`)]).status).toBe(400);
+        expect(patch(`{"notes":"ok","cpu_model":"fake"}`, [Header("authorization", `Bearer ${aliceTok}`)]).status).toBe(400);
+        expect(patch(`{"decode_solo_tps":999}`, [Header("authorization", `Bearer ${aliceTok}`)]).status).toBe(400);
+
+        // 4. Owner with CLI token -> 200, updates notes, keeps id/figures/dedup/raw document
+        const corrected = "Host: rented virtual machine: AMD Engineering Sample (16 CPUs), one RTX 5090, driver 595.112.07, 39 GB of RAM. Run 3 of 3.";
+        const okTok = patch(JsonMod.encode({ notes: corrected }), [Header("authorization", `Bearer ${aliceTok}`)]);
+        expect(okTok.status).toBe(200);
+        const okJson = JsonMod.parse(string(okTok.body))!;
+        expect(okJson.field("id").text()).toBe(runId);
+        expect(okJson.field("notes").text()).toBe(corrected);
+        const correctedDate = okJson.field("notes_corrected_at").text();
+        expect(correctedDate.length).toBe(10);
+
+        // Raw vok.bench.v1 document stays as originally sent
+        const docResp = get(`/api/v1/runs/${runId}/document`);
+        expect(docResp.status).toBe(200);
+        expect(string(docResp.body)).toContain("Ryzen 7 9800X3D");
+        expect(string(docResp.body).includes("595.112.07")).toBe(false);
+
+        // Run page shows "Notes corrected DATE" and edit control only for owner
+        const ownerHtml = string(get(`/runs/${runId}`, [Header("cookie", aliceCookie)]).body);
+        expect(ownerHtml).toContain(`Notes corrected ${correctedDate}`);
+        expect(ownerHtml).toContain("Edit run notes");
+        const anonHtml = string(get(`/runs/${runId}`).body);
+        expect(anonHtml).toContain(`Notes corrected ${correctedDate}`);
+        expect(anonHtml.includes("Edit run notes")).toBe(false);
+        const otherHtml = string(get(`/runs/${runId}`, [Header("cookie", bobCookie)]).body);
+        expect(otherHtml.includes("Edit run notes")).toBe(false);
+
+        // 5. Owner signed in with session cookie + length limit (600 chars) & cleaning
+        const longNote = "  Clean\tspaces  " + "x".repeat(700);
+        const okCookie = patch(JsonMod.encode({ notes: longNote }), [Header("cookie", aliceCookie)]);
+        expect(okCookie.status).toBe(200);
+        const trimmed = JsonMod.parse(string(okCookie.body))!.field("notes").text();
+        expect(trimmed.byteLength).toBe(600);
+        expect(trimmed.startsWith("Clean spaces ")).toBe(true);
+
+        // Raw document STILL keeps the very first original sent notes even after a second correction
+        expect(string(get(`/api/v1/runs/${runId}/document`).body)).toContain("Ryzen 7 9800X3D");
+
+        // 6. Admin bearer can also correct notes
+        const okAdmin = patch(JsonMod.encode({ notes: corrected }), [Header("authorization", "Bearer lab-ingest-token-xyz")]);
+        expect(okAdmin.status).toBe(200);
+
+        // 7. Dedup is not broken: resubmitting the same setup matches the same run ID & dedupHash
+        const again = Store.submit(ctx.db.trusted(), baseInput, sys.time(), true)!;
+        expect(again.run.id).toBe(runId);
+        expect(again.run.dedupHash).toBe(origDedup);
+        expect(again.updated).toBe(true);
+        expect(again.run.decodeSoloX10).toBe(1850);
+    } finally { cleanupDb(dbPath); }
+});

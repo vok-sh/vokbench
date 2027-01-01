@@ -55,7 +55,7 @@ export function documentOf(run: BenchRun, machine: BenchHardware): Bench.Publish
     }
     return {
         suite: "ai/endpoint", title: run.modelSlug, subjects: [{ id: run.engineSlug, name: run.engineSlug }],
-        groups: [{ id: run.workload, title: run.workload, method: run.notes }], goals: [], rows,
+        groups: [{ id: run.workload, title: run.workload, method: run.notesCorrectedAt !== "" ? run.rawNotes : run.notes }], goals: [], rows,
         facts: [
             fact("model", run.modelSlug), fact("engine", run.engineSlug), fact("engine_version", run.engineVersion),
             fact("hardware", run.hardwareSlug), fact("quantization", run.quant), fact("kv_format", run.kvFormat),

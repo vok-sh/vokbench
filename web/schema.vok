@@ -158,6 +158,12 @@ export type BenchRun = {
     topology: string;
     command: string;
     notes: string;
+    /** Original notes as sent, kept when the submitter or an administrator later corrects notes so the raw document stays unchanged. */
+    @Column("raw_notes")
+    rawNotes: string;
+    /** ISO date (YYYY-MM-DD) when notes were last corrected, or "" if never corrected. */
+    @Column("notes_corrected_at")
+    notesCorrectedAt: string;
     submitter: string;
     /** Canonical GitHub identity (e.g. "github:324214") or lab ID. */
     @Column("submitter_id")

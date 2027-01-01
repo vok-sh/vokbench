@@ -322,6 +322,8 @@ function upsertCatalogRuns(
                 ramUsedMib: Math.maxI64(0, item.field("ram_used_mib").integerOr(0)),
                 wallMs: Math.maxI64(0, item.field("wall_ms").integerOr(0)), cpuModel: pickStr(item, "cpu_model", "", 80), hostRamMib: Math.maxI64(0, item.field("host_ram_mib").integerOr(0)), topology: pickStr(item, "topology", "", 160),
                 command: catCmd, notes: catNotes,
+                rawNotes: cur !== undefined ? cur!.rawNotes : "",
+                notesCorrectedAt: cur !== undefined ? cur!.notesCorrectedAt : "",
                 submitter: cleanText(item.field("submitter").text(), 60), submitterId: "", submitterAvatar: "",
                 sourceKind, sourceLabel: cleanText(item.field("source_label").text(), 60), sourceUrl,
                 attested: false, status: resolvedStatus,
