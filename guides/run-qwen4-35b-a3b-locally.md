@@ -2,7 +2,7 @@
 title: "Run Qwen4-35B-A3B locally: every setup from 8 GB to 96 GB, and the engines compared"
 description: "A practical guide to Qwen4-35B-A3B on your own computer: which setup fits your memory, exact commands for Vok, Basalt, llama.cpp, vLLM, SGLang, Strata, Ollama and Mac engines, measured speeds, settings, known faults and fixes."
 date: 2026-12-31
-updated: 2026-12-31
+updated: 2027-01-01
 author: Kyungtae Kim
 authorUrl: https://github.com/vok-sh
 tags: ai qwen4 inference gpu guide
@@ -15,7 +15,7 @@ Qwen4-35B-A3B is an open model (Apache-2.0) that reads text, pictures and video,
 
 This guide helps you choose a setup, start it, and fix it when it goes wrong.
 
-**Who wrote this:** the makers of [Vok](https://github.com/vok-sh/vok), one of the engines below. We also run [VokBench](https://bench.vok.sh), where our speed numbers come from. So we link every number to its run, name the engine that wins each row, and say where Vok loses or is untested. Speeds that other makers measured are marked as theirs. Everything was checked on **December 31, 2026**. These projects release every few days, so check the date before you trust a number.
+**Who wrote this:** the makers of [Vok](https://github.com/vok-sh/vok), one of the engines below. We also run [VokBench](https://bench.vok.sh), where our speed numbers come from. So we link every number to its run, name the engine that wins each row, and say where Vok loses or is untested. Speeds that other makers measured are marked as theirs. Everything was checked on **January 1, 2027**. These projects release every few days, so check the date before you trust a number.
 
 ## Which setup for your computer
 
@@ -30,7 +30,7 @@ Find your computer. The second column is where we would start, whichever engine 
 | 24 GB GPU, one user | seppia (NVIDIA RTX 30 or 40) | Vok, llama.cpp, Strata Balanced |
 | 24 GB GPU, a team | Vok or seppia; test both | llama.cpp |
 | 32 GB GPU, one user | Basalt (RTX 50) | seppia, Vok |
-| 32 GB GPU, 8 or more users | Vok | Basalt |
+| 32 GB GPU, 8 or more users | Vok or Basalt (RTX 50) | seppia |
 | 48 to 96 GB GPU | vLLM or SGLang with the FP8 weights | Vok's 8-bit `:fp8` package |
 | Mac, 24 to 36 GB | Splash or oMLX | LM Studio, Strata |
 | Mac, 48 GB or more | Splash or oMLX | Vok |
@@ -40,7 +40,7 @@ Find your computer. The second column is where we would start, whichever engine 
 
 The commands are in [Install and run](#install-and-run).
 
-**If you want one short answer:** for a desktop app, take LM Studio or Unsloth. For one user on an RTX 5090, take Basalt: it is ahead of the Vok that you can install today in chat, prose and JSON. For 8 to 32 users on an RTX 5090, Vok was the fastest of the four engines that we tested. On a Mac, start with Splash or oMLX. On data-center GPUs, use vLLM or SGLang.
+**If you want one short answer:** for a desktop app, take LM Studio or Unsloth. For 1 to 4 users on an RTX 5090, Basalt 0.12.0 is faster. At 32 users on an RTX 5090, Vok and Basalt 0.12.0 are level (under 2% apart), with Vok ahead on first-token latency and power; both are well ahead of seppia and Strata. On a Mac, start with Splash or oMLX. On data-center GPUs, use vLLM or SGLang.
 
 ## What is inside the model
 
@@ -137,12 +137,12 @@ Multiply by the number of chats that are full at the same time. Other engines di
 
 ## The engines compared
 
-Versions are the newest on December 31, 2026.
+Versions are the newest on January 1, 2027.
 
 | Engine | Runs on | Best at | Weak point |
 | --- | --- | --- | --- |
-| **[Vok](https://github.com/vok-sh/vok)** 0.6.6 | NVIDIA, AMD, Apple | Several users or agents on one GPU; one program without Python | Own weight format; no Intel GPUs; few public AMD and Mac runs |
-| **[Basalt](https://github.com/jesdga95/basalt)** 0.12.0 | NVIDIA RTX 50 and other Blackwell | One user on an RTX 50 card, above all JSON output; very long contexts | No older cards as the main GPU |
+| **[Vok](https://github.com/vok-sh/vok)** 0.6.6 | NVIDIA, AMD, Apple | Several users or agents on one GPU; low first-token latency; one program without Python | Own weight format; no Intel GPUs; few public AMD and Mac runs |
+| **[Basalt](https://github.com/jesdga95/basalt)** 0.12.0 | NVIDIA RTX 50 and other Blackwell | 1 to 4 users on an RTX 50 card (above all JSON); level with Vok at 32 users; very long contexts | Needs an NVIDIA Blackwell main GPU; needs a Python environment (`uv`) or Docker |
 | **[llama.cpp](https://github.com/ggml-org/llama.cpp)** b13849 | Almost everything, also CPU only | Widest choice of hardware and files | Slower than the specialised engines on NVIDIA |
 | **[Unsloth](https://unsloth.ai/docs/models/qwen4)** | Windows, Linux, macOS | Easy app on top of llama.cpp; expert cache for small GPUs | Its build differs from plain llama.cpp |
 | **[Strata](https://github.com/Niko1221/Strata)** 0.2.47 | NVIDIA, AMD, Intel, Apple | Small GPUs from 6 GB; desktop app | Slower with many users in our test |
@@ -158,7 +158,7 @@ Some of these share an engine: Unsloth and LM Studio build on llama.cpp, and LM 
 
 ### What Vok does well
 
-- **Many chats at once.** In our RTX 5090 tests it had the highest total speed from 8 to 32 users. The first token came after 134 ms with 32 users: quicker than Basalt (347 ms), slower than seppia (114 ms).
+- **Many chats at once.** In our RTX 5090 tests, Vok 0.6.8 pre-release is level with Basalt 0.12.0 at 8 and 32 users (under 2% apart) and 5% ahead at 16 users. Its first token came after 103 ms with 32 users: quicker than seppia (114 ms) and Basalt 0.12.0 (325 ms), at 487 W against Basalt's 550 W.
 - **One program.** No Python, no PyTorch, no container. It serves the OpenAI and Anthropic APIs, MCP, a chat page and a live monitor page.
 - **Three GPU families.** The same command works on NVIDIA, AMD and Apple.
 - **It adapts to the memory you have.** What does not fit on the GPU goes to RAM, instead of a failed start.
@@ -174,44 +174,53 @@ Some of these share an engine: Unsloth and LM Studio build on llama.cpp, and LM 
 
 This list is about the engine. The model also needs enough memory.
 
+### Vok or Basalt?
+
+On an RTX 5090, Vok and Basalt are the two fastest engines in our suite. They make different trade-offs:
+
+- **Hardware:** Basalt needs an NVIDIA Blackwell main GPU — RTX 50, DGX Spark or RTX Spark ([Basalt README](https://github.com/jesdga95/basalt#readme)). Vok also runs on NVIDIA RTX 40 and RTX 30, AMD Radeon and Strix Halo, and Apple silicon ([Vok README](https://github.com/vok-sh/vok#readme)).
+- **Speed on RTX 5090:** With 1 to 4 users, Basalt 0.12.0 is faster in chat, prose, code and JSON, and faster at reading a 22K-token prompt. At 32 users the two are level (under 2% apart), while Vok 0.6.8 pre-release returns the first token sooner (103 ms vs 325 ms), reads a 2.8K prompt faster, and draws less power (487 W vs 550 W).
+- **Install:** Basalt installs from a release archive into a Python environment with `uv` (plus CUDA 13 cuBLAS on native installs), or with Docker ([Basalt README](https://github.com/jesdga95/basalt#readme), [install guide](https://github.com/jesdga95/basalt/blob/main/docs/install.md)). Vok is one download with no Python, PyTorch or container ([Vok README](https://github.com/vok-sh/vok#readme)).
+- **Other strengths:** Basalt can leave the n-gram table on the SSD to save RAM, supports 1-million-token contexts with 4-bit NVFP4 KV cache (7.0 KB/token) and long video inputs, and runs on Arm64 Blackwell machines such as DGX Spark and RTX Spark ([Basalt README](https://github.com/jesdga95/basalt#readme), [Qwen4 guide](https://github.com/jesdga95/basalt/blob/main/docs/models/qwen4-35b-a3b.md)). Vok also makes images, video and speech in the same program (`vok ai image`, `vok ai video`, `vok ai speak`) ([Vok README](https://github.com/vok-sh/vok#readme)).
+- **Licence and APIs:** Both are open source — Basalt under [MIT](https://github.com/jesdga95/basalt/blob/main/LICENSE) and Vok under [Apache-2.0](https://github.com/vok-sh/vok/blob/main/LICENSE) — and both speak the OpenAI and Anthropic APIs ([Basalt README](https://github.com/jesdga95/basalt#readme), [Vok README](https://github.com/vok-sh/vok#readme)).
+
 ## Measured speed
 
 ### RTX 5090
 
-All rows are verified runs of the standard VokBench suite, measured by us. Every number links to its run. Values are tokens per second; for several users it is the total of all of them. **Bold** is the best in the row, and both values are bold when they are a tie.
+All rows are verified runs of the standard VokBench suite, measured by us. Every number links to its run. Values are tokens per second; for several users it is the total of all of them. **Bold** is the best in the row, and values within 2% of the best are bold as a tie.
 
-| Test | Vok 0.6.7 pre-release | Vok 0.6.6 | Basalt (Dec 23) | seppia 0.8.6 | Strata 0.2.39 |
+| Test | Vok 0.6.8 pre-release (Jan 1) | Vok 0.6.6 (Dec 29) | Basalt 0.12.0 (Dec 31) | seppia 0.8.6 (Dec 29) | Strata 0.2.39 (Dec 23) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| One user, chat | [**606**](/runs/run-01a2ca66a21a28252334) | [541](/runs/lab-q4-5090-20261229-vok-solo-conv) | [**613**](/runs/lab-q4-5090-20261223-basalt-solo-conv) | [535](/runs/lab-q4-5090-20261229-seppia-solo-conv) | [440](/runs/lab-q4-5090-20261223-strata-solo-conv) |
-| One user, prose | [591](/runs/run-01a2ca66a21ff13a68b9) | [558](/runs/lab-q4-5090-20261229-vok-solo-prose) | [**617**](/runs/lab-q4-5090-20261223-basalt-solo-prose) | [558](/runs/lab-q4-5090-20261229-seppia-solo-prose) | [451](/runs/lab-q4-5090-20261223-strata-solo-prose) |
-| One user, code | [859](/runs/run-01a2ca66a221d0d32039) | [895](/runs/lab-q4-5090-20261229-vok-solo-code) | [885](/runs/lab-q4-5090-20261223-basalt-solo-code) | [**958**](/runs/lab-q4-5090-20261229-seppia-solo-code) | [548](/runs/lab-q4-5090-20261223-strata-solo-code) |
-| One user, JSON | [790](/runs/run-01a2ca66a2244fb9a138) | [829](/runs/lab-q4-5090-20261229-vok-solo-json) | [**1,030**](/runs/lab-q4-5090-20261223-basalt-solo-json) | [831](/runs/lab-q4-5090-20261229-seppia-solo-json) | [693](/runs/lab-q4-5090-20261223-strata-solo-json) |
-| 4 users | [**1,123**](/runs/run-01a2ca66a22d1f0a9697) | [1,078](/runs/lab-q4-5090-20261229-vok-parallel-4x) | [**1,138**](/runs/lab-q4-5090-20261223-basalt-parallel-4x) | [1,009](/runs/lab-q4-5090-20261229-seppia-parallel-4x) | [570](/runs/lab-q4-5090-20261223-strata-parallel-4x) |
-| 8 users | [**1,714**](/runs/run-01a2ca66a22fbfebe7ae) | [1,610](/runs/lab-q4-5090-20261229-vok-parallel-8x) | [1,545](/runs/lab-q4-5090-20261223-basalt-parallel-8x) | [1,455](/runs/lab-q4-5090-20261229-seppia-parallel-8x) | [676](/runs/lab-q4-5090-20261223-strata-parallel-8x) |
-| 16 users | [**2,443**](/runs/run-01a2ca66a232abd2fb56) | [2,359](/runs/lab-q4-5090-20261229-vok-parallel-16x) | [2,232](/runs/lab-q4-5090-20261223-basalt-parallel-16x) | [1,836](/runs/lab-q4-5090-20261229-seppia-parallel-16x) | [999](/runs/lab-q4-5090-20261223-strata-parallel-16x) |
-| 32 users | [3,395](/runs/run-01a2ca66a23516b882d3) | [**3,508**](/runs/lab-q4-5090-20261229-vok-parallel-32x) | [2,908](/runs/lab-q4-5090-20261223-basalt-parallel-32x) | [2,324](/runs/lab-q4-5090-20261229-seppia-parallel-32x) | [1,047](/runs/lab-q4-5090-20261223-strata-parallel-32x) |
-| Reading 2.8K tokens | [**30,065**](/runs/run-01a2ca66a227a00d56c5) | [29,742](/runs/lab-q4-5090-20261229-vok-prefill-2k) | [22,488](/runs/lab-q4-5090-20261223-basalt-prefill-2k) | [25,146](/runs/lab-q4-5090-20261229-seppia-prefill-2k) | [12,026](/runs/lab-q4-5090-20261223-strata-prefill-2k) |
-| Reading 22K tokens | [**32,634**](/runs/run-01a2ca66a22a3f1dcaad) | [32,419](/runs/lab-q4-5090-20261229-vok-prefill-16k) | [31,153](/runs/lab-q4-5090-20261223-basalt-prefill-16k) | [26,352](/runs/lab-q4-5090-20261229-seppia-prefill-16k) | [18,108](/runs/lab-q4-5090-20261223-strata-prefill-16k) |
+| One user, chat | [601](/runs/run-01a2cf1c5a2ac6ace97e) | [541](/runs/lab-q4-5090-20261229-vok-solo-conv) | [**613**](/runs/run-01a2cf1606772a7abb1b) | [535](/runs/lab-q4-5090-20261229-seppia-solo-conv) | [440](/runs/lab-q4-5090-20261223-strata-solo-conv) |
+| One user, prose | [580](/runs/run-01a2cf1c5a2c8e838d76) | [558](/runs/lab-q4-5090-20261229-vok-solo-prose) | [**693**](/runs/run-01a2cf16067bda6ab14e) | [558](/runs/lab-q4-5090-20261229-seppia-solo-prose) | [451](/runs/lab-q4-5090-20261223-strata-solo-prose) |
+| One user, code | [846](/runs/run-01a2cf1c5a2dccf210b8) | [895](/runs/lab-q4-5090-20261229-vok-solo-code) | [**965**](/runs/run-01a2cf16067c684133e6) | [**958**](/runs/lab-q4-5090-20261229-seppia-solo-code) | [548](/runs/lab-q4-5090-20261223-strata-solo-code) |
+| One user, JSON | [795](/runs/run-01a2cf1c5a2f40f8bab8) | [829](/runs/lab-q4-5090-20261229-vok-solo-json) | [**1,157**](/runs/run-01a2cf16067eb4249778) | [831](/runs/lab-q4-5090-20261229-seppia-solo-json) | [693](/runs/lab-q4-5090-20261223-strata-solo-json) |
+| 4 users | [1,122](/runs/run-01a2cf1c5a335658603a) | [1,078](/runs/lab-q4-5090-20261229-vok-parallel-4x) | [**1,178**](/runs/run-01a2cf160681241611bd) | [1,009](/runs/lab-q4-5090-20261229-seppia-parallel-4x) | [570](/runs/lab-q4-5090-20261223-strata-parallel-4x) |
+| 8 users | [**1,645**](/runs/run-01a2cf1c5a35b93ad5c1) | [1,610](/runs/lab-q4-5090-20261229-vok-parallel-8x) | [**1,677**](/runs/run-01a2cf160682b4a23145) | [1,455](/runs/lab-q4-5090-20261229-seppia-parallel-8x) | [676](/runs/lab-q4-5090-20261223-strata-parallel-8x) |
+| 16 users | [**2,463**](/runs/run-01a2cf1c5a3663d78fd3) | [2,359](/runs/lab-q4-5090-20261229-vok-parallel-16x) | [2,354](/runs/run-01a2cf1606835e88552d) | [1,836](/runs/lab-q4-5090-20261229-seppia-parallel-16x) | [999](/runs/lab-q4-5090-20261223-strata-parallel-16x) |
+| 32 users | [**3,479**](/runs/run-01a2cf1c5a37ba0dab04) | [**3,508**](/runs/lab-q4-5090-20261229-vok-parallel-32x) | [**3,418**](/runs/run-01a2cf160684ce235f24) | [2,324](/runs/lab-q4-5090-20261229-seppia-parallel-32x) | [1,047](/runs/lab-q4-5090-20261223-strata-parallel-32x) |
+| Reading 2.8K tokens | [**29,742**](/runs/run-01a2cf1c5a303447957e) | [**29,742**](/runs/lab-q4-5090-20261229-vok-prefill-2k) | [24,052](/runs/run-01a2cf16067fc1ccc6e1) | [25,146](/runs/lab-q4-5090-20261229-seppia-prefill-2k) | [12,026](/runs/lab-q4-5090-20261223-strata-prefill-2k) |
+| Reading 22K tokens | [32,580](/runs/run-01a2cf1c5a313cd29c4b) | [32,419](/runs/lab-q4-5090-20261229-vok-prefill-16k) | [**36,841**](/runs/run-01a2cf1606804059934f) | [26,352](/runs/lab-q4-5090-20261229-seppia-prefill-16k) | [18,108](/runs/lab-q4-5090-20261223-strata-prefill-16k) |
 
 What this shows:
 
-- **One user, the versions you can install:** Basalt leads in chat, prose and JSON, and seppia leads in code. Vok 0.6.6 is second in code.
-- **One user, with the Vok pre-release:** chat becomes a tie, 606 against 613. Basalt stays 4% ahead in prose and far ahead in JSON, 1,030 against 790. In code, the pre-release is slower than Vok 0.6.6.
-- **4 users:** a tie between the pre-release and Basalt. Vok 0.6.6 is 5% behind.
-- **8 to 32 users: Vok leads**, for these short prompts and answers of 256 tokens. At 32 users the pre-release is 17% ahead of Basalt, with more power (see below). Vok 0.6.6 and the pre-release are level there: their single runs overlap (3,310 to 3,514 and 3,389 to 3,526).
-- **Reading a prompt: Vok leads**, by a lot at 2.8K tokens and by 5% at 22K.
+- **1 to 4 users: Basalt 0.12.0 is faster.** It leads chat (613 vs 601), prose (693 vs 580), JSON (1,157 vs 795) and 4 users (1,178 vs 1,122), and ties with seppia 0.8.6 in code (965 vs 958).
+- **8 and 16 users:** at 8 users Basalt 0.12.0 and Vok 0.6.8 pre-release are level (1,677 vs 1,645, under 2%). At 16 users Vok 0.6.8 pre-release is 5% ahead (2,463 vs 2,354).
+- **32 users: Vok and Basalt 0.12.0 are level** (under 2% apart: 3,479 vs 3,418, with Vok 0.6.6 at 3,508). Both are well ahead of seppia (2,324) and Strata (1,047). Vok returns the first token sooner (103 ms vs 325 ms) and draws less power (487 W vs 550 W).
+- **Reading a prompt:** Vok leads at 2.8K tokens (29,742 vs 24,052); Basalt 0.12.0 leads at 22K tokens (36,841 vs 32,580).
 
 ```text
 32 users, RTX 5090, tokens/s in total
 
-Vok 0.6.7 pre-release
-██████████████████████████ 3,395
-Basalt (Dec 23)
-██████████████████████ 2,908
+Vok 0.6.8 pre-release
+██████████████████████████ 3,479
+Basalt 0.12.0
+█████████████████████████▌ 3,418
 seppia 0.8.6
-██████████████████ 2,324
+█████████████████▍ 2,324
 Strata 0.2.39
-████████ 1,047
+███████▊ 1,047
 ```
 
 **Read these conditions before you quote a number:**
@@ -219,10 +228,10 @@ Strata 0.2.39
 - **Prompts:** about 60 tokens each, all different, temperature 0. One user gets 384 output tokens; with several users, each gets 256. The "Reading" rows time one prompt of 2,766 or 22,399 tokens. In the long one, Vok already had 2,688 tokens in its cache and the others had none; the speed counts only the tokens that were read.
 - **Drafter:** DFlash 2 in every engine; seppia adds its suffix lookup. **KV cache:** 8-bit in every engine.
 - **Weights:** not the same files. Vok and Basalt use NVFP4, seppia `UD-IQ4_XS`, Strata a `Q4_K_S` file. For an RTX 5090, seppia's makers recommend NVFP4 or FP8 instead, so our seppia column may not show its best.
-- **Power:** the Basalt and Strata runs are from a day when the card was limited to 400 W. The Vok pre-release run had no such note and drew 486 W with 32 users. Per watt, Vok and Basalt are equal there: 7.0 tokens per second.
-- **Dates:** Basalt 0.12.0 came out on December 28 and its notes say Qwen4 writes about 7% faster. Strata and seppia have newer versions too. We have not measured those.
-- **Pre-release:** Vok 0.6.7 is not released. The column is a build of the main branch. What you can install today is 0.6.6.
-- **Repeats:** the pre-release column is one complete run, the middle one of three by its speed with many users. The other columns are the middle value of three or five runs for each test. Runs differ by several percent, so do not read much into small gaps.
+- **Power:** Vok 0.6.8 pre-release and Basalt 0.12.0 were measured on the same rented RTX 5090 without a 400 W cap. At 32 users Vok drew 487 W (7.1 tokens per second per watt) and Basalt drew 550 W (6.2 tokens per second per watt). Strata 0.2.39 is from an earlier day when the card was limited to 400 W.
+- **Dates:** Vok 0.6.8 pre-release (`0b74fe8fd5`) was measured on January 1, 2027, Basalt 0.12.0 on December 31, 2026, Vok 0.6.6 and seppia 0.8.6 on December 29, and Strata 0.2.39 on December 23. seppia and Strata have newer versions that we have not measured.
+- **Pre-release:** Vok 0.6.8 is not released. The column is a build of the main branch (commit `0b74fe8fd5`). What you can install today is 0.6.6.
+- **Repeats:** Vok 0.6.8 pre-release is the lower-sum run of two complete runs (both gave 3,479 tok/s at 32 users). Basalt 0.12.0 is the middle-sum run of three complete runs (3,418, 3,345 and 3,408 tok/s at 32 users). The other columns are the middle value of three or five runs for each test. Runs differ by several percent, so do not read much into small gaps.
 - **Corrected on December 31:** an earlier version of this page left out the 32-user run of Vok 0.6.6 and said that it used only code prompts. That was wrong. It used the same mixed prompts as the rest.
 
 We have no verified run of the same suite for vLLM, SGLang, llama.cpp or NInfer on this card, so they are not in the table. (VokBench has a [llama.cpp run](/runs/run-01a2c3e333292714c067) without a drafter, but it is not verified.) That is a gap in our data, not a verdict on them.
@@ -517,15 +526,15 @@ One user and many users are different problems, and the best engine can differ t
 
 **One user** feels the speed of one answer. The drafter matters most, and the KV cache can be 8 or 16 bits. On an RTX 5090, Vok, Basalt and seppia are all far faster than you can read. Choose by features, not by the last 10%.
 
-**Many users** share the GPU. The total goes up, but each user gets less. This is the RTX 5090 with the Vok pre-release build:
+**Many users** share the GPU. The total goes up, but each user gets less. This is the RTX 5090 with the Vok 0.6.8 pre-release build:
 
 | Users | Total tokens/s | For each user |
 | ---: | ---: | ---: |
-| 1 | 606 | 606 |
-| 4 | 1,123 | 281 |
-| 8 | 1,714 | 214 |
-| 16 | 2,443 | 153 |
-| 32 | 3,395 | 106 |
+| 1 | [601](/runs/run-01a2cf1c5a2ac6ace97e) | 601 |
+| 4 | [1,122](/runs/run-01a2cf1c5a335658603a) | 280 |
+| 8 | [1,645](/runs/run-01a2cf1c5a35b93ad5c1) | 206 |
+| 16 | [2,463](/runs/run-01a2cf1c5a3663d78fd3) | 154 |
+| 32 | [3,479](/runs/run-01a2cf1c5a37ba0dab04) | 109 |
 
 **An agent counts as many users** when it starts helpers in parallel. Give it one slot for each helper. If there are fewer slots than requests, the others wait.
 
@@ -581,7 +590,7 @@ No. The n-gram table, about 20 billion of them, stays in RAM or on the SSD, and 
 4 bits, in most cases: NVFP4 on RTX 50 cards, `UD-Q4_K_XL` or `UD-IQ4_XS` as GGUF. Go to 8 bits if you have 48 GB or more, and below 3 bits only if nothing else fits.
 
 **Is Vok the fastest engine?**
-For 8 to 32 users on an RTX 5090, it was the fastest of the four engines that we tested. For one user, no: Basalt leads in chat, prose and JSON, and seppia in code. The 0.6.7 pre-release ties with Basalt in chat only. On the RTX 4090 we have not compared engines. On Macs and AMD cards we do not have enough public runs to say.
+For 1 to 4 users on an RTX 5090, no: Basalt 0.12.0 is faster in chat, prose, code and JSON (tying with seppia 0.8.6 in code). At 8 and 32 users, Vok and Basalt 0.12.0 are level (under 2% apart), with Vok 5% ahead at 16 users and quicker to first token at 32 users (103 ms vs 325 ms). On the RTX 4090 we have not compared engines. On Macs and AMD cards we do not have enough public runs to say.
 
 **Can I load the Vok package in llama.cpp or vLLM?**
 No. Use GGUF files for llama.cpp, and the Qwen, NVIDIA or RadixArk weights for vLLM and SGLang.
@@ -597,12 +606,12 @@ Not when you run the model locally. Vok sends no prompts and no usage data. `VOK
 
 ## Sources
 
-All read on December 31, 2026.
+All read on December 31, 2026; VokBench runs and Vok/Basalt comparisons updated on January 1, 2027.
 
 - **Model:** [Qwen4-35B-A3B model card and configuration](https://huggingface.co/Qwen/Qwen4-35B-A3B) · [Hugging Face launch post](https://huggingface.co/blog/qwen4) (December 4)
 - **Weights:** [Qwen FP8](https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8) · [RadixArk NVFP4](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4) · [RadixArk DFlash 2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) · [Unsloth GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
-- **Vok:** [model card](https://huggingface.co/vok-sh/Qwen4-35B-A3B-Vok-NV4) · [inference guide](https://vok.sh/inference) · [changelog](https://vok.sh/changelog) · [VokBench](/models/qwen4-35b-a3b)
-- **Basalt:** [Qwen4 guide](https://github.com/jesdga95/basalt/blob/main/docs/models/qwen4-35b-a3b.md) · [0.12.0 notes](https://github.com/jesdga95/basalt/releases/tag/v0.12.0) (December 28) · [model card](https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt)
+- **Vok:** [README](https://github.com/vok-sh/vok#readme) · [LICENSE](https://github.com/vok-sh/vok/blob/main/LICENSE) · [model card](https://huggingface.co/vok-sh/Qwen4-35B-A3B-Vok-NV4) · [inference guide](https://vok.sh/inference) · [changelog](https://vok.sh/changelog) · [VokBench](/models/qwen4-35b-a3b)
+- **Basalt:** [README](https://github.com/jesdga95/basalt#readme) · [install guide](https://github.com/jesdga95/basalt/blob/main/docs/install.md) · [LICENSE](https://github.com/jesdga95/basalt/blob/main/LICENSE) · [Qwen4 guide](https://github.com/jesdga95/basalt/blob/main/docs/models/qwen4-35b-a3b.md) · [0.12.0 notes](https://github.com/jesdga95/basalt/releases/tag/v0.12.0) (December 28) · [model card](https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt)
 - **llama.cpp and Unsloth:** [Qwen4 support](https://github.com/ggml-org/llama.cpp/pull/33626) (December 3) · [Unsloth guide](https://unsloth.ai/docs/models/qwen4) (December 28)
 - **Strata:** [README](https://github.com/Niko1221/Strata) · [model card](https://huggingface.co/strata-engine/Qwen4-35B-A3B-Strata)
 - **seppia:** [README](https://github.com/sfumato-ai/seppia)
