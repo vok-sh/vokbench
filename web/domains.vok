@@ -91,13 +91,15 @@ export function domainSummaries(context: Table.Context, cat: Catalog.Catalog): V
         const pairTag = `${hl!.modelName} · ${hl!.gpuLabel}`;
         if (hl!.many !== undefined) {
             const m = hl!.many!;
+            const mEng = m.version !== "" ? `${m.engine} ${m.version}` : m.engine;
             const margin = m.margin !== "" ? ` (${m.margin.split(" · ")[0]})` : "";
-            llmLead = `${m.heading}, ${pairTag}: ${m.engine} ${m.value} ${m.unit}${margin} · higher is faster`;
+            llmLead = `${m.heading}, ${pairTag}: ${mEng} ${m.value} ${m.unit}${margin} · higher is faster`;
         }
         if (hl!.solo !== undefined) {
             const s = hl!.solo!;
+            const sEng = s.version !== "" ? `${s.engine} ${s.version}` : s.engine;
             const vokTail = s.vokNote !== "" ? ` · ${s.vokNote}` : (s.margin !== "" ? ` (${s.margin.split(" · ")[0]})` : "");
-            llmSecond = `${s.heading}: ${s.engine} ${s.value} ${s.unit}${vokTail}`;
+            llmSecond = `${s.heading}: ${sEng} ${s.value} ${s.unit}${vokTail}`;
         }
     }
     out.push({

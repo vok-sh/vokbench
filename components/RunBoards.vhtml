@@ -511,7 +511,7 @@ function sourcePlainClass(r: RunView): string {
         <template if={c.charts.some(g => g.lines.some(l => l.gap !== ""))}>{" A dashed line ran on another day or computer."}</template>
         <template if={c.above.length > 0}>
             {brief ? ` Highest above ${c.last} users: ` : ` Above ${c.last} users: `}
-            <template each={v, i of aboveRuns(c, brief)}>{i > 0 ? ", " : ""}<a href={runHref(v.run)}>{`${v.engine.name} ${fmtTpsShort(v.run.decodeAggX10)} tok/s (${v.run.slots} users)`}</a></template>{"."}
+            <template each={v, i of aboveRuns(c, brief)}>{i > 0 ? ", " : ""}<a href={runHref(v.run)}>{`${v.engine.name}${displayEngineVersion(v.run.engineVersion) !== "" ? " " + displayEngineVersion(v.run.engineVersion) : ""} ${fmtTpsShort(v.run.decodeAggX10)} tok/s (${v.run.slots} users)`}</a></template>{"."}
         </template>
     </p>
 </template>
@@ -805,7 +805,7 @@ function sourcePlainClass(r: RunView): string {
                     <td each={cell of mr.cells} class={"num lb-mx-cell" + (cell.isBest ? " lb-mx-best" : "")}>
                         <a if={cell.hasRun} class="lb-mx-link" href={"/runs/" + cell.runId}>
                             <strong class="mono">{fmtTpsShort(cell.valueX10)}</strong>
-                            <span class="lb-mx-meta">{cell.workload + " · " + (cell.quant !== "" ? cell.quant : "unknown") + " · " + string(cell.slots) + "u"}</span>
+                            <span class="lb-mx-meta">{(cell.version !== "" ? cell.version + " · " : "") + cell.workload + " · " + (cell.quant !== "" ? cell.quant : "unknown") + " · " + string(cell.slots) + "u"}</span>
                         </a>
                         <span if={!cell.hasRun} class="muted">—</span>
                     </td>
@@ -842,8 +842,8 @@ function sourcePlainClass(r: RunView): string {
             <th scope="row"><a class="lb-eng-name" href={c.href} rel={c.href.includes("?") ? "nofollow" : ""} data-keep-scroll="">{c.name}</a></th>
             <td class="num mono">{c.memory}</td>
             <td class="num mono">{c.used > 0 ? fmtVramGb(c.used) + " GiB" : "—"}</td>
-            <td class="num mono">{pickVal(c.many, true)}<span if={c.many !== undefined} class="lb-ver">{" " + c.many!.engine.name + " · " + string(c.many!.run.slots) + "u"}</span></td>
-            <td class="num mono">{pickVal(c.one, false)}<span if={c.one !== undefined} class="lb-ver">{" " + c.one!.engine.name}</span></td>
+            <td class="num mono">{pickVal(c.many, true)}<span if={c.many !== undefined} class="lb-ver">{" " + c.many!.engine.name + (displayEngineVersion(c.many!.run.engineVersion) !== "" ? " " + displayEngineVersion(c.many!.run.engineVersion) : "") + " · " + string(c.many!.run.slots) + "u"}</span></td>
+            <td class="num mono">{pickVal(c.one, false)}<span if={c.one !== undefined} class="lb-ver">{" " + c.one!.engine.name + (displayEngineVersion(c.one!.run.engineVersion) !== "" ? " " + displayEngineVersion(c.one!.run.engineVersion) : "")}</span></td>
         </tr></tbody>
     </table></div>
 </template>

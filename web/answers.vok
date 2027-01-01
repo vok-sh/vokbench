@@ -71,6 +71,7 @@ export type MatrixCell = {
     runId: string;
     valueX10: i64;
     slots: i64;
+    version: string;
     workload: string;
     quant: string;
     ranked: bool;
@@ -262,6 +263,11 @@ function pctDiff(higher: i64, lower: i64): i64 {
     return i64(Math.round(f64(higher - lower) * 100.0 / f64(lower)));
 }
 
+function engineNameWithVersion(name: string, rawVersion: string): string {
+    const ver = displayEngineVersion(rawVersion);
+    return ver !== "" ? `${name} ${ver}` : name;
+}
+
 function summarizeLeader(b: Board, heading: string): Option<LeaderSummary> {
     if (b.entries.length === 0) { return undefined; }
     const lead = b.entries[0];
@@ -273,11 +279,12 @@ function summarizeLeader(b: Board, heading: string): Option<LeaderSummary> {
         const other = b.entries[i];
         const ov = valueOf(other.view, b.measure);
         if (ov <= 0) { continue; }
+        const otherLabel = engineNameWithVersion(other.view.engine.name, other.view.run.engineVersion);
         if (other.place === lead.place) {
-            marginParts.push(`tie with ${other.view.engine.name} (${fmtTpsShort(ov)})`);
+            marginParts.push(`tie with ${otherLabel} at ${fmtTpsShort(ov)}`);
         } else {
             const pct = pctDiff(leadVal, ov);
-            marginParts.push(pct > 0 ? `+${pct}% vs ${other.view.engine.name} (${fmtTpsShort(ov)})` : `ahead of ${other.view.engine.name} (${fmtTpsShort(ov)})`);
+            marginParts.push(pct > 0 ? `+${pct}% vs ${otherLabel} at ${fmtTpsShort(ov)}` : `ahead of ${otherLabel} at ${fmtTpsShort(ov)}`);
         }
     }
     let vokNote = "";
@@ -286,7 +293,8 @@ function summarizeLeader(b: Board, heading: string): Option<LeaderSummary> {
         if (vokEntry !== undefined) {
             const vv = valueOf(vokEntry!.view, b.measure);
             if (vv > 0) {
-                vokNote = `Vok: ${fmtTpsShort(vv)} tok/s (#${vokEntry!.place}${vokEntry!.tied ? " tie" : ""})`;
+                const vokLabel = engineNameWithVersion(vokEntry!.view.engine.name, vokEntry!.view.run.engineVersion);
+                vokNote = `${vokLabel}: ${fmtTpsShort(vv)} tok/s, #${vokEntry!.place}${vokEntry!.tied ? " tie" : ""}`;
             }
         }
     }
@@ -368,7 +376,7 @@ function scalingCurvesFromBoards(computed: Boards, allRows: Vec<RunView>, withOt
     for (const v of settled(allRows)) {
         if (v.gap !== "" || concurrencyBucket(v.run.slots) <= last || v.run.decodeAggX10 <= 0 || v.run.workload !== `parallel-${v.run.slots}x`) { continue; }
         const prev = highByEng.get(v.engine.slug);
-        if (prev === undefined || v.run.decodeAggX10 > prev!.run.decodeAggX10) {
+        if (prev === undefined || (!sameVersion(v.run, prev!.run) ? newerVersion(v.run, prev!.run) : v.run.decodeAggX10 > prev!.run.decodeAggX10)) {
             highByEng.set(v.engine.slug, v);
         }
     }
@@ -406,7 +414,7 @@ function barsOf(computed: Boards): Vec<Bar> {
     return tests.flatMap(b => b.entries.map((e): Bar => {
         const value = valueOf(e.view, b.measure);
         return {
-            engine: e.view.engine.name, work: b.users > 1 ? usersOf(b) : `1 user, ${workloadShort(b.workloadId)}`, value: `${fmtTpsShort(value)} tok/s`,
+            engine: engineNameWithVersion(e.view.engine.name, e.view.run.engineVersion), work: b.users > 1 ? usersOf(b) : `1 user, ${workloadShort(b.workloadId)}`, value: `${fmtTpsShort(value)} tok/s`,
             percent: Math.maxI64(1, value * 100 / top), href: runHref(e.view.run), best: e.place === 1
         };
     })).filter(bar => bar.value !== "").slice(0, MOST_BARS);
@@ -878,6 +886,10 @@ export function matrixView(cat: Catalog, f: Filter): Option<MatrixView> {
         for (const v of settled(list)) {
             const prev = byEng.get(v.engine.slug);
             if (prev === undefined) { byEng.set(v.engine.slug, v); continue; }
+            if (!sameVersion(v.run, prev!.run)) {
+                if (newerVersion(v.run, prev!.run)) { byEng.set(v.engine.slug, v); }
+                continue;
+            }
             const vDom = v.run.workload === domWl; const pDom = prev!.run.workload === domWl;
             if (vDom !== pDom ? vDom : plain(v) !== plain(prev!) ? plain(v) : valOf(v) > valOf(prev!)) {
                 byEng.set(v.engine.slug, v);
@@ -891,12 +903,13 @@ export function matrixView(cat: Catalog, f: Filter): Option<MatrixView> {
         const cells = engineSlugs.map((slug): MatrixCell => {
             const v = byEng.get(slug);
             if (v === undefined) {
-                return { hasRun: false, runId: "", valueX10: 0, slots: 0, workload: "", quant: "", ranked: false, isBest: false, sourceKind: "", attested: false, gap: "" };
+                return { hasRun: false, runId: "", valueX10: 0, slots: 0, version: "", workload: "", quant: "", ranked: false, isBest: false, sourceKind: "", attested: false, gap: "" };
             }
             const val = valOf(v!);
             const isBest = bestView !== undefined && (v!.run.id === bestView!.run.id || levelViews(bestView!, v!, measure));
             return {
                 hasRun: true, runId: v!.run.id, valueX10: val, slots: v!.run.slots,
+                version: displayEngineVersion(v!.run.engineVersion),
                 workload: workloadShort(v!.run.workload), quant: v!.run.quant, ranked: true, isBest,
                 sourceKind: v!.run.sourceKind, attested: v!.run.attested, gap: ""
             };
@@ -932,7 +945,7 @@ function above(rows: Vec<RunView>, kept: Vec<Drawn>): Vec<RunView> {
     const last = lastUsers(kept);
     for (const v of settled(rows)) {
         const held = best.get(v.engine.slug);
-        if (concurrencyBucket(v.run.slots) > last && (held === undefined || v.run.decodeAggX10 > held!.run.decodeAggX10)) { best.set(v.engine.slug, v); }
+        if (concurrencyBucket(v.run.slots) > last && (held === undefined || (!sameVersion(v.run, held!.run) ? newerVersion(v.run, held!.run) : v.run.decodeAggX10 > held!.run.decodeAggX10))) { best.set(v.engine.slug, v); }
     }
     return [...best.values()].toSorted((a, b) => a.run.decodeAggX10 > b.run.decodeAggX10);
 }

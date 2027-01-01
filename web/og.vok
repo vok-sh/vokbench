@@ -15,13 +15,33 @@ import * as Model from "@vok/model/model";
 import * as Table from "@vok/app/table";
 import {VIS_PRIVATE, workloadShort} from "./schema.vok";
 import * as Catalog from "./catalog_query.vok";
+import * as Ranking from "./ranking.vok";
 import * as Answers from "./answers.vok";
 import * as Domains from "./domains.vok";
 import * as Guides from "./guides.vok";
 import * as Visibility from "./visibility.vok";
+import {displayEngineVersion} from "./format.vok";
+import {bytes as SANS_REGULAR_TTF} from "../public/assets/fonts/PretendardStd-Regular.ttf";
+import {bytes as SANS_BOLD_TTF} from "../public/assets/fonts/PretendardStd-Bold.ttf";
+import {bytes as MONO_REGULAR_TTF} from "../public/assets/fonts/JetBrainsMono-Regular.ttf";
+import {bytes as MONO_BOLD_TTF} from "../public/assets/fonts/JetBrainsMono-Bold.ttf";
 
 const OG_W: i64 = 1200;
 const OG_H: i64 = 630;
+
+// Light theme palette matching VokBench (@vok/app/theme/light.json + logo-light.svg).
+const COL_BG: i64 = 0xf8fafc;
+const COL_SURFACE: i64 = 0xffffff;
+const COL_SUNKEN: i64 = 0xf1f5f9;
+const COL_FG: i64 = 0x0f172a;
+const COL_WORD_VOK: i64 = 0x15141e;
+const COL_MUTED: i64 = 0x526077;
+const COL_LINE: i64 = 0xe2e8f0;
+const COL_PURPLE: i64 = 0x6361ce;
+const COL_ACCENT: i64 = 0x4f46e5;
+const COL_ACCENT_SOFT: i64 = 0xeef2ff;
+const COL_ACCENT_LINE: i64 = 0xc7d2fe;
+const COL_BAR_OTHER: i64 = 0xa5b4fc;
 
 export type CardMetric = {
     label: string;
@@ -29,157 +49,304 @@ export type CardMetric = {
     note: string;
 };
 
+export type CardBar = {
+    engine: string;
+    version: string;
+    value: i64;
+    valueText: string;
+    isLead: bool;
+};
+
 export type CardSpec = {
     kicker: string;
     title: string;
     subtitle: string;
+    bars: Vec<CardBar>;
     metrics: Vec<CardMetric>;
     footer: string;
+};
+
+export type OgFontCheck = {
+    name: string;
+    upright: bool;
+    loaded: bool;
 };
 
 type FontSet = {
     regular: Graphics.Font;
     bold: Graphics.Font;
     mono: Graphics.Font;
+    monoBold: Graphics.Font;
 };
 
 const FONTS = Memory.create<Option<FontSet>>(undefined);
 
+function readU16BE(data: bytes, off: i64): i64 {
+    if (off < 0 || off + 2 > data.length) { return 0; }
+    return (i64(data[off]) << 8) | i64(data[off + 1]);
+}
+
+function readU32BE(data: bytes, off: i64): i64 {
+    if (off < 0 || off + 4 > data.length) { return 0; }
+    return (i64(data[off]) << 24) | (i64(data[off + 1]) << 16) | (i64(data[off + 2]) << 8) | i64(data[off + 3]);
+}
+
+function findTtfTable(data: bytes, tag: string): i64 {
+    if (data.length < 12 || tag.byteLength !== 4) { return -1; }
+    const numTables = readU16BE(data, 4);
+    for (let i = 0; i < numTables; i += 1) {
+        const rec = 12 + i * 16;
+        if (rec + 16 > data.length) { break; }
+        if (
+            i64(data[rec]) === i64(tag.byteAt(0))
+            && i64(data[rec + 1]) === i64(tag.byteAt(1))
+            && i64(data[rec + 2]) === i64(tag.byteAt(2))
+            && i64(data[rec + 3]) === i64(tag.byteAt(3))
+        ) {
+            return readU32BE(data, rec + 8);
+        }
+    }
+    return -1;
+}
+
+/** Checks that a bundled TTF/OTF binary is strictly upright (not italic and not oblique in head, OS/2, and post). */
+export function isUprightTtf(data: bytes): bool {
+    const head = findTtfTable(data, "head");
+    const os2 = findTtfTable(data, "OS/2");
+    const post = findTtfTable(data, "post");
+    if (head < 0 || os2 < 0 || post < 0) { return false; }
+    const macStyle = readU16BE(data, head + 44);
+    const fsSelection = readU16BE(data, os2 + 62);
+    const italicAngle = readU32BE(data, post + 4);
+    const isItalic = (macStyle & 2) !== 0 || (fsSelection & 1) !== 0;
+    const isOblique = (fsSelection & 512) !== 0;
+    return !isItalic && !isOblique && italicAngle === 0;
+}
+
+function loadBundledFont(data: bytes, fallback: Graphics.Font): Graphics.Font {
+    try {
+        const f = Graphics.fontOf(data);
+        if (f.at !== 0) { return f; }
+    } catch {}
+    return fallback;
+}
+
 function loadFonts(): FontSet {
     const cached = Memory.load(FONTS);
     if (cached !== undefined) { return cached!; }
-    let regular = Graphics.gridFont(0);
-    let bold = Graphics.gridFont(1);
-    let mono = Graphics.gridFont(0);
-    try {
-        const ff = Graphics.folderFonts(Graphics.fontFolders());
-        const rIdx = ff.pick(["DejaVuSans", "Pretendard", "NotoSans", "sans-serif"], 400, false);
-        const bIdx = ff.pick(["DejaVuSans", "Pretendard", "NotoSans", "sans-serif"], 700, false);
-        const mIdx = ff.pick(["DejaVuSansMono", "DejaVuSans", "monospace"], 400, false);
-        if (rIdx >= 0) { const f = ff.font(rIdx); if (f.at !== 0) { regular = f; } }
-        if (bIdx >= 0) { const f = ff.font(bIdx); if (f.at !== 0) { bold = f; } }
-        if (mIdx >= 0) { const f = ff.font(mIdx); if (f.at !== 0) { mono = f; } }
-    } catch {}
-    const out: FontSet = { regular, bold, mono };
+    const regular = loadBundledFont(SANS_REGULAR_TTF, Graphics.gridFont(0));
+    const bold = loadBundledFont(SANS_BOLD_TTF, Graphics.gridFont(1));
+    const mono = loadBundledFont(MONO_REGULAR_TTF, Graphics.gridFont(0));
+    const monoBold = loadBundledFont(MONO_BOLD_TTF, bold);
+    const out: FontSet = { regular, bold, mono, monoBold };
     Memory.store(FONTS, out);
     return out;
 }
 
-function fitLine(font: Graphics.Font, size: f64, raw: string, maxW: f64): string {
-    const s = raw.trim();
-    if (s === "") { return ""; }
-    if (font.measure(s, size) <= maxW) { return s; }
-    let words = s.split(" ");
-    while (words.length > 1) {
-        words.pop();
-        const cand = `${words.join(" ")}...`;
-        if (font.measure(cand, size) <= maxW) { return cand; }
-    }
-    let out = s;
-    while (out.length > 4 && font.measure(`${out}...`, size) > maxW) {
-        out = out.slice(0, out.length - 1);
-    }
-    return `${out}...`;
+/** Returns uprightness and load status for every bundled font face used in OG cards. */
+export function ogFontChecks(): Vec<OgFontCheck> {
+    const f = loadFonts();
+    return [
+        { name: "PretendardStd-Regular.ttf", upright: isUprightTtf(SANS_REGULAR_TTF), loaded: f.regular.at !== 0 },
+        { name: "PretendardStd-Bold.ttf", upright: isUprightTtf(SANS_BOLD_TTF), loaded: f.bold.at !== 0 },
+        { name: "JetBrainsMono-Regular.ttf", upright: isUprightTtf(MONO_REGULAR_TTF), loaded: f.mono.at !== 0 },
+        { name: "JetBrainsMono-Bold.ttf", upright: isUprightTtf(MONO_BOLD_TTF), loaded: f.monoBold.at !== 0 }
+    ];
 }
 
-function wrapTwoLines(font: Graphics.Font, size: f64, raw: string, maxW: f64): Vec<string> {
+/** Chooses the largest font size in [minSize, maxSize] where TEXT fits inside MAX_W without cutting any word. */
+function fitSize(font: Graphics.Font, maxSize: f64, minSize: f64, raw: string, maxW: f64): f64 {
     const s = raw.trim();
-    if (s === "") { return []; }
-    if (font.measure(s, size) <= maxW) { return [s]; }
-    const words = s.split(" ");
-    let line1 = "";
-    let idx = 0;
-    while (idx < words.length) {
-        const next = line1 === "" ? words[idx] : `${line1} ${words[idx]}`;
-        if (font.measure(next, size) <= maxW || line1 === "") {
-            line1 = next;
-            idx += 1;
-        } else {
-            break;
+    if (s === "" || maxW <= 0.0) { return maxSize; }
+    let sz = maxSize;
+    while (sz > minSize && font.measure(s, sz) > maxW) {
+        sz -= 1.0;
+    }
+    return sz < minSize ? minSize : sz;
+}
+
+/** Splits TEXT cleanly on word boundaries into 1 or 2 lines, scaling down font size if needed so no word is ever cut. */
+function fitLines(font: Graphics.Font, maxSize: f64, minSize: f64, raw: string, maxW: f64): { size: f64; lines: Vec<string>; } {
+    const s = raw.trim();
+    if (s === "") { return { size: maxSize, lines: [] }; }
+    if (font.measure(s, maxSize) <= maxW) { return { size: maxSize, lines: [s] }; }
+    let sz = maxSize;
+    while (sz >= minSize) {
+        if (font.measure(s, sz) <= maxW) { return { size: sz, lines: [s] }; }
+        const words = s.split(" ");
+        let line1 = "";
+        let idx = 0;
+        while (idx < words.length) {
+            const next = line1 === "" ? words[idx] : `${line1} ${words[idx]}`;
+            if (font.measure(next, sz) <= maxW || line1 === "") {
+                line1 = next;
+                idx += 1;
+            } else {
+                break;
+            }
         }
+        if (idx < words.length) {
+            const line2 = words.slice(idx, words.length).join(" ");
+            if (font.measure(line1, sz) <= maxW && font.measure(line2, sz) <= maxW) {
+                return { size: sz, lines: [line1, line2] };
+            }
+        }
+        sz -= 1.0;
     }
-    if (idx >= words.length) { return [fitLine(font, size, line1, maxW)]; }
-    let rest: Vec<string> = [];
-    for (let i = idx; i < words.length; i += 1) { rest.push(words[i]); }
-    return [fitLine(font, size, line1, maxW), fitLine(font, size, rest.join(" "), maxW)];
+    return { size: minSize, lines: [s] };
 }
 
-/** Renders a 1200x630 PNG preview card using Vok's built-in CPU Canvas and PNG encoder. */
+function drawWordmark(c: Canvas, f: FontSet, x: f64, baselineY: f64, size: f64): void {
+    const vokW = f.bold.measure("vok", size);
+    void(c.text(f.bold, size, x, baselineY, "vok", Graphics.argb(COL_WORD_VOK, 255)));
+    void(c.text(f.bold, size, x + vokW, baselineY, "bench_", Graphics.argb(COL_PURPLE, 255)));
+}
+
+function renderBarPanel(c: Canvas, f: FontSet, bars: Vec<CardBar>, topY: i64, panelH: i64): void {
+    const padX = 56;
+    const panelW = OG_W - padX * 2;
+    c.fill(Graphics.area(padX, topY, panelW, panelH), Graphics.radii(16.0), Graphics.argb(COL_SURFACE, 255));
+    c.border(Graphics.area(padX, topY, panelW, panelH), Graphics.radii(16.0), Graphics.insets(1.5), Graphics.argb(COL_LINE, 255));
+
+    const shown = bars.slice(0, bars.length > 5 ? 5 : bars.length);
+    if (shown.length === 0) { return; }
+    let maxVal: i64 = 1;
+    for (const b of shown) {
+        if (b.value > maxVal) { maxVal = b.value; }
+    }
+
+    const innerTop = topY + 22;
+    const innerH = panelH - 44;
+    const rowStep = innerH / shown.length;
+    const barH = rowStep > 56 ? 34 : 28;
+    const labelX = f64(padX + 26);
+    const labelMaxW = 286.0;
+    const trackX = padX + 328;
+    const trackW = 588;
+    const valRightX = f64(padX + panelW - 26);
+
+    for (let i = 0; i < shown.length; i += 1) {
+        const b = shown[i];
+        const rowCenterY = innerTop + i * rowStep + rowStep / 2;
+        const barY = rowCenterY - barH / 2;
+        const textY = f64(rowCenterY + 7);
+
+        // Engine name + version (never truncated with ellipsis)
+        const fullLabel = b.version !== "" ? `${b.engine} ${b.version}` : b.engine;
+        const nameSz = fitSize(f.bold, 21.0, 14.0, fullLabel, labelMaxW);
+        const verSz = nameSz - 2.0 > 13.0 ? nameSz - 2.0 : 13.0;
+        const engW = f.bold.measure(b.engine, nameSz);
+        const gapW = b.version !== "" ? 8.0 : 0.0;
+        const verW = b.version !== "" ? f.mono.measure(b.version, verSz) : 0.0;
+        if (engW + gapW + verW <= labelMaxW) {
+            void(c.text(f.bold, nameSz, labelX, textY, b.engine, Graphics.argb(COL_FG, 255)));
+            if (b.version !== "") {
+                void(c.text(f.mono, verSz, labelX + engW + gapW, textY, b.version, Graphics.argb(COL_MUTED, 255)));
+            }
+        } else {
+            const fitSz = fitSize(f.bold, 19.0, 13.0, fullLabel, labelMaxW);
+            void(c.text(f.bold, fitSz, labelX, textY, fullLabel, Graphics.argb(COL_FG, 255)));
+        }
+
+        // Bar track + proportional purple bar
+        c.fill(Graphics.area(trackX, barY, trackW, barH), Graphics.radii(8.0), Graphics.argb(COL_SUNKEN, 255));
+        const fillW = Math.maxI64(14, (b.value * trackW + maxVal / 2) / maxVal);
+        const barCol = b.isLead ? COL_PURPLE : COL_BAR_OTHER;
+        c.fill(Graphics.area(trackX, barY, fillW, barH), Graphics.radii(8.0), Graphics.argb(barCol, 255));
+
+        // Right-aligned numeric tokens/s value
+        const valFont = b.isLead ? f.monoBold : f.mono;
+        const valSz = fitSize(valFont, 22.0, 16.0, b.valueText, 132.0);
+        const vw = valFont.measure(b.valueText, valSz);
+        const valCol = b.isLead ? COL_ACCENT : COL_FG;
+        void(c.text(valFont, valSz, valRightX - vw, textY, b.valueText, Graphics.argb(valCol, 255)));
+    }
+}
+
+/** Renders a 1200x630 PNG preview card in VokBench's light theme using only bundled upright Pretendard & JetBrains Mono fonts. */
 export function renderCardPng(spec: CardSpec): bytes {
     const f = loadFonts();
     const block = native().block(OG_W * OG_H * 4);
     const c = Canvas.of(block.row<u32>(0, OG_W * OG_H), OG_W, OG_H);
 
-    // Deep slate background with subtle diagonal tint
-    c.gradient(
-        Graphics.area(0, 0, OG_W, OG_H),
-        Graphics.radii(0.0),
-        { angle: 135.0, radial: false, stops: [
-            { at: 0.0, argb: Graphics.argb(0x0b1220, 255) },
-            { at: 1.0, argb: Graphics.argb(0x111c32, 255) }
-        ] }
-    );
-    // Top accent rule
-    c.fill(Graphics.area(0, 0, OG_W, 8), Graphics.radii(0.0), Graphics.argb(0x38bdf8, 255));
-    // Outer inner frame
-    c.border(Graphics.area(28, 28, OG_W - 56, OG_H - 56), Graphics.radii(18.0), Graphics.insets(1.5), Graphics.argb(0x23344f, 255));
+    // Light theme background (#f8fafc) + VokBench purple top accent bar (#6361ce)
+    c.fill(Graphics.area(0, 0, OG_W, OG_H), Graphics.radii(0.0), Graphics.argb(COL_BG, 255));
+    c.fill(Graphics.area(0, 0, OG_W, 6), Graphics.radii(0.0), Graphics.argb(COL_PURPLE, 255));
 
-    // Brand mark + kicker row
-    c.fill(Graphics.area(64, 62, 16, 16), Graphics.radii(4.0), Graphics.argb(0x38bdf8, 255));
-    void(c.text(f.bold, 24.0, 92.0, 78.0, "VokBench", Graphics.argb(0xf8fafc, 255)));
+    // Top row: vokbench_ wordmark + purple pill kicker
+    drawWordmark(c, f, 56.0, 68.0, 30.0);
     if (spec.kicker !== "") {
-        const kw = f.mono.measure(spec.kicker, 18.0) + 28.0;
-        const kx = f64(OG_W) - 64.0 - kw;
-        c.fill({ x: kx, y: 54.0, w: kw, h: 34.0 }, Graphics.radii(17.0), Graphics.argb(0x1b2b44, 255));
-        c.border({ x: kx, y: 54.0, w: kw, h: 34.0 }, Graphics.radii(17.0), Graphics.insets(1.0), Graphics.argb(0x38bdf8, 160));
-        void(c.text(f.mono, 18.0, kx + 14.0, 77.0, spec.kicker, Graphics.argb(0x7dd3fc, 255)));
+        const kSz = fitSize(f.monoBold, 16.0, 13.0, spec.kicker, 480.0);
+        const kw = f.monoBold.measure(spec.kicker, kSz) + 28.0;
+        const kx = f64(OG_W) - 56.0 - kw;
+        c.fill({ x: kx, y: 42.0, w: kw, h: 34.0 }, Graphics.radii(17.0), Graphics.argb(COL_ACCENT_SOFT, 255));
+        c.border({ x: kx, y: 42.0, w: kw, h: 34.0 }, Graphics.radii(17.0), Graphics.insets(1.0), Graphics.argb(COL_ACCENT_LINE, 255));
+        void(c.text(f.monoBold, kSz, kx + 14.0, 64.0, spec.kicker, Graphics.argb(COL_ACCENT, 255)));
     }
 
-    // Main title (up to 2 lines)
-    const titleLines = wrapTwoLines(f.bold, 50.0, spec.title, f64(OG_W - 128));
-    let ty = 166.0;
-    for (const line of titleLines) {
-        void(c.text(f.bold, 50.0, 64.0, ty, line, Graphics.argb(0xffffff, 255)));
-        ty += 60.0;
-    }
-
-    // Subtitle (up to 2 lines)
-    const subLines = wrapTwoLines(f.regular, 25.0, spec.subtitle, f64(OG_W - 128));
-    let sy = ty + 8.0;
-    for (const line of subLines) {
-        void(c.text(f.regular, 25.0, 64.0, sy, line, Graphics.argb(0x94a3b8, 255)));
-        sy += 34.0;
-    }
-
-    // Metric tiles row (up to 3 tiles)
-    const count = spec.metrics.length > 3 ? 3 : spec.metrics.length;
-    if (count > 0) {
-        const gap = 22;
-        const totalW = OG_W - 128;
-        const tileW = (totalW - gap * (count - 1)) / count;
-        const tileY = 356;
-        const tileH = 176;
-        for (let i = 0; i < count; i += 1) {
-            const m = spec.metrics[i];
-            const tx = 64 + i * (tileW + gap);
-            c.fill(Graphics.area(tx, tileY, tileW, tileH), Graphics.radii(14.0), Graphics.argb(0x162238, 255));
-            c.border(Graphics.area(tx, tileY, tileW, tileH), Graphics.radii(14.0), Graphics.insets(1.5), Graphics.argb(0x2a3e5e, 255));
-            const innerW = f64(tileW - 44);
-            void(c.text(f.mono, 18.0, f64(tx + 22), f64(tileY + 38), fitLine(f.mono, 18.0, m.label, innerW), Graphics.argb(0x7dd3fc, 255)));
-            void(c.text(f.bold, 36.0, f64(tx + 22), f64(tileY + 98), fitLine(f.bold, 36.0, m.value, innerW), Graphics.argb(0xf8fafc, 255)));
-            if (m.note !== "") {
-                void(c.text(f.regular, 19.0, f64(tx + 22), f64(tileY + 144), fitLine(f.regular, 19.0, m.note, innerW), Graphics.argb(0x94a3b8, 255)));
+    if (spec.bars.length > 0) {
+        // Bar-chart layout (home & model cards)
+        const titleSz = fitSize(f.bold, 42.0, 28.0, spec.title, f64(OG_W - 112));
+        void(c.text(f.bold, titleSz, 56.0, 134.0, spec.title, Graphics.argb(COL_FG, 255)));
+        if (spec.subtitle !== "") {
+            const subSz = fitSize(f.regular, 21.0, 15.0, spec.subtitle, f64(OG_W - 112));
+            void(c.text(f.regular, subSz, 56.0, 172.0, spec.subtitle, Graphics.argb(COL_MUTED, 255)));
+        }
+        renderBarPanel(c, f, spec.bars, 198, 338);
+    } else {
+        // Metric-tile layout (GPU, run & guide cards)
+        const titleFit = fitLines(f.bold, 44.0, 28.0, spec.title, f64(OG_W - 112));
+        let ty = 148.0;
+        for (const line of titleFit.lines) {
+            void(c.text(f.bold, titleFit.size, 56.0, ty, line, Graphics.argb(COL_FG, 255)));
+            ty += titleFit.size + 10.0;
+        }
+        if (spec.subtitle !== "") {
+            const subFit = fitLines(f.regular, 22.0, 16.0, spec.subtitle, f64(OG_W - 112));
+            let sy = ty + 6.0;
+            for (const line of subFit.lines) {
+                void(c.text(f.regular, subFit.size, 56.0, sy, line, Graphics.argb(COL_MUTED, 255)));
+                sy += subFit.size + 8.0;
+            }
+        }
+        const count = spec.metrics.length > 3 ? 3 : spec.metrics.length;
+        if (count > 0) {
+            const gap = 20;
+            const totalW = OG_W - 112;
+            const tileW = (totalW - gap * (count - 1)) / count;
+            const tileY = 342;
+            const tileH = 190;
+            for (let i = 0; i < count; i += 1) {
+                const m = spec.metrics[i];
+                const tx = 56 + i * (tileW + gap);
+                c.fill(Graphics.area(tx, tileY, tileW, tileH), Graphics.radii(14.0), Graphics.argb(COL_SURFACE, 255));
+                c.border(Graphics.area(tx, tileY, tileW, tileH), Graphics.radii(14.0), Graphics.insets(1.5), Graphics.argb(COL_LINE, 255));
+                const innerW = f64(tileW - 40);
+                const lblSz = fitSize(f.monoBold, 16.0, 12.0, m.label, innerW);
+                void(c.text(f.monoBold, lblSz, f64(tx + 20), f64(tileY + 38), m.label, Graphics.argb(COL_ACCENT, 255)));
+                const valSz = fitSize(f.bold, 34.0, 20.0, m.value, innerW);
+                void(c.text(f.bold, valSz, f64(tx + 20), f64(tileY + 98), m.value, Graphics.argb(COL_FG, 255)));
+                if (m.note !== "") {
+                    const noteFit = fitLines(f.regular, 18.0, 13.0, m.note, innerW);
+                    let ny = f64(tileY + 138);
+                    for (const nl of noteFit.lines) {
+                        void(c.text(f.regular, noteFit.size, f64(tx + 20), ny, nl, Graphics.argb(COL_MUTED, 255)));
+                        ny += noteFit.size + 5.0;
+                    }
+                }
             }
         }
     }
 
     // Footer bar
-    c.fill(Graphics.area(64, 560, OG_W - 128, 1), Graphics.radii(0.0), Graphics.argb(0x23344f, 255));
-    const footLeft = spec.footer !== "" ? spec.footer : "Open benchmarks you can repeat · Apache-2.0";
-    void(c.text(f.regular, 19.0, 64.0, 592.0, fitLine(f.regular, 19.0, footLeft, 760.0), Graphics.argb(0x94a3b8, 255)));
+    c.fill(Graphics.area(56, 558, OG_W - 112, 1), Graphics.radii(0.0), Graphics.argb(COL_LINE, 255));
     const rightTag = "bench.vok.sh";
-    const rw = f.mono.measure(rightTag, 19.0);
-    void(c.text(f.mono, 19.0, f64(OG_W) - 64.0 - rw, 592.0, rightTag, Graphics.argb(0x38bdf8, 255)));
+    const rw = f.monoBold.measure(rightTag, 18.0);
+    const footLeft = spec.footer !== "" ? spec.footer : "Measured by us: the makers of Vok";
+    const footMaxW = f64(OG_W - 112) - rw - 24.0;
+    const footSz = fitSize(f.regular, 18.0, 13.0, footLeft, footMaxW);
+    void(c.text(f.regular, footSz, 56.0, 594.0, footLeft, Graphics.argb(COL_MUTED, 255)));
+    void(c.text(f.monoBold, 18.0, f64(OG_W) - 56.0 - rw, 594.0, rightTag, Graphics.argb(COL_PURPLE, 255)));
 
     const bmp = c.bitmap();
     return Image.png({ width: bmp.width, height: bmp.height, channels: 4, pixels: bmp.pixels });
@@ -256,6 +423,10 @@ function entityFactsSummary(entity: Catalog.EntityPage): string {
     return parts.join(" · ");
 }
 
+function leaderName(l: Answers.LeaderSummary): string {
+    return l.version !== "" ? `${l.engine} ${l.version}` : l.engine;
+}
+
 export function entityHead(origin: string, kind: string, key: string, data: Answers.EntityData, canonical: bool): string {
     const plural = kind === "model" ? "models" : (kind === "gpu" ? "gpus" : kind);
     const url = `${origin}/${plural}/${key}`;
@@ -266,11 +437,11 @@ export function entityHead(origin: string, kind: string, key: string, data: Answ
         const hl = data.shown.headline!;
         if (hl.many !== undefined) {
             const m = hl.many!;
-            desc += ` ${m.heading}: ${m.engine} ${m.value} ${m.unit}.`;
+            desc += ` ${m.heading}: ${leaderName(m)} ${m.value} ${m.unit}.`;
         }
         if (hl.solo !== undefined) {
             const s = hl.solo!;
-            desc += ` ${s.heading}: ${s.engine} ${s.value} ${s.unit}.`;
+            desc += ` ${s.heading}: ${leaderName(s)} ${s.value} ${s.unit}.`;
         }
     } else if (data.shown.rows > 0) {
         desc += ` ${Text.grouped(data.shown.rows)} current benchmark runs.`;
@@ -290,54 +461,155 @@ export function runHead(origin: string, v: Catalog.RunView, canonical: bool): st
     const r = v.run;
     const gpuLabel = Catalog.gpuShortLabel(v.hw);
     const url = `${origin}/runs/${r.id}`;
-    const title = `${v.engine.name} · ${v.model.name} on ${gpuLabel} · VokBench`;
+    const ver = displayEngineVersion(r.engineVersion);
+    const engVer = ver !== "" ? `${v.engine.name} ${ver}` : v.engine.name;
+    const title = `${engVer} · ${v.model.name} on ${gpuLabel} · VokBench`;
     const speed = runSpeedText(v);
     const ttft = r.ttftMs > 0 ? `, TTFT ${Text.grouped(r.ttftMs)} ms` : "";
-    const desc = `${v.engine.name} ${r.engineVersion} running ${v.model.name} on ${gpuLabel}: ${speed}${ttft} (${workloadShort(r.workload)}, c=${r.slots}, ${r.quant !== "" ? r.quant : "default quant"}, ${r.measuredDay}).`;
+    const desc = `${engVer} running ${v.model.name} on ${gpuLabel}: ${speed}${ttft} (${workloadShort(r.workload)}, c=${r.slots}, ${r.quant !== "" ? r.quant : "default quant"}, ${r.measuredDay}).`;
     return pageHead(url, title, desc, "article", `${origin}/og/run/${r.id}.png`, canonical);
 }
 
-function buildHomeCard(context: Table.Context): CardSpec throws Model.Rejection {
-    const cat = Catalog.loadCatalog(context);
-    const meta = cat.meta;
-    const domains = Domains.domainSummaries(context, cat);
-    let metrics: Vec<CardMetric> = [
-        {
-            label: "LLM SERVING",
-            value: `${Text.grouped(meta.latestRuns)} runs`,
-            note: `${Text.grouped(meta.models.length)} models · ${Text.grouped(meta.gpus.length)} GPUs · ${Text.grouped(meta.engines.length)} engines`
+type BarBoard = {
+    modelName: string;
+    gpuLabel: string;
+    users: i64;
+    bars: Vec<CardBar>;
+    latestDay: string;
+};
+
+/** Builds the newest-engine bar chart for (MODEL_SLUG, GPU_KEY), preferring 32 concurrent users. */
+function buildBarBoard(cat: Catalog.Catalog, modelSlug: string, gpuKey: string): Option<BarBoard> {
+    if (modelSlug === "" || gpuKey === "") { return undefined; }
+    const f: Catalog.Filter = { ...Catalog.entityFilter("", ""), model: modelSlug, gpu: gpuKey };
+    const latest = Catalog.filterRuns(cat, f);
+    if (latest.length === 0) { return undefined; }
+    const allPool = Catalog.filterRunsUnsorted(cat, { ...f, allVersions: true });
+    const computed = Ranking.boards(cat, f, latest, allPool);
+
+    let chosen: Option<Ranking.Board> = computed.boards.find(b => b.measure === "all" && b.users === 32 && b.workloadId === "parallel-32x" && b.entries.length > 0);
+    if (chosen === undefined) {
+        chosen = computed.boards.find(b => b.measure === "all" && b.users === 32 && b.entries.length > 0);
+    }
+    if (chosen === undefined) {
+        const multi = computed.boards
+            .filter(b => b.measure === "all" && b.users > 1 && b.entries.length > 0)
+            .toSorted((a, b) => a.entries.length !== b.entries.length ? a.entries.length > b.entries.length : a.users > b.users);
+        if (multi.length > 0) { chosen = Option.some(multi[0]); }
+    }
+    if (chosen === undefined) {
+        for (const wl of ["solo-conv", "solo-prose", "solo-code", "solo-json"]) {
+            const b = computed.boards.find(each => each.measure === "one" && each.workloadId === wl && each.entries.length > 0);
+            if (b !== undefined) { chosen = b; break; }
         }
-    ];
-    const hl = Answers.buildHeadline(cat, Catalog.entityFilter("", ""), true);
-    if (hl !== undefined && hl!.many !== undefined) {
-        const m = hl!.many!;
-        metrics.push({
-            label: m.heading.asciiUpperCase(),
-            value: `${m.value} ${m.unit}`,
-            note: `${m.engine} · ${hl!.modelName} · ${hl!.gpuLabel}`
+    }
+    if (chosen === undefined) { return undefined; }
+    const board = chosen!;
+    let bars: Vec<CardBar> = [];
+    let latestDay = "";
+    for (const e of board.entries) {
+        const val = Ranking.valueOf(e.view, board.measure);
+        if (val <= 0) { continue; }
+        if (e.view.run.measuredDay > latestDay) { latestDay = e.view.run.measuredDay; }
+        bars.push({
+            engine: e.view.engine.name,
+            version: displayEngineVersion(e.view.run.engineVersion),
+            value: val,
+            valueText: Catalog.fmtTpsShort(val),
+            isLead: e.place === 1
         });
     }
-    if (hl !== undefined && hl!.solo !== undefined) {
-        const s = hl!.solo!;
-        metrics.push({
-            label: s.heading.asciiUpperCase(),
-            value: `${s.value} ${s.unit}`,
-            note: `${s.engine} · higher is faster`
-        });
-    }
-    const sub = domains.length > 0 && domains[0].headline !== ""
-        ? domains[0].headline
-        : "LLM serving, databases, compiled languages, and web servers measured on identical rules.";
+    if (bars.length === 0) { return undefined; }
+    bars.sort((a, b) => a.value > b.value);
+    const first = board.entries[0].view;
+    return Option.some({
+        modelName: first.model.name,
+        gpuLabel: Catalog.gpuShortLabel(first.hw),
+        users: board.users,
+        bars: bars.slice(0, bars.length > 5 ? 5 : bars.length),
+        latestDay
+    });
+}
+
+function barCardFromBoard(bb: BarBoard): CardSpec {
+    const usersTag = bb.users === 1 ? "1 USER" : `${bb.users} USERS`;
+    const usersText = bb.users === 1 ? "1 user" : `${bb.users} concurrent users`;
+    const dateTail = bb.latestDay !== "" ? ` · ${bb.latestDay}` : "";
     return {
-        kicker: "OPEN BENCHMARKS",
-        title: "Open benchmarks you can repeat",
-        subtitle: sub,
-        metrics,
-        footer: `${Text.grouped(domains.length)} benchmark areas · Open source (Apache-2.0)`
+        kicker: usersTag,
+        title: `${bb.modelName} on ${bb.gpuLabel}`,
+        subtitle: `${usersText} · tokens/s, higher is faster`,
+        bars: bb.bars,
+        metrics: [],
+        footer: `Measured by us: the makers of Vok${dateTail}`
     };
 }
 
-function buildEntityCard(context: Table.Context, kind: string, key: string): Option<CardSpec> {
+/** Builds the CardSpec for `/og/home.png` (bar chart of newest engines at 32 users on the featured pair). */
+export function buildHomeCardSpec(context: Table.Context): CardSpec throws Model.Rejection {
+    const cat = Catalog.loadCatalog(context);
+    const best = Ranking.widestMultiPair(cat);
+    const bb = buildBarBoard(cat, best.model, best.gpu);
+    if (bb !== undefined) {
+        return barCardFromBoard(bb!);
+    }
+    const meta = cat.meta;
+    return {
+        kicker: "OPEN BENCHMARKS",
+        title: "Open benchmarks you can repeat",
+        subtitle: "tokens/s, higher is faster",
+        bars: [],
+        metrics: [
+            {
+                label: "LLM SERVING",
+                value: `${Text.grouped(meta.latestRuns)} runs`,
+                note: `${Text.grouped(meta.models.length)} models · ${Text.grouped(meta.gpus.length)} GPUs · ${Text.grouped(meta.engines.length)} engines`
+            }
+        ],
+        footer: "Measured by us: the makers of Vok"
+    };
+}
+
+function bestGpuForModel(cat: Catalog.Catalog, modelSlug: string): string {
+    const matching = Catalog.filterRunsUnsorted(cat, { ...Catalog.entityFilter("", ""), model: modelSlug });
+    let counts32 = new Map<string, Set<string>>();
+    let multiCounts = new Map<string, i64>();
+    let allCounts = new Map<string, i64>();
+    for (const v of matching) {
+        if (v.gap !== "") { continue; }
+        const g = Catalog.gpuSlug(v.hw.gpuModel);
+        allCounts.set(g, (allCounts.get(g) ?? 0) + 1);
+        if (v.run.slots > 1) { multiCounts.set(g, (multiCounts.get(g) ?? 0) + 1); }
+        if (v.run.slots === 32 && v.run.decodeAggX10 > 0) {
+            let set = counts32.get(g) ?? new Set<string>();
+            set.add(v.engine.slug);
+            counts32.set(g, set);
+        }
+    }
+    let bestGpu = "";
+    let best32: i64 = -1;
+    let bestMulti: i64 = -1;
+    let bestAll: i64 = -1;
+    for (const [g, cnt] of allCounts.entries()) {
+        const c32 = counts32.get(g)?.size() ?? 0;
+        const mc = multiCounts.get(g) ?? 0;
+        if (c32 !== best32 ? c32 > best32 : (mc !== bestMulti ? mc > bestMulti : cnt > bestAll)) {
+            bestGpu = g; best32 = c32; bestMulti = mc; bestAll = cnt;
+        }
+    }
+    return bestGpu;
+}
+
+/** Builds the CardSpec for `/og/model/<key>.png` or `/og/gpu/<key>.png`. */
+export function buildEntityCardSpec(context: Table.Context, kind: string, key: string): Option<CardSpec> throws Model.Rejection {
+    if (kind === "model") {
+        const cat = Catalog.loadCatalog(context);
+        const gpuKey = bestGpuForModel(cat, key);
+        const bb = buildBarBoard(cat, key, gpuKey);
+        if (bb !== undefined) {
+            return Option.some(barCardFromBoard(bb!));
+        }
+    }
     const data = Answers.loadEntity(context, kind, key, Catalog.entityFilter("", ""));
     if (data === undefined) { return undefined; }
     const d = data!;
@@ -346,18 +618,20 @@ function buildEntityCard(context: Table.Context, kind: string, key: string): Opt
         const hl = d.shown.headline!;
         if (hl.many !== undefined) {
             const m = hl.many!;
+            const lead = leaderName(m);
             metrics.push({
                 label: m.heading.asciiUpperCase(),
                 value: `${m.value} ${m.unit}`,
-                note: `${m.engine}${m.margin !== "" ? " · " + m.margin.split(" · ")[0] : ""}`
+                note: m.margin !== "" ? `${lead} · ${m.margin.split(" · ")[0]}` : lead
             });
         }
         if (hl.solo !== undefined) {
             const s = hl.solo!;
+            const lead = leaderName(s);
             metrics.push({
                 label: s.heading.asciiUpperCase(),
                 value: `${s.value} ${s.unit}`,
-                note: `${s.engine}${s.margin !== "" ? " · " + s.margin.split(" · ")[0] : ""}`
+                note: s.margin !== "" ? `${lead} · ${s.margin.split(" · ")[0]}` : `${lead} · higher is faster`
             });
         }
     }
@@ -370,9 +644,10 @@ function buildEntityCard(context: Table.Context, kind: string, key: string): Opt
     return Option.some({
         kicker: kind === "model" ? "MODEL BENCHMARKS" : "GPU BENCHMARKS",
         title: d.entity.title,
-        subtitle: facts !== "" ? facts : `Live ${kind} serving speeds across open engines`,
+        subtitle: facts !== "" ? facts : "tokens/s, higher is faster",
+        bars: [],
         metrics,
-        footer: `VokBench · /${kind === "model" ? "models" : "gpus"}/${key}`
+        footer: "Measured by us: the makers of Vok"
     });
 }
 
@@ -382,6 +657,8 @@ function buildRunCard(context: Table.Context, id: string): Option<CardSpec> thro
     const rv = v!;
     const r = rv.run;
     const gpuLabel = Catalog.gpuShortLabel(rv.hw);
+    const ver = displayEngineVersion(r.engineVersion);
+    const engVer = ver !== "" ? `${rv.engine.name} ${ver}` : rv.engine.name;
     let metrics: Vec<CardMetric> = [
         {
             label: "THROUGHPUT",
@@ -399,7 +676,7 @@ function buildRunCard(context: Table.Context, id: string): Option<CardSpec> thro
         metrics.push({
             label: "PER USER",
             value: `${Catalog.fmtTpsShort(r.decodeSoloX10)} tok/s`,
-            note: `Concurrency c=${r.slots}`
+            note: `${r.slots} concurrent users`
         });
     }
     metrics.push({
@@ -407,13 +684,14 @@ function buildRunCard(context: Table.Context, id: string): Option<CardSpec> thro
         value: `${workloadShort(r.workload)} · c=${r.slots}`,
         note: `${r.quant !== "" ? r.quant : "default"} · ${r.measuredDay}`
     });
-    const vramTxt = rv.hw.vramTotalMib > 0 ? ` (${(rv.hw.vramTotalMib + 512) / 1024} GB)` : "";
+    const vramTxt = rv.hw.vramTotalMib > 0 ? ` · ${(rv.hw.vramTotalMib + 512) / 1024} GB` : "";
     return Option.some({
-        kicker: `${rv.engine.name.asciiUpperCase()} ${r.engineVersion}`,
+        kicker: engVer.asciiUpperCase(),
         title: `${rv.model.name} on ${gpuLabel}`,
-        subtitle: `${rv.engine.name} ${r.engineVersion} · ${rv.hw.gpuCount}x ${gpuLabel}${vramTxt}`,
+        subtitle: `${engVer} · ${rv.hw.gpuCount}x ${gpuLabel}${vramTxt}`,
+        bars: [],
         metrics,
-        footer: `Run ${r.id} · Measured ${r.measuredDay}`
+        footer: `Measured ${r.measuredDay} · Measured by us: the makers of Vok`
     });
 }
 
@@ -429,11 +707,11 @@ function buildGuideCard(context: Table.Context, slug: string): Option<CardSpec> 
         if (hl !== undefined) {
             if (hl!.many !== undefined) {
                 const m = hl!.many!;
-                metrics.push({ label: m.heading.asciiUpperCase(), value: `${m.value} ${m.unit}`, note: `${m.engine} · ${hl!.gpuLabel}` });
+                metrics.push({ label: m.heading.asciiUpperCase(), value: `${m.value} ${m.unit}`, note: `${leaderName(m)} · ${hl!.gpuLabel}` });
             }
             if (hl!.solo !== undefined) {
                 const s = hl!.solo!;
-                metrics.push({ label: s.heading.asciiUpperCase(), value: `${s.value} ${s.unit}`, note: `${s.engine} · higher is faster` });
+                metrics.push({ label: s.heading.asciiUpperCase(), value: `${s.value} ${s.unit}`, note: `${leaderName(s)} · higher is faster` });
             }
         }
     }
@@ -446,8 +724,9 @@ function buildGuideCard(context: Table.Context, slug: string): Option<CardSpec> 
         kicker: "PRACTICAL GUIDE",
         title: guide.title,
         subtitle: guide.description,
+        bars: [],
         metrics,
-        footer: `VokBench Guides · /guides/${guide.slug}`
+        footer: `Updated ${guide.updated} · Measured by us: the makers of Vok`
     });
 }
 
@@ -459,11 +738,11 @@ export function ogImageReply(request: Request, context: Table.Context): Option<R
     let spec: Option<CardSpec> = undefined;
     try {
         if (inner === "home") {
-            spec = Option.some(buildHomeCard(context));
+            spec = Option.some(buildHomeCardSpec(context));
         } else if (inner.startsWith("model/")) {
-            spec = buildEntityCard(context, "model", inner.withoutPrefix("model/"));
+            spec = buildEntityCardSpec(context, "model", inner.withoutPrefix("model/"));
         } else if (inner.startsWith("gpu/")) {
-            spec = buildEntityCard(context, "gpu", inner.withoutPrefix("gpu/"));
+            spec = buildEntityCardSpec(context, "gpu", inner.withoutPrefix("gpu/"));
         } else if (inner.startsWith("run/")) {
             spec = buildRunCard(context, inner.withoutPrefix("run/"));
         } else if (inner.startsWith("guide/")) {
