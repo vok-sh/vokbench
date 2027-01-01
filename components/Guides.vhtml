@@ -1,0 +1,26 @@
+<!-- SPDX-FileCopyrightText: 2027 Giz Inc. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<script>
+import {Guide} from "../web/guides.vok";
+</script>
+
+<!-- The guides of a model or a GPU near the top of its page: nothing at all when there is none. -->
+<template fn="block(guides: Vec<Guide>)" export>
+    <section if={guides.length > 0} class="ui-card b-section g-block" aria-labelledby="g-block-title">
+        <div class="in">
+            <h2 id="g-block-title" class="g-block-title">Guides</h2>
+            <ul class="g-items">
+                <li each={g of guides}>{item(g)}</li>
+            </ul>
+        </div>
+    </section>
+</template>
+
+<!-- One guide in a list: its title, one line and its date. -->
+<template fn="item(g: Guide)" export>
+    <a class="g-item" href={"/guides/" + g.slug}>
+        <span class="g-item-title">{g.title}</span>
+        <span class="g-item-line">{g.description}</span>
+        <span class="g-item-meta mono small muted">{g.updated !== g.date ? g.date + " · updated " + g.updated : g.date}{" · " + `${g.minutes}` + " min read"}</span>
+    </a>
+</template>

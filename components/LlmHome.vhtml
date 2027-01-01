@@ -16,6 +16,8 @@ import * as Picker from "../web/picker.vok";
 import * as Input from "../web/input.vok";
 import * as Domains from "../web/domains.vok";
 import * as RunBoards from "./RunBoards.vhtml";
+import * as Guides from "../web/guides.vok";
+import * as GuideList from "./Guides.vhtml";
 
 export type OverviewData = {
     meta: Catalog.CatalogMeta;
@@ -133,6 +135,7 @@ function loadLlm(context: Table.Context, request: Http.Request): Option<Home> th
                 <a href="/how-we-measure#words">What the words mean</a>{"."}
             </p>
         </header>
+        {GuideList.block(Guides.chosen(h.f.model, h.f.gpu))}
         {RunBoards.runs(meta, { f: h.f, base: "/llm", lock: "" }, h.shown)}
     </div>
 </template>

@@ -11,6 +11,8 @@ import {lines, plural, coverage, indexLede, vokMayRun} from "../web/format.vok";
 import * as Conditions from "./Conditions.vhtml";
 import {Shown} from "../web/answers.vok";
 import * as RunBoards from "./RunBoards.vhtml";
+import * as Guides from "../web/guides.vok";
+import * as GuideList from "./Guides.vhtml";
 
 function eyebrowCount(kind: string, rows: Vec<EntityRow>): string {
     if (kind === "engine") {
@@ -82,6 +84,8 @@ function metaSummaryLabel(kind: string, hasTradeoffs: bool): string {
                 </div>
             </div>
         </section>
+
+        {GuideList.block(Guides.about(e.kind, e.key))}
 
         <details if={hasMeta} class="ui-card b-section vb-entity-meta" data-desktop-open="">
             <summary class="vb-entity-meta-btn">{metaSummaryLabel(e.kind, eng !== undefined)}</summary>

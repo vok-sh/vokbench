@@ -2,17 +2,19 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // `/sitemap.xml`: the public pages that a search engine should list. It names the overview pages and one page for each model, GPU,
-// engine and published suite. The pages of single runs are reached from these, and pages about people are not offered.
+// engine and published suite, and each guide. The pages of single runs are reached from these, and pages about people are not offered.
 import * as Http from "vok/http";
 import * as Model from "@vok/model/model";
 import * as Table from "@vok/app/table";
 import * as Catalog from "./catalog_query.vok";
 import * as Comparisons from "./comparisons.vok";
 import * as Visibility from "./visibility.vok";
+import * as Guides from "./guides.vok";
 
 /** The paths in the sitemap, each once: only pages that a visitor without an account can open. */
 export function paths(context: Table.Context): Vec<string> throws Model.Rejection {
-    let out: Vec<string> = ["/", "/llm", "/compare", "/models", "/gpus", "/engines", "/how-we-measure"];
+    let out: Vec<string> = ["/", "/llm", "/compare", "/models", "/gpus", "/engines", "/how-we-measure", "/guides"];
+    out.push(...Guides.all().map(g => `/guides/${Http.encode(g.slug)}`));
     const held = Comparisons.loadHeld(context);
     const areas: Vec<{ root: string; view: Option<Comparisons.AreaPage>; }> = [
         { root: "/databases", view: Comparisons.databaseView(held, "clickbench", "") },

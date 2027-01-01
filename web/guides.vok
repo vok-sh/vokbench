@@ -1,0 +1,165 @@
+// SPDX-FileCopyrightText: 2027 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Guides: the Markdown files of `guides/`, built into the server by the folder's `.routes` module, so that adding a file is
+// all that a new guide needs. Each is read once: its front matter, its article HTML (clips as `:::video` blocks, headings that
+// link to themselves) and its contents. The pages `/guides`, `/guides/NAME`, the feed, the sitemap and the blocks on the
+// pages of models and GPUs all read this list. `guides/index.md` tells how to write one and is no guide.
+import * as Memory from "vok/memory";
+import * as Html from "vok/html";
+import * as Http from "vok/http";
+import * as Time from "vok/time";
+import * as JsonMod from "vok/json";
+import {Markdown, Content} from "@vok/app";
+import {site as folder} from "../guides/.routes";
+
+export type Guide = {
+    slug: string; title: string; description: string; date: string; updated: string; author: string; authorUrl: string;
+    tags: Vec<string>; models: Vec<string>; gpus: Vec<string>; cover: string;
+    html: string; headings: Vec<Markdown.Heading>; minutes: i64; problems: Vec<string>;
+};
+
+const READ = Memory.create<Option<Vec<Guide>>>(undefined);
+const ALERTS = ["note", "tip", "important", "warning", "caution"];
+
+/** Every guide, newest first (by its date, then by its update). */
+export function all(): Vec<Guide> {
+    const kept = Memory.load(READ);
+    if (kept !== undefined) { return kept!; }
+    let out: Vec<Guide> = [];
+    for (const route of folder().routes) {
+        if (route.kind !== "markdown" || route.pattern === "/") { continue; }
+        out.push(read(route.pattern.withoutPrefix("/"), route.text));
+    }
+    out = out.toSorted((a, b) => { return a.date !== b.date ? a.date > b.date : a.updated > b.updated; });
+    Memory.store(READ, out);
+    return out;
+}
+
+export function find(slug: string): Option<Guide> { return all().find(g => g.slug === slug); }
+
+/** The guides of the model or GPU KEY (KIND "model" or "gpu"); none for any other kind. */
+export function about(kind: string, key: string): Vec<Guide> {
+    if (key === "") { return []; }
+    if (kind === "model") { return all().filter(g => g.models.includes(key)); }
+    if (kind === "gpu") { return all().filter(g => g.gpus.includes(key)); }
+    return [];
+}
+
+/** The guides of a chosen model and GPU (either may be ""), each once. */
+export function chosen(model: string, gpu: string): Vec<Guide> {
+    return all().filter(g => (model !== "" && g.models.includes(model)) || (gpu !== "" && g.gpus.includes(gpu)));
+}
+
+/** What is wrong with the guides when the catalogue knows the models MODELS and the GPUs GPUS: a test fails on each. */
+export function problems(models: Vec<string>, gpus: Vec<string>): Vec<string> {
+    let out: Vec<string> = [];
+    for (const g of all()) {
+        for (const p of g.problems) { out.push(`guides/${g.slug}.md: ${p}`); }
+        for (const m of g.models) { if (!models.includes(m)) { out.push(`guides/${g.slug}.md: no model ${m} in the catalogue`); } }
+        for (const k of g.gpus) { if (!gpus.includes(k)) { out.push(`guides/${g.slug}.md: no GPU ${k} in the catalogue`); } }
+    }
+    return out;
+}
+
+/** The guide NAME from its Markdown SOURCE. */
+export function read(slug: string, source: string): Guide {
+    // The first level-1 heading is the title of the page, which the page writes from the front matter.
+    let lines: Vec<string> = [];
+    let titled = false;
+    for (const line of source.replaceAll("\r\n", "\n").split("\n")) {
+        // A `# ` line in a code block is a comment of the code, no title.
+        if (line.startsWith("```")) { titled = true; }
+        if (!titled && line.startsWith("# ")) { titled = true; continue; }
+        lines.push(line);
+    }
+    const doc = Markdown.parse(lines.join("\n"), { run: "", value: () => { throw "a guide has no values"; }, block: block, href: target => target });
+    const field = (name: string): string => doc.frontmatter.find(a => a.name === name)?.value ?? "";
+    let problems = doc.problems;
+    for (const name of ["title", "description", "date"]) { if (field(name) === "") { problems.push(`front matter has no ${name}`); } }
+    for (const name of ["date", "updated"]) {
+        if (field(name) !== "" && Content.parseDateMs(field(name)) <= 0) { problems.push(`front matter ${name} is not a date`); }
+    }
+    if (field("models") === "" && field("gpus") === "") { problems.push("front matter names no model and no GPU"); }
+    let html = string(doc.html);
+    for (const h of doc.headings) {
+        const id = Html.escaped(h.id);
+        html = html.replace(`<h${h.level} id="${id}">`, `<h${h.level} id="${id}"><a class="g-anchor" href="#${id}" aria-label="Link to this section">#</a>`);
+    }
+    return {
+        slug, title: field("title"), description: field("description"), date: field("date"),
+        updated: field("updated") !== "" ? field("updated") : field("date"), author: field("author"), authorUrl: field("authorUrl"),
+        tags: Content.parseTags(field("tags")), models: Content.parseTags(field("models")), gpus: Content.parseTags(field("gpus")), cover: field("cover"),
+        html, headings: doc.headings.filter(h => h.level === 2), minutes: Content.readingMinutes(doc.text), problems
+    };
+}
+
+/** A clip `:::video{src poster}` (it never plays by itself, and starts muted), or a GitHub alert. */
+function block(name: string, attributes: Vec<Html.Attribute>, children: bytes): bytes throws string {
+    if (ALERTS.includes(name)) { return b"<div class=\"g-alert g-" + utf8(name) + b"\">" + children + b"</div>"; }
+    if (name !== "video") { throw `no block ${name} in a guide`; }
+    const value = (key: string): string => attributes.find(a => a.name === key)?.value ?? "";
+    if (!Html.safeUrl(value("src")) || value("src") === "") { throw "a video needs a src"; }
+    if (!Html.safeUrl(value("poster")) || value("poster") === "") { throw "a video needs a poster"; }
+    let out = b"<figure class=\"g-clip\"><video controls muted playsinline preload=\"none\"";
+    Html.attribute(out, "poster", value("poster")); Html.attribute(out, "src", value("src"));
+    out += b"></video>";
+    if (children.length > 0) { out += b"<figcaption>" + children + b"</figcaption>"; }
+    return out + b"</figure>";
+}
+
+/** The head of an article: canonical, description, Open Graph and its structured data as an Article. CANONICAL is false when
+ * the layout already names the address (an address with a query). */
+export function head(origin: string, g: Guide, canonical: bool): string {
+    const url = `${origin}/guides/${g.slug}`;
+    const text = (value: string): JsonMod.Json => ({ kind: "string", value });
+    const object = (keys: Vec<string>, values: Vec<JsonMod.Json>): JsonMod.Json => ({ kind: "object", keys, values });
+    let keys = ["@context", "@type", "headline", "description", "url", "datePublished", "dateModified", "publisher"];
+    let values = [
+        text("https://schema.org"), text("TechArticle"), text(g.title), text(g.description), text(url),
+        text(Time.iso(Content.parseDateMs(g.date))), text(Time.iso(Content.parseDateMs(g.updated))),
+        object(["@type", "name", "url"], [text("Organization"), text("VokBench"), text(`${origin}/`)])
+    ];
+    if (g.author !== "") {
+        keys.push("author");
+        values.push(object(["@type", "name", "url"], [text("Person"), text(g.author), text(g.authorUrl)]));
+    }
+    if (g.cover !== "") { keys.push("image"); values.push(text(g.cover)); }
+    if (g.tags.length > 0) { keys.push("keywords"); values.push(text(g.tags.join(", "))); }
+    let out = pageHead(url, g.title, g.description, "article", g.cover, canonical);
+    out += `<meta property="article:published_time" content="${Html.escaped(g.date)}">`;
+    out += `<meta property="article:modified_time" content="${Html.escaped(g.updated)}">`;
+    // "</" ends a script element, so the data never holds it.
+    return out + `<script type="application/ld+json">${JsonMod.stringify(object(keys, values)).replaceAll("</", "<\\/")}</script>`;
+}
+
+/** The head of the list, with its feed. */
+export function listHead(origin: string, canonical: bool): string {
+    return pageHead(`${origin}/guides`, "Guides · VokBench", DESCRIPTION, "website", "", canonical)
+        + `<link rel="alternate" type="application/rss+xml" title="VokBench guides" href="${Html.escaped(origin)}/guides/rss.xml">`;
+}
+
+function pageHead(url: string, title: string, description: string, type: string, cover: string, canonical: bool): string {
+    let out = canonical ? `<link rel="canonical" href="${Html.escaped(url)}">` : "";
+    out += `<meta name="description" content="${Html.escaped(description)}">`;
+    out += `<meta property="og:type" content="${type}"><meta property="og:url" content="${Html.escaped(url)}">`;
+    out += `<meta property="og:site_name" content="VokBench"><meta property="og:title" content="${Html.escaped(title)}">`;
+    out += `<meta property="og:description" content="${Html.escaped(description)}">`;
+    if (cover !== "") { out += `<meta property="og:image" content="${Html.escaped(cover)}"><meta name="twitter:card" content="summary_large_image">`; }
+    return out;
+}
+
+export const DESCRIPTION = "How to run open models on your own GPU: setups, commands, measured speeds and known faults, with every number linked to its run.";
+
+/** The feed at /guides/rss.xml (RSS 2.0), newest first. */
+export function rss(origin: string): string {
+    let items = "";
+    for (const g of all()) {
+        const url = Html.escaped(`${origin}/guides/${g.slug}`);
+        items += `<item><title>${Html.escaped(g.title)}</title><link>${url}</link><guid>${url}</guid>`
+            + `<pubDate>${Http.httpDate(Content.parseDateMs(g.date))}</pubDate><description>${Html.escaped(g.description)}</description></item>\n`;
+    }
+    return `<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom"><channel>\n`
+        + `<title>VokBench guides</title><link>${Html.escaped(origin)}/guides</link><description>${Html.escaped(DESCRIPTION)}</description>`
+        + `<atom:link href="${Html.escaped(origin)}/guides/rss.xml" rel="self" type="application/rss+xml"/>\n${items}</channel></rss>\n`;
+}

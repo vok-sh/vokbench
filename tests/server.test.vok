@@ -43,6 +43,7 @@ import {engineSpecs} from "../common/engines.vok";
 import * as Auth from "../web/auth.vok";
 import * as ApiUtil from "../web/api_util.vok";
 import * as WebServer from "../web/server.vok";
+import * as Guides from "../web/guides.vok";
 
 function freshContext(tag: string, importFile: string = "", origin: string = "http://127.0.0.1:18810"): { ctx: WebServer.BenchApp; dbPath: string; } {
     const dbPath = `${sys.temporaryDir()!.temporaryPath()!}/vokbench-test-${tag}-${sys.time()}.db`;
@@ -3440,4 +3441,62 @@ test("clearable filters without 308 redirects, one honest ranking with 2%/5% tie
     } finally {
         cleanupDb(dbPath);
     }
+});
+test("guides: each file of guides/ is a page, on the pages of its model and GPUs, in the sitemap and the feed", () => {
+    const { ctx, dbPath } = freshContext("guides");
+    try {
+        const get = (path: string): Http.Response => ctx.answer(Request("GET", path, [], b""));
+        const slug = "run-qwen4-35b-a3b-locally";
+        const g = Guides.find(slug)!;
+        expect(g.title).toContain("Run Qwen4-35B-A3B locally");
+        expect(g.date).toBe("2026-12-31"); expect(g.models).toEqual(["qwen4-35b-a3b"]); expect(g.gpus).toContain("nvidia-geforce-rtx-5090");
+        expect(Guides.all().some(each => each.slug === "index")).toBe(false);
+        // Every model and GPU that a guide names is in the catalogue; a key that is not fails here, not on the page.
+        const cat = Catalog.loadCatalog(tableCtx(ctx))!;
+        const keys = (kind: string): Vec<string> => Catalog.entityIndex(cat, kind).map(row => row.key);
+        expect(Guides.problems(keys("model"), keys("gpu"))).toEqual([]);
+        expect(Guides.problems([], keys("gpu")).some(p => p.includes("no model qwen4-35b-a3b"))).toBe(true);
+        expect(Guides.problems(keys("model"), []).some(p => p.includes("no GPU nvidia-geforce-rtx-5090"))).toBe(true);
+        // Front matter: a guide without a date or any key, or with a clip without a poster, names what is missing.
+        const bad = Guides.read("bad", "---\ntitle: A\ndescription: B\n---\n# A\n\n:::video{src=\"https://x.test/c.mp4\"}\n:::\n");
+        expect(bad.problems.some(p => p.includes("no date"))).toBe(true);
+        expect(bad.problems.some(p => p.includes("no model and no GPU"))).toBe(true);
+        expect(bad.problems.some(p => p.includes("poster"))).toBe(true);
+        const clip = Guides.read("clip", "---\ntitle: A\ndescription: B\ndate: 2027-01-01\nmodels: qwen4-35b-a3b\n---\n# A\n\n## Part\n\n:::video{src=\"https://x.test/c.mp4\" poster=\"https://x.test/c.webp\"}\nThe clip.\n:::\n");
+        expect(clip.problems).toEqual([]);
+        expect(clip.html).toContain("<video controls muted playsinline preload=\"none\" poster=\"https://x.test/c.webp\" src=\"https://x.test/c.mp4\">");
+        expect(clip.html.includes("autoplay")).toBe(false);
+        expect(clip.html).toContain("<h2 id=\"part\"><a class=\"g-anchor\" href=\"#part\"");
+        expect(clip.html.includes("<h1")).toBe(false);
+
+        const list = get("/guides"); const listText = string(list.body);
+        expect(list.status).toBe(200); expect(listText).toContain(`/guides/${slug}`); expect(listText).toContain("application/rss+xml");
+        expect(string(get("/guides?model=gpt-oss-20b").body)).toContain("No guide for this model yet.");
+        const page = get(`/guides/${slug}`); const text = string(page.body);
+        expect(page.status).toBe(200);
+        for (const wanted of [
+            "rel=\"canonical\" href=\"http://127.0.0.1:18810/guides/run-qwen4-35b-a3b-locally\"", "property=\"og:title\"", "name=\"description\"",
+            "\"@type\":\"TechArticle\"", "Contents", "min read", "data-copy=\"code\"", "class=\"table\"", "href=\"/models/qwen4-35b-a3b\"",
+            "href=\"/gpus/nvidia-geforce-rtx-5090\"", "id=\"which-setup-for-your-computer\""
+        ]) { expect(`${wanted}: ${text.includes(wanted)}`).toBe(`${wanted}: true`); }
+        expect(get("/guides/no-such-guide").status).toBe(404);
+
+        // The blocks: near the top of the pages of its model and GPU, and on /llm when one is chosen; none without a guide.
+        for (const path of ["/models/qwen4-35b-a3b", "/gpus/nvidia-geforce-rtx-5090", "/llm?model=qwen4-35b-a3b", "/llm?gpu=nvidia-geforce-rtx-4090"]) {
+            const body = string(get(path).body);
+            expect(`${path}: ${body.includes("g-block") && body.includes(`/guides/${slug}`)}`).toBe(`${path}: true`);
+        }
+        expect(string(get("/models/gpt-oss-20b").body).includes("g-block")).toBe(false);
+        expect(string(get("/guides").body)).toContain("href=\"/guides\"");
+
+        const feed = get("/guides/rss.xml"); const feedText = string(feed.body);
+        expect(feed.status).toBe(200); expect(Http.header(feed.headers, "content-type") ?? "").toContain("application/rss+xml");
+        expect(feedText).toContain(`<link>http://127.0.0.1:18810/guides/${slug}</link>`);
+        const sitemap = string(get("/sitemap.xml").body);
+        expect(sitemap).toContain("/guides</loc>"); expect(sitemap).toContain(`/guides/${slug}</loc>`);
+
+        const moved = get(`/blog/${slug}`);
+        expect(moved.status).toBe(301); expect(Http.header(moved.headers, "location") ?? "").toBe(`/guides/${slug}`);
+        expect(Http.header(get("/blog/no-such-post").headers, "location") ?? "").toBe("/guides");
+    } finally { cleanupDb(dbPath); }
 });

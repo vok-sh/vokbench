@@ -1,0 +1,48 @@
+<!-- SPDX-FileCopyrightText: 2027 Giz Inc. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<script>
+import * as Http from "vok/http";
+import * as Pages from "@vok/app/pages";
+import * as Guides from "../../web/guides.vok";
+import * as Catalog from "../../web/catalog_query.vok";
+import {runtimeFor} from "../../web/api_util.vok";
+import * as GuideList from "../../components/Guides.vhtml";
+
+export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
+
+const meta = Catalog.catalogMeta(context)!;
+const model = Http.queryOf(request).get("model").trim();
+const all = Guides.all();
+const shown = model === "" ? all : all.filter(g => g.models.includes(model));
+function modelsOf(guides: Vec<Guides.Guide>): Vec<string> {
+    let out: Vec<string> = [];
+    for (const g of guides) { for (const m of g.models) { if (!out.includes(m)) { out.push(m); } } }
+    return out;
+}
+const models = modelsOf(all);
+function modelName(meta: Catalog.CatalogMeta, key: string): string { return meta.models.find(m => m.slug === key)?.name ?? key; }
+const head = Guides.listHead(runtimeFor(context)!.auth.origin, !request.path.includes("?"));
+</script>
+<title>{model === "" ? "Guides · VokBench" : `${modelName(meta, model)} guides · VokBench`}</title>
+<template html={head}/>
+<div class="bench-hub g-page">
+    <nav class="b-crumbs" aria-label="Breadcrumb">
+        <a href="/">Overview</a>{" › "}<span>Guides</span>
+    </nav>
+    <section class="b-hero">
+        <h1>Guides</h1>
+        <p class="b-lede">{Guides.DESCRIPTION}</p>
+    </section>
+    <nav if={models.length > 1} class="vb-meth-toc" aria-label="Guides by model">
+        <a class={model === "" ? "vb-toc-link active" : "vb-toc-link"} aria-current={model === "" ? "page" : "false"} href="/guides">All models</a>
+        <a each={m of models} class={model === m ? "vb-toc-link active" : "vb-toc-link"} aria-current={model === m ? "page" : "false"} href={"/guides?model=" + Http.encode(m)}>{modelName(meta, m)}</a>
+    </nav>
+    <section if={shown.length === 0} class="ui-card b-empty"><div class="in">
+        <p class="hint">No guide for this model yet.</p>
+        <p><a class="ui-button sm" href="/guides">All guides</a></p>
+    </div></section>
+    <ul if={shown.length > 0} class="g-items g-list">
+        <li each={g of shown} class="ui-card"><div class="in">{GuideList.item(g)}</div></li>
+    </ul>
+    <p class="small muted"><a href="/guides/rss.xml">RSS feed</a></p>
+</div>

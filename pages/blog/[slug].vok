@@ -1,0 +1,12 @@
+// SPDX-FileCopyrightText: 2027 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// GET /blog/NAME: a guide that moved here from a blog keeps its old name; the old address answers 301 with the new one.
+import * as Http from "vok/http";
+import * as Pages from "@vok/app/pages";
+import * as Guides from "../../web/guides.vok";
+
+export function GET(props: Pages.Props): Http.Response {
+    const slug = props.params.get("slug");
+    return Http.redirect(301, Guides.find(slug) !== undefined ? `/guides/${Http.encode(slug)}` : "/guides");
+}

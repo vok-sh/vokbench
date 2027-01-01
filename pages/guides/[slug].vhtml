@@ -1,0 +1,59 @@
+<!-- SPDX-FileCopyrightText: 2027 Giz Inc. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<script>
+import * as Pages from "@vok/app/pages";
+import * as Table from "@vok/app/table";
+import * as Guides from "../../web/guides.vok";
+import * as Catalog from "../../web/catalog_query.vok";
+import {runtimeFor} from "../../web/api_util.vok";
+import * as EntityView from "../../components/EntityView.vhtml";
+
+export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
+
+function found(c: Table.Context, slug: string): Option<Guides.Guide> {
+    const g = Guides.find(slug);
+    if (g === undefined) { Pages.notFound(c); }
+    return g;
+}
+const g = found(context, params.get("slug"));
+const meta = Catalog.catalogMeta(context)!;
+/** The pages of the guide's models and GPUs, by their names in the catalogue. */
+function related(meta: Catalog.CatalogMeta, guide: Guides.Guide): Vec<{ href: string; label: string; }> {
+    let out: Vec<{ href: string; label: string; }> = [];
+    for (const m of guide.models) { out.push({ href: Catalog.entityHref("model", m), label: meta.models.find(x => x.slug === m)?.name ?? m }); }
+    for (const k of guide.gpus) { out.push({ href: Catalog.entityHref("gpu", k), label: meta.gpus.find(x => x.key === k)?.label ?? k }); }
+    return out;
+}
+const head = g !== undefined ? Guides.head(runtimeFor(context)!.auth.origin, g!, !request.path.includes("?")) : "";
+</script>
+<title>{g !== undefined ? g!.title + " · VokBench" : "Guide not found · VokBench"}</title>
+<template if={g !== undefined}>
+    <template html={head}/>
+    <div class="bench-hub g-page">
+        <nav class="b-crumbs" aria-label="Breadcrumb">
+            <a href="/">Overview</a>{" › "}<a href="/guides">Guides</a>
+        </nav>
+        <article class="g-article">
+            <header class="g-head">
+                <h1>{g!.title}</h1>
+                <p class="b-lede">{g!.description}</p>
+                <p class="g-byline small muted">
+                    <a if={g!.authorUrl !== ""} href={g!.authorUrl} rel="author">{g!.author}</a>
+                    <span if={g!.authorUrl === ""}>{g!.author}</span>
+                    {" · "}<time datetime={g!.date}>{g!.date}</time>
+                    <span if={g!.updated !== g!.date}>{" · updated "}<time datetime={g!.updated}>{g!.updated}</time></span>
+                    {" · " + `${g!.minutes}` + " min read"}
+                </p>
+                <p class="g-related">
+                    <a each={r of related(meta, g!)} class="ui-button sm" href={r.href}>{r.label}</a>
+                </p>
+            </header>
+            <details if={g!.headings.length > 0} class="ui-card g-toc" open="">
+                <summary>Contents</summary>
+                <ol><li each={h of g!.headings}><a href={"#" + h.id}>{h.text}</a></li></ol>
+            </details>
+            <div class="g-body"><template html={g!.html}/></div>
+        </article>
+    </div>
+</template>
+<template if={g === undefined}>{EntityView.notFoundSection("404 · Not Found", "Guide not found", "There is no such guide. All guides are listed on the guides page.")}</template>
