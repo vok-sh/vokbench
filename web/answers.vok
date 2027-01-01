@@ -5,6 +5,7 @@
 // GPU × engine pivot matrix, head-to-head comparison, VRAM fit discovery, and entity pages.
 import * as Http from "vok/http";
 import * as Pages from "@vok/app/pages";
+import * as Video from "./video.vok";
 import * as Table from "@vok/app/table";
 import * as Model from "@vok/model/model";
 import {
@@ -1062,7 +1063,10 @@ export function loadEntity(context: Table.Context, kind: string, key: string, as
 }
 function entityData(context: Table.Context, kind: string, key: string, asked: Filter): Option<EntityData> throws Model.Rejection {
     const cat = loadCatalog(context); const entity = entityPage(cat, kind, key);
-    if (entity === undefined) { Pages.notFound(context); return undefined; }
+    if (entity === undefined) {
+        if (Video.entityGroups(context, kind, key).length === 0) { Pages.notFound(context); }
+        return undefined;
+    }
     let f = { ...asked };
     if (kind === "model") { f.model = entity!.key; }
     else if (kind === "engine") {

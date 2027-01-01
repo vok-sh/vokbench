@@ -1372,6 +1372,51 @@ code, pre, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-
   .g-anchor { display: none; }
   .g-toc ol { columns: 1; }
 }
+
+/* Video generation page & synchronized clip player */
+.vb-vid-pickers { display: flex; flex-direction: column; gap: 10px; margin: 14px 0 18px; }
+.vb-vid-pick-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.vb-vid-pick-lbl { font-size: 12px; font-weight: 600; color: var(--color-muted); min-width: 52px; text-transform: uppercase; letter-spacing: 0.04em; }
+.vb-vid-chips { display: flex; gap: 6px; overflow-x: auto; max-width: 100%; padding-bottom: 2px; }
+.vb-chip { display: inline-flex; align-items: center; padding: 5px 11px; border-radius: 999px; border: 1px solid var(--color-line); background: var(--color-card); color: var(--color-fg); font-size: 13px; text-decoration: none; white-space: nowrap; }
+.vb-chip:hover { border-color: var(--color-accent); }
+.vb-chip.active { background: var(--color-accent); border-color: var(--color-accent); color: #fff; font-weight: 600; }
+.vb-vid-group { margin: 20px 0; }
+.vb-vid-group-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.vb-vid-group-head h2 { margin: 0; font-size: 17px; }
+.vb-vid-group-spec { font-size: 12.5px; color: var(--color-muted); background: var(--color-card); border: 1px solid var(--color-line); border-radius: 6px; padding: 2px 8px; }
+.vb-vid-eng-top { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.vb-vid-cfg { background: var(--color-subtle, rgba(127,127,127,0.12)); padding: 1px 6px; border-radius: 4px; color: var(--color-muted); }
+.vb-vid-details { margin-top: 4px; }
+.vb-vid-details summary { cursor: pointer; }
+.vb-vid-dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; margin: 6px 0 0; }
+.vb-vid-dl > div { display: contents; }
+.vb-vid-dl dt { color: var(--color-muted); font-weight: 600; }
+.vb-vid-dl dd { margin: 0; word-break: break-word; }
+.vb-vid-cmd { font-size: 12px; background: var(--color-subtle, rgba(127,127,127,0.12)); padding: 2px 5px; border-radius: 4px; }
+.vb-vid-compare { margin: 24px 0; }
+.vb-vid-prompt-box { margin: 12px 0; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--color-line); background: var(--color-bg); font-size: 13.5px; display: flex; flex-direction: column; gap: 4px; }
+.vb-vs-picker { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; margin: 10px 0; font-size: 13px; }
+.vb-vs-chk { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.vb-vs-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 12px 0; padding: 8px 10px; border: 1px solid var(--color-line); border-radius: 8px; background: var(--color-bg); }
+.vb-vs-scrub { flex: 1 1 160px; min-width: 120px; accent-color: var(--color-accent); }
+.vb-vs-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.vb-vs-card { border: 1px solid var(--color-line); border-radius: 8px; overflow: hidden; background: var(--color-bg); display: flex; flex-direction: column; }
+.vb-vs-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--color-line); }
+.vb-vs-aud.active { background: var(--color-accent); color: #fff; border-color: var(--color-accent); }
+.vb-vs-stage { position: relative; aspect-ratio: 16 / 9; background: #0b0d11; overflow: hidden; }
+.vb-vs-poster-btn { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border: 0; background: transparent; cursor: pointer; display: block; }
+.vb-vid-poster { width: 100%; height: 100%; object-fit: cover; display: block; }
+.vb-vs-play-badge { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); background: rgba(0,0,0,0.72); color: #fff; padding: 6px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; }
+.vb-vs-video { width: 100%; height: 100%; object-fit: cover; display: none; }
+.vb-vs-card.loaded .vb-vs-poster-btn { display: none; }
+.vb-vs-card.loaded .vb-vs-video { display: block; }
+.vb-vid-entity-grp { margin-top: 12px; }
+@media (max-width: 720px) {
+  .vb-vs-grid { grid-template-columns: 1fr; }
+  .vb-vid-pick-row { align-items: flex-start; flex-direction: column; gap: 6px; }
+  .vb-vid-table .c-wide { display: none; }
+}
 `;
 
 export function benchThemeCss(): string {

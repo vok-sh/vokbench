@@ -13,6 +13,8 @@ import {Shown} from "../web/answers.vok";
 import * as RunBoards from "./RunBoards.vhtml";
 import * as Guides from "../web/guides.vok";
 import * as GuideList from "./Guides.vhtml";
+import * as VideoView from "./VideoView.vhtml";
+import {VideoGroup} from "../web/video.vok";
 
 function eyebrowCount(kind: string, rows: Vec<EntityRow>): string {
     if (kind === "engine") {
@@ -49,7 +51,7 @@ function metaSummaryLabel(kind: string, hasTradeoffs: bool): string {
     </section>
 </template>
 
-<template fn="entityBody(meta: CatalogMeta, e: EntityPage, f: Filter, answers: Shown)" export>
+<template fn="entityBody(meta: CatalogMeta, e: EntityPage, f: Filter, answers: Shown, videoGroups: Vec<VideoGroup> = [])" export>
     <template const={s = e.stats}/>
     <template const={eng = e.engine}/>
     <template const={hasMeta = e.facts.length > 0 || s.runs > 0 || eng !== undefined}/>
@@ -113,6 +115,31 @@ function metaSummaryLabel(kind: string, hasTradeoffs: bool): string {
         </details>
 
         {RunBoards.runs(meta, { f, base: entityHref(e.kind, e.key), lock: e.kind }, answers)}
+        {VideoView.entityBlock(e.kind, e.key, videoGroups)}
+    </div>
+</template>
+
+<template fn="videoOnlyEntityBody(kind: string, key: string, title: string, groups: Vec<VideoGroup>)" export>
+    <div class="bench-hub">
+        <nav class="b-crumbs" aria-label="Breadcrumb">
+            <a href="/video">Video</a>{" › "}<span>{title}</span>
+        </nav>
+        <section class="ui-card b-detail-hero">
+            <div class="in">
+                <div class="b-detail-top">
+                    <div class="b-entity-id">
+                        <div>
+                            <h1>{title}</h1>
+                            <p class="b-lede">Video generation benchmarks on VokBench.</p>
+                        </div>
+                    </div>
+                    <div class="b-hero-actions">
+                        <a class="ui-button pri sm" href="/video">Open /video</a>
+                    </div>
+                </div>
+            </div>
+        </section>
+        {VideoView.entityBlock(kind, key, groups)}
     </div>
 </template>
 

@@ -13,7 +13,7 @@ import * as Guides from "./guides.vok";
 
 /** The paths in the sitemap, each once: only pages that a visitor without an account can open. */
 export function paths(context: Table.Context): Vec<string> throws Model.Rejection {
-    let out: Vec<string> = ["/", "/llm", "/compare", "/models", "/gpus", "/engines", "/how-we-measure", "/guides"];
+    let out: Vec<string> = ["/", "/llm", "/video", "/compare", "/models", "/gpus", "/engines", "/how-we-measure", "/guides"];
     out.push(...Guides.all().map(g => `/guides/${Http.encode(g.slug)}`));
     const held = Comparisons.loadHeld(context);
     const areas: Vec<{ root: string; view: Option<Comparisons.AreaPage>; }> = [

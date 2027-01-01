@@ -1,0 +1,24 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+import * as Http from "vok/http";
+import * as Pages from "@vok/app/pages";
+import * as Video from "../../../../../web/video.vok";
+import {noStoreJson, errJson, runtimeFor} from "../../../../../web/api_util.vok";
+
+/** Uploads one H.264 MP4 clip (<= 25 MiB) or JPEG poster (<= 2 MiB) into `<dataDir>/video/` by SHA-256 hash. */
+export function POST(props: Pages.Props): Http.Response {
+    const ct = Http.header(props.request.headers, "content-type") ?? "";
+    const body = props.request.body;
+    if (body.length > Video.MAX_CLIP_BYTES) {
+        return errJson(Http.STATUS_CONTENT_TOO_LARGE, "Clip exceeds the 25 MiB per-clip limit.");
+    }
+    try {
+        const rt = runtimeFor(props.context);
+        const stored = Video.storeClip(rt.dataDir, ct, body);
+        return noStoreJson({ ok: true, hash: stored.hash, file: stored.file, url: stored.url, bytes: stored.bytes }, Http.STATUS_CREATED);
+    } catch (why: string) {
+        const code = why.includes("exceeds") ? Http.STATUS_CONTENT_TOO_LARGE : Http.STATUS_BAD_REQUEST;
+        return errJson(code, why);
+    }
+}

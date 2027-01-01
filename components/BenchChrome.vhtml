@@ -14,6 +14,7 @@ prop isMaker: bool;
 function areaLinks(): Vec<NavLink> {
     return [
         { key: "llm", href: "/llm", title: "LLM" },
+        { key: "video", href: "/video", title: "Video" },
         { key: "databases", href: "/databases", title: "Databases" },
         { key: "languages", href: "/languages", title: "Languages" },
         { key: "web", href: "/web", title: "Web" }
@@ -34,6 +35,7 @@ function formatStars(n: i64): string {
 export function activeNavForPath(path: string): string {
     const clean = path.split("?")[0];
     if (clean === "/") { return "overview"; }
+    if (clean.startsWith("/video")) { return "video"; }
     if (clean.startsWith("/databases") || clean === "/compare/databases") { return "databases"; }
     if (clean.startsWith("/languages") || clean === "/compare/languages") { return "languages"; }
     if (clean.startsWith("/web") || clean === "/compare/web") { return "web"; }

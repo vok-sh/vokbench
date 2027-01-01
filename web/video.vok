@@ -1,0 +1,546 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Video generation benchmarks: stored in the existing `BenchRecord` table under suite `ai/video`
+// (`vok.bench.v1`), with H.264 MP4 clips and JPEG posters stored by SHA-256 content hash under
+// `<dataDir>/video/` and served with HTTP Range requests and immutable caching.
+import * as Bench from "vok/bench";
+import * as Crypto from "vok/crypto";
+import * as Http from "vok/http";
+import {Request, Response} from "vok/http";
+import * as Text from "vok/text";
+import * as Model from "@vok/model/model";
+import * as Table from "@vok/app/table";
+import * as Records from "./records.vok";
+
+export const VIDEO_SUITE = "ai/video";
+export const MEDIA_PREFIX = "/media/video/";
+export const MAX_CLIP_BYTES: i64 = 26214400; // 25 MiB per clip
+export const MAX_POSTER_BYTES: i64 = 2097152; // 2 MiB per poster
+export const MAX_VIDEO_TOTAL_BYTES: i64 = 2147483648; // 2 GiB total in data/video/
+
+const TIE_RATIO: f64 = 0.02;
+const HEX_CHARS = "0123456789abcdef";
+
+export type VideoPrompt = {
+    id: string;
+    label: string;
+    text: string;
+    seed: string;
+};
+
+export type VideoClipRef = {
+    promptId: string;
+    clipFile: string;
+    posterFile: string;
+};
+
+export type VideoRow = {
+    id: string;
+    modelSlug: string;
+    modelName: string;
+    gpuSlug: string;
+    gpuName: string;
+    engineSlug: string;
+    engineName: string;
+    engineVersion: string;
+    config: string;
+    weights: string;
+    method: string;
+    size: string;
+    frames: string;
+    fps: string;
+    steps: string;
+    medianSec: f64;
+    runs: Vec<f64>;
+    secPerMin: string;
+    secPerStep: string;
+    decoderSec: string;
+    coldStartSec: string;
+    vramGib: string;
+    ramGib: string;
+    powerW: string;
+    command: string;
+    notes: string;
+    date: string;
+    clips: Vec<VideoClipRef>;
+};
+
+export type RankedVideoRow = {
+    place: i64;
+    row: VideoRow;
+    ratio: f64;
+};
+
+export type VideoGroup = {
+    key: string;
+    modelSlug: string;
+    modelName: string;
+    gpuSlug: string;
+    gpuName: string;
+    size: string;
+    frames: string;
+    steps: string;
+    method: string;
+    rows: Vec<RankedVideoRow>;
+};
+
+export type VideoFacet = {
+    slug: string;
+    name: string;
+    count: i64;
+};
+
+export type VideoDataset = {
+    rows: Vec<VideoRow>;
+    prompts: Vec<VideoPrompt>;
+    models: Vec<VideoFacet>;
+    gpus: Vec<VideoFacet>;
+    engines: Vec<VideoFacet>;
+    latestDay: string;
+};
+
+export type VideoPageData = {
+    dataset: VideoDataset;
+    model: string;
+    gpu: string;
+    promptId: string;
+    selectedIds: Vec<string>;
+    groups: Vec<VideoGroup>;
+    compareRows: Vec<VideoRow>;
+};
+
+export type StoredClip = {
+    hash: string;
+    file: string;
+    url: string;
+    bytes: i64;
+};
+
+function factOf(facts: Vec<Bench.Fact>, name: string): string {
+    return Bench.fact(facts, name).trim();
+}
+
+function parsePrompts(facts: Vec<Bench.Fact>): Vec<VideoPrompt> {
+    const rawIds = factOf(facts, "prompts");
+    let ids: Vec<string> = [];
+    if (rawIds !== "") {
+        for (const p of rawIds.split(",")) {
+            const t = p.trim();
+            if (t !== "" && !ids.includes(t)) { ids.push(t); }
+        }
+    } else {
+        for (const f of facts) {
+            if (f.name.startsWith("prompt.") && f.name.endsWith(".text")) {
+                const id = f.name.withoutPrefix("prompt.").withoutSuffix(".text");
+                if (id !== "" && !ids.includes(id)) { ids.push(id); }
+            }
+        }
+    }
+    let out: Vec<VideoPrompt> = [];
+    for (const id of ids) {
+        const text = factOf(facts, `prompt.${id}.text`);
+        const label = factOf(facts, `prompt.${id}.label`);
+        const seed = factOf(facts, `prompt.${id}.seed`);
+        out.push({ id, label: label !== "" ? label : id, text, seed });
+    }
+    return out;
+}
+
+function parseRow(row: Bench.Row, prompts: Vec<VideoPrompt>): Option<VideoRow> {
+    if (row.values.length === 0) { return undefined; }
+    const v = row.values[0];
+    const f: Vec<Bench.Fact> = row.facts ?? [];
+    const modelSlug = factOf(f, "model");
+    const gpuSlug = factOf(f, "gpu");
+    const engineSlug = factOf(f, "engine") !== "" ? factOf(f, "engine") : v.subject.trim();
+    if (modelSlug === "" || gpuSlug === "" || engineSlug === "") { return undefined; }
+    let clips: Vec<VideoClipRef> = [];
+    for (const p of prompts) {
+        const cf = factOf(f, `clip.${p.id}`);
+        const pf = factOf(f, `poster.${p.id}`);
+        if (cf !== "" || pf !== "") {
+            clips.push({ promptId: p.id, clipFile: cf, posterFile: pf });
+        }
+    }
+    // Also pick up clips whose prompt id was not listed in suite-level prompts
+    for (const each of f) {
+        if (each.name.startsWith("clip.")) {
+            const pid = each.name.withoutPrefix("clip.");
+            if (pid !== "" && !clips.some(c => c.promptId === pid)) {
+                clips.push({ promptId: pid, clipFile: each.value.trim(), posterFile: factOf(f, `poster.${pid}`) });
+            }
+        }
+    }
+    const modelName = factOf(f, "model_name");
+    const gpuName = factOf(f, "gpu_name");
+    const engineName = factOf(f, "engine_name");
+    const engineVersion = factOf(f, "engine_version") !== "" ? factOf(f, "engine_version") : v.version.trim();
+    const method = factOf(f, "method");
+    return Option.some({
+        id: row.item.id,
+        modelSlug,
+        modelName: modelName !== "" ? modelName : modelSlug,
+        gpuSlug,
+        gpuName: gpuName !== "" ? gpuName : (row.machine !== "" ? row.machine : gpuSlug),
+        engineSlug,
+        engineName: engineName !== "" ? engineName : engineSlug,
+        engineVersion,
+        config: factOf(f, "config"),
+        weights: factOf(f, "weights"),
+        method: method !== "" ? method : "default",
+        size: factOf(f, "size"),
+        frames: factOf(f, "frames"),
+        fps: factOf(f, "fps"),
+        steps: factOf(f, "steps"),
+        medianSec: v.value,
+        runs: v.runs ?? [v.value],
+        secPerMin: factOf(f, "sec_per_min"),
+        secPerStep: factOf(f, "sec_per_step"),
+        decoderSec: factOf(f, "decoder_s"),
+        coldStartSec: factOf(f, "cold_start_s"),
+        vramGib: factOf(f, "vram_gib"),
+        ramGib: factOf(f, "ram_gib"),
+        powerW: factOf(f, "power_w"),
+        command: factOf(f, "command"),
+        notes: factOf(f, "notes") !== "" ? factOf(f, "notes") : row.note,
+        date: row.date,
+        clips
+    });
+}
+
+function collectFacets(pairs: Vec<{ slug: string; name: string; }>): Vec<VideoFacet> {
+    let counts = new Map<string, i64>();
+    let names = new Map<string, string>();
+    for (const p of pairs) {
+        counts.set(p.slug, (counts.get(p.slug) ?? 0) + 1);
+        if (names.get(p.slug) === undefined) { names.set(p.slug, p.name); }
+    }
+    let out: Vec<VideoFacet> = [];
+    for (const [slug, count] of counts) {
+        out.push({ slug, name: names.get(slug) ?? slug, count });
+    }
+    out.sort((a, b) => a.count !== b.count ? a.count > b.count : a.name < b.name);
+    return out;
+}
+
+/** Loads the newest public `ai/video` record from the existing `BenchRecord` store. */
+export function loadDataset(context: Table.Context): VideoDataset {
+    let docs: Vec<Bench.Published> = [];
+    try {
+        const recs = Records.documents(context);
+        for (const rec of recs) {
+            if (rec.suite === VIDEO_SUITE || rec.suite.startsWith(`${VIDEO_SUITE}/`)) {
+                try { docs.push(Records.checked(rec.document)); } catch {}
+            }
+        }
+    } catch {
+        // Video records are optional; empty dataset is handled cleanly.
+    }
+    let prompts: Vec<VideoPrompt> = [];
+    let rows: Vec<VideoRow> = [];
+    let latestDay = "";
+    for (const doc of docs) {
+        const ps = parsePrompts(doc.facts ?? []);
+        for (const p of ps) {
+            if (!prompts.some(x => x.id === p.id)) { prompts.push(p); }
+        }
+        for (const r of doc.rows) {
+            const parsed = parseRow(r, prompts);
+            if (parsed !== undefined) {
+                const pr = parsed!;
+                rows.push(pr);
+                if (pr.date > latestDay) { latestDay = pr.date; }
+                for (const c of pr.clips) {
+                    if (!prompts.some(x => x.id === c.promptId)) {
+                        prompts.push({ id: c.promptId, label: c.promptId, text: "", seed: "" });
+                    }
+                }
+            }
+        }
+    }
+    return {
+        rows,
+        prompts,
+        models: collectFacets(rows.map(r => ({ slug: r.modelSlug, name: r.modelName }))),
+        gpus: collectFacets(rows.map(r => ({ slug: r.gpuSlug, name: r.gpuName }))),
+        engines: collectFacets(rows.map(r => ({ slug: r.engineSlug, name: r.engineName }))),
+        latestDay
+    };
+}
+
+/** Groups rows strictly by (model, gpu, size, frames, steps, method) and ranks each group by median seconds. */
+export function groupAndRank(rows: Vec<VideoRow>): Vec<VideoGroup> {
+    let byKey = new Map<string, Vec<VideoRow>>();
+    let order: Vec<string> = [];
+    for (const r of rows) {
+        const key = `${r.modelSlug}|${r.gpuSlug}|${r.size}|${r.frames}|${r.steps}|${r.method.toLowerCase()}`;
+        let list = byKey.get(key) ?? [];
+        if (list.length === 0) { order.push(key); }
+        list.push(r);
+        byKey.set(key, list);
+    }
+    let groups: Vec<VideoGroup> = [];
+    for (const key of order) {
+        let items = byKey.get(key) ?? [];
+        items.sort((a, b) => a.medianSec !== b.medianSec ? a.medianSec < b.medianSec : a.engineName < b.engineName);
+        const best = items.length > 0 ? items[0].medianSec : 0.0;
+        let ranked: Vec<RankedVideoRow> = [];
+        let place: i64 = 1;
+        for (const i of range(0, items.length)) {
+            const cur = items[i];
+            if (i > 0) {
+                const prev = items[i - 1];
+                const tied = prev.medianSec > 0.0 && cur.medianSec <= prev.medianSec * (1.0 + TIE_RATIO);
+                if (!tied) { place = i + 1; }
+            }
+            const ratio = best > 0.0 ? cur.medianSec / best : 1.0;
+            ranked.push({ place, row: cur, ratio });
+        }
+        const first = items[0];
+        groups.push({
+            key,
+            modelSlug: first.modelSlug,
+            modelName: first.modelName,
+            gpuSlug: first.gpuSlug,
+            gpuName: first.gpuName,
+            size: first.size,
+            frames: first.frames,
+            steps: first.steps,
+            method: first.method,
+            rows: ranked
+        });
+    }
+    groups.sort((a, b) => a.rows.length !== b.rows.length ? a.rows.length > b.rows.length : a.key < b.key);
+    return groups;
+}
+
+/** Builds `/video` page view state from query parameters (`model`, `gpu`, `prompt`, `compare`). */
+export function buildPage(context: Table.Context, request: Http.Request): VideoPageData {
+    const q = Http.queryOf(request);
+    const dataset = loadDataset(context);
+    const reqModel = q.get("model").trim();
+    const reqGpu = q.get("gpu").trim();
+    const model = reqModel !== "" && dataset.models.some(m => m.slug === reqModel) ? reqModel : "";
+    const gpu = reqGpu !== "" && dataset.gpus.some(g => g.slug === reqGpu) ? reqGpu : "";
+    const filtered = dataset.rows.filter(r => (model === "" || r.modelSlug === model) && (gpu === "" || r.gpuSlug === gpu));
+    const groups = groupAndRank(filtered);
+
+    const reqPrompt = q.get("prompt").trim();
+    const promptId = reqPrompt !== "" && dataset.prompts.some(p => p.id === reqPrompt)
+        ? reqPrompt
+        : (dataset.prompts.length > 0 ? dataset.prompts[0].id : "");
+
+    const withClips = filtered.filter(r => r.clips.some(c => c.promptId === promptId && (c.clipFile !== "" || c.posterFile !== "")));
+    const reqCmp = q.get("compare").trim();
+    let selectedIds: Vec<string> = [];
+    if (reqCmp !== "") {
+        for (const id of reqCmp.split(",")) {
+            const t = id.trim();
+            if (t !== "" && withClips.some(r => r.id === t) && !selectedIds.includes(t) && selectedIds.length < 4) {
+                selectedIds.push(t);
+            }
+        }
+    }
+    if (selectedIds.length === 0) {
+        for (const r of withClips) {
+            if (selectedIds.length < 4) { selectedIds.push(r.id); }
+        }
+    }
+    let compareRows: Vec<VideoRow> = [];
+    for (const id of selectedIds) {
+        const found = withClips.find(r => r.id === id);
+        if (found !== undefined) { compareRows.push(found!); }
+    }
+    return { dataset, model, gpu, promptId, selectedIds, groups, compareRows };
+}
+
+/** Returns ranked video groups for a single model, GPU, or engine entity page. */
+export function entityGroups(context: Table.Context, kind: string, key: string): Vec<VideoGroup> {
+    const ds = loadDataset(context);
+    const matching = ds.rows.filter(r =>
+        (kind === "model" && r.modelSlug === key) ||
+        (kind === "gpu" && r.gpuSlug === key) ||
+        (kind === "engine" && r.engineSlug === key)
+    );
+    return groupAndRank(matching);
+}
+
+export function clipForPrompt(row: VideoRow, promptId: string): Option<VideoClipRef> {
+    return row.clips.find(c => c.promptId === promptId);
+}
+
+export function fmtSec(v: f64): string {
+    if (v <= 0.0) { return "—"; }
+    const tenths = Math.round(v * 10.0);
+    return `${tenths / 10}.${tenths % 10}s`;
+}
+
+export function fmtRatio(r: f64): string {
+    if (r <= 1.005) { return "1.00×"; }
+    const hundredths = Math.round(r * 100.0);
+    const w = hundredths / 100;
+    const f = hundredths % 100;
+    return `${w}.${f < 10 ? "0" : ""}${f}×`;
+}
+
+// ---- Clip storage & HTTP Range serving
+
+function isHex64(s: string): bool {
+    if (s.byteLength !== 64) { return false; }
+    for (const c of s.split("")) {
+        if (!HEX_CHARS.includes(c)) { return false; }
+    }
+    return true;
+}
+
+/** Validates content-hashed filename `<64-hex>.mp4` or `<64-hex>.jpg` and returns MIME type, or "". */
+export function validMediaName(name: string): string {
+    if (name.endsWith(".mp4")) {
+        const stem = name.withoutSuffix(".mp4");
+        return isHex64(stem) ? "video/mp4" : "";
+    }
+    if (name.endsWith(".jpg")) {
+        const stem = name.withoutSuffix(".jpg");
+        return isHex64(stem) ? "image/jpeg" : "";
+    }
+    return "";
+}
+
+function isValidMp4(data: bytes): bool {
+    // ISO BMFF: bytes 4..8 are "ftyp"
+    return data.length >= 12 && data[4] === 102 && data[5] === 116 && data[6] === 121 && data[7] === 112;
+}
+
+function isValidJpeg(data: bytes): bool {
+    return data.length >= 4 && data[0] === 255 && data[1] === 216;
+}
+
+/** Computes total bytes currently stored in `<dataDir>/video/`. */
+export function folderBytes(videoDir: string): i64 {
+    if (!sys.exists(videoDir)) { return 0; }
+    let total: i64 = 0;
+    const dir = sys.directory(videoDir).maybe();
+    if (dir === undefined) { return 0; }
+    try {
+        const list = dir!.list(".").maybe();
+        if (list !== undefined) {
+            for (const name of list!) {
+                const st = sys.info(`${videoDir}/${name}`).maybe();
+                if (st !== undefined && st!.kind === "file") { total += st!.size; }
+            }
+        }
+    } finally {
+        dir!.dispose();
+    }
+    return total;
+}
+
+/** Validates, SHA-256 hashes, and atomically writes an MP4 clip or JPEG poster into `<dataDir>/video/`. */
+export function storeClip(dataDir: string, contentType: string, data: bytes): StoredClip throws string {
+    const ct = contentType.split(";")[0].trim().toLowerCase();
+    const isMp4 = ct === "video/mp4" || ct === "application/mp4";
+    const isJpg = ct === "image/jpeg" || ct === "image/jpg";
+    if (!isMp4 && !isJpg) {
+        throw "Unsupported Content-Type: use video/mp4 (H.264) or image/jpeg (poster).";
+    }
+    const maxOne = isMp4 ? MAX_CLIP_BYTES : MAX_POSTER_BYTES;
+    if (data.length === 0) { throw "Empty media body."; }
+    if (data.length > maxOne) {
+        throw isMp4 ? "Clip exceeds the 25 MiB per-clip limit." : "Poster exceeds the 2 MiB per-poster limit.";
+    }
+    if (isMp4 && !isValidMp4(data)) { throw "Body is not a valid MP4 file (missing ftyp box)."; }
+    if (isJpg && !isValidJpeg(data)) { throw "Body is not a valid JPEG image."; }
+
+    const hash = Text.hexEncode(Crypto.sha256(data));
+    const ext = isMp4 ? ".mp4" : ".jpg";
+    const file = `${hash}${ext}`;
+    const videoDir = `${dataDir}/video`;
+    const target = `${videoDir}/${file}`;
+    if (sys.exists(target)) {
+        return { hash, file, url: `${MEDIA_PREFIX}${file}`, bytes: data.length };
+    }
+    const used = folderBytes(videoDir);
+    if (used + data.length > MAX_VIDEO_TOTAL_BYTES) {
+        throw "Video folder exceeds the 2 GiB total storage limit.";
+    }
+    try {
+        sys.makeDirectories(videoDir);
+        sys.replaceFile(target, data);
+    } catch (e) {
+        throw `Could not store clip: ${e.message()}`;
+    }
+    return { hash, file, url: `${MEDIA_PREFIX}${file}`, bytes: data.length };
+}
+
+type ByteRange = { start: i64; end: i64; valid: bool; };
+
+function parseRangeHeader(raw: string, total: i64): ByteRange {
+    const t = raw.trim();
+    if (!t.startsWith("bytes=") || total <= 0) { return { start: 0, end: 0, valid: false }; }
+    const spec = t.withoutPrefix("bytes=").split(",")[0].trim();
+    const dash = spec.indexOf("-");
+    if (dash < 0) { return { start: 0, end: 0, valid: false }; }
+    const left = spec.byteSlice(0, dash).trim();
+    const right = spec.byteSlice(dash + 1, spec.byteLength).trim();
+    if (left === "" && right === "") { return { start: 0, end: 0, valid: false }; }
+    if (left === "") {
+        const suffix = Text.parseI64(right).valueOr(-1);
+        if (suffix <= 0) { return { start: 0, end: 0, valid: false }; }
+        const start = suffix >= total ? 0 : total - suffix;
+        return { start, end: total - 1, valid: true };
+    }
+    const start = Text.parseI64(left).valueOr(-1);
+    if (start < 0 || start >= total) { return { start: 0, end: 0, valid: false }; }
+    const end = right === "" ? total - 1 : Text.parseI64(right).valueOr(-1);
+    if (end < start) { return { start: 0, end: 0, valid: false }; }
+    return { start, end: end >= total ? total - 1 : end, valid: true };
+}
+
+/** Serves `/media/video/<sha256>.mp4` or `.jpg` with Range support and immutable content-hash caching. */
+export function serveMedia(dataDir: string, request: Request): Option<Response> {
+    if (request.method !== "GET" && request.method !== "HEAD") { return undefined; }
+    const path = Http.pathOf(request);
+    if (!path.startsWith(MEDIA_PREFIX)) { return undefined; }
+    const name = path.withoutPrefix(MEDIA_PREFIX);
+    const contentType = validMediaName(name);
+    if (contentType === "") {
+        return Option.some(Response(404, [Http.Header("content-type", "text/plain; charset=utf-8")], utf8("Not found\n")));
+    }
+    const filePath = `${dataDir}/video/${name}`;
+    if (!sys.exists(filePath)) {
+        return Option.some(Response(404, [Http.Header("content-type", "text/plain; charset=utf-8")], utf8("Not found\n")));
+    }
+    const etag = `"${name.byteSlice(0, 64)}"`;
+    const baseHeaders: Vec<Http.Header> = [
+        Http.Header("content-type", contentType),
+        Http.Header("cache-control", "public, max-age=31536000, immutable"),
+        Http.Header("etag", etag),
+        Http.Header("accept-ranges", "bytes"),
+        Http.Header("x-content-type-options", "nosniff")
+    ];
+    if ((Http.header(request.headers, "if-none-match") ?? "") === etag) {
+        return Option.some(Response(304, baseHeaders, b""));
+    }
+    const raw = sys.readFile(filePath).maybe();
+    if (raw === undefined) {
+        return Option.some(Response(500, [Http.Header("content-type", "text/plain; charset=utf-8")], utf8("Could not read media\n")));
+    }
+    const data = raw!;
+    const total = data.length;
+    const rangeHdr = Http.header(request.headers, "range") ?? "";
+    if (rangeHdr !== "") {
+        const r = parseRangeHeader(rangeHdr, total);
+        if (!r.valid) {
+            return Option.some(Response(416, [...baseHeaders, Http.Header("content-range", `bytes */${total}`)], b""));
+        }
+        const slice = request.method === "HEAD" ? b"" : data.slice(r.start, r.end + 1);
+        const len = r.end - r.start + 1;
+        return Option.some(Response(206, [
+            ...baseHeaders,
+            Http.Header("content-range", `bytes ${r.start}-${r.end}/${total}`),
+            Http.Header("content-length", `${len}`)
+        ], slice));
+    }
+    return Option.some(Response(200, [...baseHeaders, Http.Header("content-length", `${total}`)], request.method === "HEAD" ? b"" : data));
+}

@@ -6,15 +6,19 @@ import * as Pages from "@vok/app/pages";
 import * as Input from "../../../web/input.vok";
 import * as Answers from "../../../web/answers.vok";
 import * as EntityView from "../../../components/EntityView.vhtml";
+import * as Video from "../../../web/video.vok";
 
 export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
 
 const key = params.get("key");
+const vGroups = Video.entityGroups(context, "engine", key);
 const data = Answers.loadEntity(
     context, "engine", key,
     Input.filterFromQuery(Http.queryOf(request), context.scoped!)
 );
+const vTitle = vGroups.length > 0 ? vGroups[0].rows[0].row.engineName : key;
 </script>
-<title>{data !== undefined ? data!.entity.title + " · VokBench" : "Engine not found · VokBench"}</title>
-<template if={data !== undefined}>{EntityView.entityBody(data!.meta, data!.entity, data!.f, data!.shown)}</template>
-<template if={data === undefined}>{EntityView.notFoundSection("404 · Not Found", "Engine not found", `No engine named "${key}" has benchmark runs on VokBench.`)}</template>
+<title>{data !== undefined ? data!.entity.title + " · VokBench" : (vGroups.length > 0 ? vTitle + " · VokBench" : "Engine not found · VokBench")}</title>
+<template if={data !== undefined}>{EntityView.entityBody(data!.meta, data!.entity, data!.f, data!.shown, vGroups)}</template>
+<template if={data === undefined && vGroups.length > 0}>{EntityView.videoOnlyEntityBody("engine", key, vTitle, vGroups)}</template>
+<template if={data === undefined && vGroups.length === 0}>{EntityView.notFoundSection("404 · Not Found", "Engine not found", `No engine named "${key}" has benchmark runs on VokBench.`)}</template>

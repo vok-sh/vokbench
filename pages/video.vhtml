@@ -1,0 +1,14 @@
+<!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<script>
+import * as Http from "vok/http";
+import * as Pages from "@vok/app/pages";
+import * as Video from "../web/video.vok";
+import * as VideoView from "../components/VideoView.vhtml";
+
+export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
+
+const data = Video.buildPage(context, request);
+</script>
+<title>Video generation · VokBench</title>
+{VideoView.page(data)}

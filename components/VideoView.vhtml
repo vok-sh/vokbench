@@ -1,0 +1,252 @@
+<!-- SPDX-FileCopyrightText: 2026 Giz Inc. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<script>
+import * as Http from "vok/http";
+import * as Text from "vok/text";
+import * as Video from "../web/video.vok";
+import {VideoPageData, VideoGroup, VideoRow, VideoPrompt} from "../web/video.vok";
+
+function videoHref(model: string, gpu: string, prompt: string, compare: string): string {
+    let parts: Vec<string> = [];
+    if (model !== "") { parts.push(`model=${Http.encode(model)}`); }
+    if (gpu !== "") { parts.push(`gpu=${Http.encode(gpu)}`); }
+    if (prompt !== "") { parts.push(`prompt=${Http.encode(prompt)}`); }
+    if (compare !== "") { parts.push(`compare=${Http.encode(compare)}`); }
+    return parts.length === 0 ? "/video" : `/video?${parts.join("&")}`;
+}
+
+function groupHeading(g: VideoGroup): string {
+    let parts: Vec<string> = [];
+    if (g.size !== "") { parts.push(g.size); }
+    if (g.frames !== "") { parts.push(`${g.frames} frames`); }
+    if (g.steps !== "") { parts.push(`${g.steps} steps`); }
+    if (g.method !== "") { parts.push(g.method); }
+    return parts.join(" · ");
+}
+
+function rowRunsText(r: VideoRow): string {
+    if (r.runs.length === 0) { return "—"; }
+    return r.runs.map(v => Video.fmtSec(v)).join(", ");
+}
+
+function memText(r: VideoRow): string {
+    if (r.vramGib !== "" && r.ramGib !== "") { return `${r.vramGib} / ${r.ramGib} GiB`; }
+    if (r.vramGib !== "") { return `${r.vramGib} GiB`; }
+    return "—";
+}
+
+function activePrompt(data: VideoPageData): Option<VideoPrompt> {
+    return data.dataset.prompts.find(p => p.id === data.promptId);
+}
+
+function rowsWithPrompt(data: VideoPageData): Vec<VideoRow> {
+    return data.dataset.rows.filter(r =>
+        (data.model === "" || r.modelSlug === data.model) &&
+        (data.gpu === "" || r.gpuSlug === data.gpu) &&
+        r.clips.some(c => c.promptId === data.promptId && (c.clipFile !== "" || c.posterFile !== ""))
+    );
+}
+</script>
+
+<template fn="page(data: VideoPageData)" export>
+    <template const={ds = data.dataset}/>
+    <template const={promptObj = activePrompt(data)}/>
+    <template const={clipRows = rowsWithPrompt(data)}/>
+    <div class="bench-hub vb-video-page">
+        <header class="lb-head">
+            <h1>Video generation</h1>
+            <p class="lb-disclosure">
+                {"Measured speed and unedited clips side by side. Same model, GPU, size, frames, steps and method are ranked together; different step counts or methods stay in separate groups. "}
+                <a href="/how-we-measure#video">How we measure</a>{"."}
+            </p>
+        </header>
+
+        <section if={ds.rows.length === 0} class="ui-card b-empty">
+            <div class="in">
+                <h2>Nothing is measured yet</h2>
+                <p class="hint">Video generation benchmarks and side-by-side clips will appear here once published. See <a href="/how-we-measure#video">How we measure</a> for the rules and clip format.</p>
+            </div>
+        </section>
+
+        <template if={ds.rows.length > 0}>
+            <section class="vb-vid-pickers" aria-label="Filter video benchmarks">
+                <div class="vb-vid-pick-row">
+                    <span class="vb-vid-pick-lbl">Model</span>
+                    <div class="vb-vid-chips" data-pick="">
+                        <a class={data.model === "" ? "vb-chip active" : "vb-chip"} aria-checked={data.model === "" ? "true" : "false"} data-k="m-all" href={videoHref("", data.gpu, data.promptId, "")}>All ({Text.grouped(ds.rows.length)})</a>
+                        <a each={m of ds.models} class={data.model === m.slug ? "vb-chip active" : "vb-chip"} aria-checked={data.model === m.slug ? "true" : "false"} data-k={"m-" + m.slug} href={videoHref(m.slug, data.gpu, data.promptId, "")}>{m.name + " (" + Text.grouped(m.count) + ")"}</a>
+                    </div>
+                </div>
+                <div class="vb-vid-pick-row">
+                    <span class="vb-vid-pick-lbl">GPU</span>
+                    <div class="vb-vid-chips" data-pick="">
+                        <a class={data.gpu === "" ? "vb-chip active" : "vb-chip"} aria-checked={data.gpu === "" ? "true" : "false"} data-k="g-all" href={videoHref(data.model, "", data.promptId, "")}>All</a>
+                        <a each={g of ds.gpus} class={data.gpu === g.slug ? "vb-chip active" : "vb-chip"} aria-checked={data.gpu === g.slug ? "true" : "false"} data-k={"g-" + g.slug} href={videoHref(data.model, g.slug, data.promptId, "")}>{g.name + " (" + Text.grouped(g.count) + ")"}</a>
+                    </div>
+                </div>
+            </section>
+
+            <section if={data.groups.length === 0} class="ui-card b-empty">
+                <div class="in">
+                    <p class="hint">No video runs match this model and GPU filter. <a href="/video">Show all</a>.</p>
+                </div>
+            </section>
+
+            <section each={g of data.groups} class="vb-vid-group">
+                <div class="vb-vid-group-head">
+                    <h2>{g.modelName + " · " + g.gpuName}</h2>
+                    <span class="vb-vid-group-spec mono">{groupHeading(g)}</span>
+                </div>
+                <div class="lb-table-wrap scrollx">
+                    <table class="lb-table vb-vid-table">
+                        <thead>
+                            <tr>
+                                <th scope="col" class="num">#</th>
+                                <th scope="col">Engine</th>
+                                <th scope="col">Weights</th>
+                                <th scope="col" class="num">Clip (s)</th>
+                                <th scope="col" class="num">Video s/min</th>
+                                <th scope="col" class="num c-wide">s/step</th>
+                                <th scope="col" class="num c-wide">Decoder</th>
+                                <th scope="col" class="num c-wide">Cold start</th>
+                                <th scope="col" class="num c-wide">VRAM / RAM</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr each={item of g.rows} class="lb-row" data-k={"vr-" + item.row.id}>
+                                <td class="num mono">{Text.grouped(item.place)}</td>
+                                <th scope="row" class="vb-vid-eng">
+                                    <div class="vb-vid-eng-top">
+                                        <a href={"/engines/" + Http.encode(item.row.engineSlug)}><strong>{item.row.engineName}</strong></a>
+                                        <span if={item.row.engineVersion !== ""} class="muted small mono">{item.row.engineVersion}</span>
+                                        <span if={item.row.config !== ""} class="vb-vid-cfg small">{item.row.config}</span>
+                                    </div>
+                                    <details class="vb-vid-details">
+                                        <summary class="small muted">Details &amp; command</summary>
+                                        <dl class="vb-vid-dl small">
+                                            <div><dt>3 warm runs</dt><dd class="mono">{rowRunsText(item.row)}</dd></div>
+                                            <div if={item.row.powerW !== ""}><dt>Power limit</dt><dd class="mono">{item.row.powerW + " W"}</dd></div>
+                                            <div><dt>Date</dt><dd class="mono">{item.row.date}</dd></div>
+                                            <div if={item.row.notes !== ""}><dt>Notes</dt><dd>{item.row.notes}</dd></div>
+                                            <div if={item.row.command !== ""}><dt>Command</dt><dd><code class="vb-vid-cmd">{item.row.command}</code></dd></div>
+                                        </dl>
+                                    </details>
+                                </th>
+                                <td class="mono small">{item.row.weights !== "" ? item.row.weights : "—"}</td>
+                                <td class="num mono">
+                                    <strong>{Video.fmtSec(item.row.medianSec)}</strong>
+                                    <span if={item.place > 1} class="muted small">{" (" + Video.fmtRatio(item.ratio) + ")"}</span>
+                                </td>
+                                <td class="num mono">{item.row.secPerMin !== "" ? item.row.secPerMin : "—"}</td>
+                                <td class="num mono c-wide">{item.row.secPerStep !== "" ? item.row.secPerStep + "s" : "—"}</td>
+                                <td class="num mono c-wide">{item.row.decoderSec !== "" ? item.row.decoderSec + "s" : "—"}</td>
+                                <td class="num mono c-wide">{item.row.coldStartSec !== "" ? item.row.coldStartSec + "s" : "—"}</td>
+                                <td class="num mono small c-wide">{memText(item.row)}</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+
+            <section if={clipRows.length > 0} class="vb-vid-compare ui-card">
+                <div class="in">
+                    <div class="vb-vid-cmp-head">
+                        <div>
+                            <h2>Side-by-side clips</h2>
+                            <p class="hint">Posters load first; clips load when you press Play. All clips start and stop together, muted by default — turn on sound for one clip at a time. Quality is judged by looking; clips are unedited.</p>
+                        </div>
+                    </div>
+
+                    <div if={ds.prompts.length > 0} class="vb-vid-pick-row">
+                        <span class="vb-vid-pick-lbl">Prompt</span>
+                        <div class="vb-vid-chips" data-pick="">
+                            <a each={p of ds.prompts} class={data.promptId === p.id ? "vb-chip active" : "vb-chip"} aria-checked={data.promptId === p.id ? "true" : "false"} data-k={"p-" + p.id} href={videoHref(data.model, data.gpu, p.id, data.selectedIds.join(","))}>{p.label}</a>
+                        </div>
+                    </div>
+
+                    <div if={promptObj !== undefined && (promptObj!.text !== "" || promptObj!.seed !== "")} class="vb-vid-prompt-box">
+                        <div if={promptObj!.text !== ""}><strong>Prompt: </strong><span>{promptObj!.text}</span></div>
+                        <div if={promptObj!.seed !== ""} class="small muted mono">{"Seed: " + promptObj!.seed}</div>
+                    </div>
+
+                    <bench-video-sync>
+                        <div if={clipRows.length > 2} class="vb-vs-picker">
+                            <span class="small muted">Compare 2 to 4 setups:</span>
+                            <label each={r of clipRows} class="vb-vs-chk">
+                                <input type="checkbox" data-vs-pick="" value={r.id} checked={data.selectedIds.includes(r.id)}/>
+                                <span>{r.engineName + (r.config !== "" ? " · " + r.config : "") + " (" + Video.fmtSec(r.medianSec) + ")"}</span>
+                            </label>
+                            <button type="button" class="ui-button sm" data-vs-pick-apply="">Update</button>
+                        </div>
+
+                        <div class="vb-vs-bar">
+                            <button type="button" class="ui-button pri sm" data-vs-play="">Play all</button>
+                            <button type="button" class="ui-button sm" data-vs-reset="">Restart</button>
+                            <input type="range" class="vb-vs-scrub" data-vs-scrub="" min="0" max="1000" value="0" aria-label="Seek all clips"/>
+                            <span class="mono small muted" data-vs-time="">0.0s</span>
+                        </div>
+
+                        <div class="vb-vs-grid">
+                            <article each={r of data.compareRows} class="vb-vs-card">
+                                <template const={cref = Video.clipForPrompt(r, data.promptId)}/>
+                                <div class="vb-vs-card-head">
+                                    <div>
+                                        <strong>{r.engineName}</strong>
+                                        <span if={r.weights !== ""} class="mono small muted">{" · " + r.weights}</span>
+                                        <div class="small muted">{(r.config !== "" ? r.config + " · " : "") + r.steps + " steps · " + Video.fmtSec(r.medianSec)}</div>
+                                    </div>
+                                    <button type="button" class="ui-button sm vb-vs-aud" data-vs-audio={r.id} aria-pressed="false">Sound</button>
+                                </div>
+                                <div class="vb-vs-stage">
+                                    <button if={cref !== undefined && cref!.posterFile !== ""} type="button" class="vb-vs-poster-btn" data-vs-load="" aria-label={"Load and play " + r.engineName}>
+                                        <img class="vb-vid-poster" src={"/media/video/" + cref!.posterFile} alt={r.engineName + " poster frame"} loading="lazy"/>
+                                        <span class="vb-vs-play-badge">▶ Load &amp; play</span>
+                                    </button>
+                                    <video if={cref !== undefined && cref!.clipFile !== ""} class="vb-vs-video" data-src={"/media/video/" + cref!.clipFile} data-key={r.id} preload="none" muted="" playsinline=""></video>
+                                </div>
+                            </article>
+                        </div>
+                    </bench-video-sync>
+                </div>
+            </section>
+        </template>
+    </div>
+</template>
+
+<template fn="entityBlock(kind: string, key: string, groups: Vec<VideoGroup>)" export>
+    <section if={groups.length > 0} class="ui-card b-section vb-vid-entity">
+        <div class="in">
+            <div class="vb-vid-group-head">
+                <h2>Video generation</h2>
+                <a class="ui-button sm" href={kind === "model" ? "/video?model=" + Http.encode(key) : (kind === "gpu" ? "/video?gpu=" + Http.encode(key) : "/video")}>Open /video →</a>
+            </div>
+            <div each={g of groups} class="vb-vid-entity-grp">
+                <p class="small muted mono">{g.modelName + " · " + g.gpuName + " · " + groupHeading(g)}</p>
+                <div class="lb-table-wrap scrollx">
+                    <table class="lb-table vb-vid-table">
+                        <thead>
+                            <tr>
+                                <th scope="col" class="num">#</th>
+                                <th scope="col">Engine</th>
+                                <th scope="col">Weights</th>
+                                <th scope="col" class="num">Clip (s)</th>
+                                <th scope="col" class="num">Video s/min</th>
+                                <th scope="col" class="num">VRAM</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr each={item of g.rows} class="lb-row">
+                                <td class="num mono">{Text.grouped(item.place)}</td>
+                                <th scope="row"><a href={"/engines/" + Http.encode(item.row.engineSlug)}><strong>{item.row.engineName}</strong></a>{" "}<span class="muted small">{item.row.config}</span></th>
+                                <td class="mono small">{item.row.weights !== "" ? item.row.weights : "—"}</td>
+                                <td class="num mono"><strong>{Video.fmtSec(item.row.medianSec)}</strong></td>
+                                <td class="num mono">{item.row.secPerMin !== "" ? item.row.secPerMin : "—"}</td>
+                                <td class="num mono small">{item.row.vramGib !== "" ? item.row.vramGib + " GiB" : "—"}</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </section>
+</template>

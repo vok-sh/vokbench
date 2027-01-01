@@ -1,0 +1,134 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Synchronized side-by-side video player (`<bench-video-sync>`).
+// Shows poster images first; each `<video>` loads its MP4 only when Play or Load is clicked.
+// Play/Pause/Restart/Seek control all visible clips together; clips stay muted except one chosen audio source.
+export const VIDEO_SYNC_JS = `
+class BenchVideoSync extends HTMLElement {
+  connectedCallback() {
+    if (this._bound) return;
+    this._bound = true;
+    this._audioKey = "";
+    this._playing = false;
+
+    const videos = () => [...this.querySelectorAll("video[data-src]")];
+    const playBtn = this.querySelector("[data-vs-play]");
+    const resetBtn = this.querySelector("[data-vs-reset]");
+    const scrub = this.querySelector("[data-vs-scrub]");
+    const timeEl = this.querySelector("[data-vs-time]");
+
+    const loadOne = (v) => {
+      if (v.getAttribute("src")) return;
+      const src = v.getAttribute("data-src") || "";
+      if (!src) return;
+      v.src = src;
+      v.load();
+      const card = v.closest(".vb-vs-card");
+      if (card) card.classList.add("loaded");
+    };
+
+    const applyAudio = () => {
+      for (const v of videos()) {
+        const k = v.getAttribute("data-key") || "";
+        v.muted = !(this._audioKey !== "" && k === this._audioKey);
+      }
+      for (const btn of this.querySelectorAll("[data-vs-audio]")) {
+        const on = (btn.getAttribute("data-vs-audio") || "") === this._audioKey;
+        btn.setAttribute("aria-pressed", on ? "true" : "false");
+        btn.classList.toggle("active", on);
+        btn.textContent = on ? "Sound on" : "Sound";
+      }
+    };
+
+    const updateTime = () => {
+      const vs = videos().filter((v) => v.duration > 0);
+      if (!vs.length) return;
+      const cur = vs[0].currentTime || 0;
+      const dur = Math.max(...vs.map((v) => v.duration || 0));
+      if (scrub && dur > 0) scrub.value = String(Math.min(1000, Math.round((cur / dur) * 1000)));
+      if (timeEl) timeEl.textContent = cur.toFixed(1) + "s / " + dur.toFixed(1) + "s";
+    };
+
+    const setPlaying = (on) => {
+      this._playing = on;
+      if (playBtn) playBtn.textContent = on ? "Pause all" : "Play all";
+    };
+
+    const playAll = () => {
+      const vs = videos();
+      if (!vs.length) return;
+      for (const v of vs) loadOne(v);
+      applyAudio();
+      const t = vs[0].currentTime || 0;
+      for (const v of vs) {
+        if (Math.abs((v.currentTime || 0) - t) > 0.15) { try { v.currentTime = t; } catch {} }
+        v.play().catch(() => {});
+      }
+      setPlaying(true);
+    };
+
+    const pauseAll = () => {
+      for (const v of videos()) v.pause();
+      setPlaying(false);
+    };
+
+    this.addEventListener("click", (e) => {
+      const t = e.target;
+      if (!t || !t.closest) return;
+      if (t.closest("[data-vs-play]")) {
+        if (this._playing) pauseAll(); else playAll();
+        return;
+      }
+      if (t.closest("[data-vs-reset]")) {
+        for (const v of videos()) { loadOne(v); try { v.currentTime = 0; } catch {} }
+        updateTime();
+        return;
+      }
+      const posterBtn = t.closest("[data-vs-load]");
+      if (posterBtn) {
+        const card = posterBtn.closest(".vb-vs-card");
+        const v = card ? card.querySelector("video[data-src]") : null;
+        if (v) { loadOne(v); playAll(); }
+        return;
+      }
+      const audBtn = t.closest("[data-vs-audio]");
+      if (audBtn) {
+        const k = audBtn.getAttribute("data-vs-audio") || "";
+        this._audioKey = this._audioKey === k ? "" : k;
+        applyAudio();
+        return;
+      }
+      const toggleBtn = t.closest("[data-vs-pick-apply]");
+      if (toggleBtn) {
+        const checked = [...this.querySelectorAll("input[data-vs-pick]:checked")].map((el) => el.value).slice(0, 4);
+        if (checked.length >= 2) {
+          const u = new URL(location.href);
+          u.searchParams.set("compare", checked.join(","));
+          location.assign(u.toString());
+        }
+      }
+    });
+
+    if (scrub) {
+      scrub.addEventListener("input", () => {
+        const frac = Number(scrub.value) / 1000;
+        for (const v of videos()) {
+          loadOne(v);
+          if (v.duration > 0) { try { v.currentTime = frac * v.duration; } catch {} }
+        }
+        updateTime();
+      });
+    }
+
+    for (const v of videos()) {
+      v.addEventListener("timeupdate", updateTime);
+      v.addEventListener("ended", () => {
+        if (videos().every((x) => x.ended || x.paused)) setPlaying(false);
+      });
+    }
+    applyAudio();
+  }
+}
+if (!customElements.get("bench-video-sync")) customElements.define("bench-video-sync", BenchVideoSync);
+`;

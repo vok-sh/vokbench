@@ -4,6 +4,8 @@
 // VokBench Pages composition root: wires `Pages.appOn`, `.tables`, `pages/.routes`, `public/`,
 // `OAuth.github`, `cors`, `throttle`, theme tokens, and client island enhancements.
 import {CHART_TIP_JS} from "./chart_tip.vok";
+import {VIDEO_SYNC_JS} from "./video_sync.vok";
+import * as Video from "./video.vok";
 import * as Http from "vok/http";
 import {Request, Response} from "vok/http";
 import * as Crypto from "vok/crypto";
@@ -49,7 +51,7 @@ function sitemapReply(request: Request, origin: string, context: Table.Context):
     }
 }
 
-function embeddedStaticMount(origin: string): Pages.Mounting {
+function embeddedStaticMount(origin: string, dataDir: string): Pages.Mounting {
     const items: Vec<EmbeddedAsset> = [
         embeddedAsset("/assets/logo-light.svg", "image/svg+xml; charset=utf-8", LOGO_LIGHT_SVG, "public, max-age=3600"),
         embeddedAsset("/assets/logo-dark.svg", "image/svg+xml; charset=utf-8", LOGO_DARK_SVG, "public, max-age=3600"),
@@ -66,6 +68,10 @@ function embeddedStaticMount(origin: string): Pages.Mounting {
             answer: (request: Request, _owner: bool): Option<Http.ReplyPlan> => {
                 if (request.method !== "GET" && request.method !== "HEAD") { return undefined; }
                 const path = Http.pathOf(request);
+                if (path.startsWith(Video.MEDIA_PREFIX)) {
+                    const media = Video.serveMedia(dataDir, request);
+                    if (media !== undefined) { return Option.some(media!.plan()); }
+                }
                 if (path === "/sitemap.xml") { return Option.some(sitemapReply(request, origin, context()).plan()); }
                 for (const item of items) {
                     if (item.asset.path !== path) { continue; }
@@ -341,14 +347,14 @@ export function buildApplication(
 ): BuiltBench throws string {
     const proxies = trustedProxies();
     const baseApp = Pages.appOn(site, tables(), folder, store, undefined);
-    const rt = registerRuntime(baseApp.db, authCfg);
+    const rt = registerRuntime(baseApp.db, authCfg, folder);
     void(Store.bootstrap(baseApp.db.trusted(), importPath));
     const app = baseApp
         .theme(benchThemeCss())
         .origin(authCfg.origin)
         .signIn(peopleConfig(authCfg))
         .public("")
-        .mount(embeddedStaticMount(authCfg.origin))
+        .mount(embeddedStaticMount(authCfg.origin, folder))
         .security({ csp: "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://avatars.githubusercontent.com; font-src 'self' data:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'" })
         .cors("/api/v1", { origin: "*", methods: "GET, POST, OPTIONS", headers: "content-type, authorization" })
         .throttle("/api/v1/auth/cli/start", 30, 3600000, proxies)
@@ -358,6 +364,7 @@ export function buildApplication(
         .throttle("/api/v1/ingest/monitor", 60, 3600000, proxies)
         .enhanceText("bench-analytics", ANALYTICS_JS, "")
         .enhanceText("bench-chart-tip", CHART_TIP_JS, "")
+        .enhanceText("bench-video-sync", VIDEO_SYNC_JS, "")
         .enhanceText("bench-monitor-handoff", MONITOR_HANDOFF_JS, "");
     return { app, rt };
 }

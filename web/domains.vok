@@ -8,6 +8,7 @@ import * as Table from "@vok/app/table";
 import * as Catalog from "./catalog_query.vok";
 import * as Answers from "./answers.vok";
 import * as Comparisons from "./comparisons.vok";
+import * as Video from "./video.vok";
 
 export type DomainSummary = {
     key: string;
@@ -79,6 +80,37 @@ export function domainSummaries(context: Table.Context, cat: Catalog.Catalog): V
         headline: llmLead,
         secondLine: llmSecond,
         latestDay: llmDay,
+        subLinks: []
+    });
+
+    const vds = Video.loadDataset(context);
+    const vGroups = Video.groupAndRank(vds.rows);
+    let vLead = "Nothing is measured yet";
+    let vSecond = "";
+    if (vGroups.length > 0 && vGroups[0].rows.length > 0) {
+        const g0 = vGroups[0];
+        const top = g0.rows[0].row;
+        const spec = `${g0.modelName} · ${g0.size} ${g0.frames}f ${g0.steps} steps`;
+        vLead = `${spec}: ${top.engineName} ${Video.fmtSec(top.medianSec)}`;
+        if (g0.rows.length > 1) {
+            const nxt = g0.rows[1].row;
+            vLead = `${vLead} (vs ${nxt.engineName} ${Video.fmtSec(nxt.medianSec)})`;
+        }
+        vSecond = `${Text.grouped(vds.prompts.length)} fixed prompts · unedited side-by-side clips`;
+    }
+    out.push({
+        key: "video",
+        title: "Video",
+        shortTitle: "Video",
+        question: "How fast are local video models, and how do the clips look?",
+        href: "/video",
+        suitesCount: vds.rows.length > 0 ? `${Text.grouped(vds.rows.length)} setups` : "0 setups",
+        scope: vds.rows.length > 0
+            ? `${Text.grouped(vds.models.length)} models · ${Text.grouped(vds.gpus.length)} GPUs · ${Text.grouped(vds.engines.length)} engines`
+            : "Speed and side-by-side H.264 clips",
+        headline: vLead,
+        secondLine: vSecond,
+        latestDay: vds.latestDay,
         subLinks: []
     });
 
