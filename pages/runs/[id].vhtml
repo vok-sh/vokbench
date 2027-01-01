@@ -25,6 +25,7 @@ import {
     formatTokensTriple, displaySourceText, displayEngineVersion
 } from "../../web/format.vok";
 import * as EntityView from "../../components/EntityView.vhtml";
+import * as Og from "../../web/og.vok";
 
 export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
 
@@ -211,9 +212,13 @@ const clientCmd = v !== undefined ? clientReproCommand(v!) : "";
 const primarySourceLabel = r !== undefined ? (r!.submitter !== "" ? r!.submitter : displaySourceText(r!)) : "";
 const hasHostHw = r !== undefined && (r!.cpuModel !== "" || r!.hostRamMib > 0);
 const canEditNotes = r !== undefined && Store.canEditRunNotes(r!, user, isAdmin);
+const runHeadHtml = (v !== undefined && r !== undefined && r!.visibility !== VIS_PRIVATE)
+    ? Og.runHead(rt.auth.origin, v!, !request.path.includes("?"))
+    : "";
 </script>
 
 <title>{v !== undefined ? `${v!.engine.name} · ${v!.model.name} · VokBench` : "Benchmark run not found · VokBench"}</title>
+<template if={runHeadHtml !== ""} html={runHeadHtml}/>
 <template if={v === undefined}>{EntityView.notFoundSection("404 · Not Found", "Benchmark run not found", "This benchmark run does not exist or has been removed.")}</template>
 <div if={v !== undefined} class="bench-hub">
     <nav class="b-crumbs" aria-label="Breadcrumb">

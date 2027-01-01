@@ -31,19 +31,51 @@ function latestCatalogDay(cat: Catalog.Catalog): string {
     return best;
 }
 
+function metricSpec(head: string): { unit: string; direction: string; } {
+    const h = head.asciiLowerCase();
+    if (h.includes("geomean") || h.includes("× best")) { return { unit: "× best", direction: "lower is faster" }; }
+    if (h.includes("(s)")) { return { unit: "s", direction: "lower is faster" }; }
+    if (h.includes("(ms)")) { return { unit: "ms", direction: "lower is faster" }; }
+    if (h.includes("(us)") || h.includes("(µs)")) { return { unit: "µs", direction: "lower is faster" }; }
+    if (h.includes("(req/s)")) { return { unit: "req/s", direction: "higher is faster" }; }
+    if (h.includes("(ops/s)")) { return { unit: "ops/s", direction: "higher is faster" }; }
+    if (h.includes("(tps)")) { return { unit: "tps", direction: "higher is faster" }; }
+    if (h.includes("(tok/s)")) { return { unit: "tok/s", direction: "higher is faster" }; }
+    if (h.includes("(mb/s)")) { return { unit: "MB/s", direction: "higher is faster" }; }
+    if (h.includes("(gb/s)")) { return { unit: "GB/s", direction: "higher is faster" }; }
+    return { unit: "", direction: "" };
+}
+
+function formatMetricValue(val: string, unit: string): string {
+    if (unit === "" || val === "") { return val; }
+    if (unit === "× best") {
+        if (val.includes("best")) { return val; }
+        return val.endsWith("×") ? `${val} best` : `${val}× best`;
+    }
+    const low = val.asciiLowerCase();
+    const uLow = unit.asciiLowerCase();
+    if (low.endsWith(` ${uLow}`) || low.endsWith(uLow)) { return val; }
+    return `${val} ${unit}`;
+}
+
 function pairLeaderSummary(p: Comparisons.AreaPage, prefix: string): string {
     if (p.summaryRows.length === 0) { return ""; }
     const lead = p.summaryRows[0];
-    const leadVal = lead.cells.length > 0 ? lead.cells[0].text : "";
-    if (leadVal === "") { return ""; }
+    const leadRaw = lead.cells.length > 0 ? lead.cells[0].text : "";
+    if (leadRaw === "") { return ""; }
+    const head = p.summaryHeads.length > 0 ? p.summaryHeads[0] : "";
+    const spec = metricSpec(head);
+    const leadVal = formatMetricValue(leadRaw, spec.unit);
+    const dirTail = spec.direction !== "" ? ` · ${spec.direction}` : "";
     if (p.summaryRows.length > 1) {
         const next = p.summaryRows[1];
-        const nextVal = next.cells.length > 0 ? next.cells[0].text : "";
-        if (nextVal !== "" && nextVal !== "not ranked") {
-            return `${prefix}: ${lead.name} ${leadVal} (vs ${next.name} ${nextVal})`;
+        const nextRaw = next.cells.length > 0 ? next.cells[0].text : "";
+        if (nextRaw !== "" && nextRaw !== "not ranked") {
+            const nextVal = formatMetricValue(nextRaw, spec.unit);
+            return `${prefix}: ${lead.name} ${leadVal} vs ${next.name} ${nextVal}${dirTail}`;
         }
     }
-    return `${prefix}: ${lead.name} ${leadVal}`;
+    return `${prefix}: ${lead.name} ${leadVal}${dirTail}`;
 }
 
 /** Neutral, live-computed overview cards shown ONLY on `/`.
@@ -60,7 +92,7 @@ export function domainSummaries(context: Table.Context, cat: Catalog.Catalog): V
         if (hl!.many !== undefined) {
             const m = hl!.many!;
             const margin = m.margin !== "" ? ` (${m.margin.split(" · ")[0]})` : "";
-            llmLead = `${m.heading}, ${pairTag}: ${m.engine} ${m.value} ${m.unit}${margin}`;
+            llmLead = `${m.heading}, ${pairTag}: ${m.engine} ${m.value} ${m.unit}${margin} · higher is faster`;
         }
         if (hl!.solo !== undefined) {
             const s = hl!.solo!;

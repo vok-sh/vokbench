@@ -6,6 +6,8 @@ import * as Pages from "@vok/app/pages";
 import * as Input from "../../../web/input.vok";
 import * as Answers from "../../../web/answers.vok";
 import * as EntityView from "../../../components/EntityView.vhtml";
+import * as Og from "../../../web/og.vok";
+import {runtimeFor} from "../../../web/api_util.vok";
 
 export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
 
@@ -14,7 +16,8 @@ const data = Answers.loadEntity(
     context, "model", key,
     Input.filterFromQuery(Http.queryOf(request), context.scoped!)
 );
+const head = data !== undefined ? Og.entityHead(runtimeFor(context)!.auth.origin, "model", key, data!, !request.path.includes("?")) : "";
 </script>
 <title>{data !== undefined ? data!.entity.title + " · VokBench" : "Model not found · VokBench"}</title>
-<template if={data !== undefined}>{EntityView.entityBody(data!.meta, data!.entity, data!.f, data!.shown)}</template>
+<template if={data !== undefined}><template html={head}/>{EntityView.entityBody(data!.meta, data!.entity, data!.f, data!.shown)}</template>
 <template if={data === undefined}>{EntityView.notFoundSection("404 · Not Found", "Model not found", `No model named "${key}" has benchmark runs on VokBench.`)}</template>
