@@ -2,9 +2,32 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <script>
 import * as Http from "vok/http";
+import * as Table from "@vok/app/table";
 import {runtimeFor} from "../web/api_util.vok";
+import * as Catalog from "../web/catalog_query.vok";
+import * as Video from "../web/video.vok";
 import * as Visibility from "../web/visibility.vok";
 import {activeNavForPath} from "../components/BenchChrome.vhtml";
+
+function resolveActiveNav(ctx: Table.Context, path: string): string {
+    const base = activeNavForPath(path);
+    if (base !== "llm") { return base; }
+    const clean = path.split("?")[0];
+    let kind = "";
+    let key = "";
+    if (clean.startsWith("/models/")) { kind = "model"; key = Http.decode(clean.withoutPrefix("/models/"), false) ?? ""; }
+    else if (clean.startsWith("/gpus/")) { kind = "gpu"; key = Http.decode(clean.withoutPrefix("/gpus/"), false) ?? ""; }
+    else if (clean.startsWith("/engines/")) { kind = "engine"; key = Http.decode(clean.withoutPrefix("/engines/"), false) ?? ""; }
+    if (kind !== "" && key !== "" && !key.includes("/")) {
+        try {
+            const cat = Catalog.loadCatalog(ctx);
+            if (Catalog.entityPage(cat, kind, key) === undefined && Video.entityGroups(ctx, kind, key).length > 0) {
+                return "video";
+            }
+        } catch { /* fall back to path-based nav highlight when catalog lookup fails */ }
+    }
+    return base;
+}
 
 const answered = context.meter.answer.load() !== undefined;
 const rt = runtimeFor(context)!;
@@ -12,7 +35,7 @@ const viewer = answered ? Visibility.anonymousViewer() : Visibility.viewerOf(con
 const user = viewer.user;
 const isAdmin = viewer.admin;
 const isMaker = viewer.maker;
-const activeNav = answered ? "" : activeNavForPath(request.path);
+const activeNav = answered ? "" : resolveActiveNav(context, request.path);
 const canonicalHref = !answered && request.path.includes("?") ? `${rt.auth.origin}${Http.pathOf(request)}` : "";
 </script>
 <link if={canonicalHref !== ""} rel="canonical" href={canonicalHref}/>

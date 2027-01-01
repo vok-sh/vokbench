@@ -20,6 +20,7 @@ export const SNAPSHOT_TTL_MS: i64 = 86400000;
 
 export type BenchRuntime = {
     id: string;
+    dataDir: string;
     auth: AuthConfig;
     limiter: Limiter;
     proxies: Vec<string>;
@@ -65,7 +66,7 @@ function acquireLock(): void {
 function releaseLock(): void { RT_LOCK.store(0); }
 
 /** Registers an isolated `BenchRuntime` for `db` and persists its `rt_id` in `bench_meta`. */
-export function registerRuntime(db: Data.Db, auth: AuthConfig): BenchRuntime throws string {
+export function registerRuntime(db: Data.Db, auth: AuthConfig, dataDir: string = "data"): BenchRuntime throws string {
     const id = Data.newKey();
     const now = sys.time();
     const trusted = db.trusted();
@@ -81,7 +82,7 @@ export function registerRuntime(db: Data.Db, auth: AuthConfig): BenchRuntime thr
     }
     const proxies = trustedProxies();
     const rt: BenchRuntime = {
-        id, auth,
+        id, dataDir, auth,
         limiter: Http.limiter(300, 3600000, proxies),
         proxies,
         catalogVersion: Task.atomic(1),

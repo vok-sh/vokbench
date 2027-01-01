@@ -1,0 +1,281 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Synchronized side-by-side video player (`<bench-video-sync>`).
+// Shows poster images first; each `<video>` loads its MP4 only when Play or Load is clicked.
+// Play/Pause/Restart/Seek control all visible clips together; clips stay muted except one chosen audio source.
+// Resilient to VokApp SPA DOM morphing via dynamic queries, capture-phase media events, and MutationObserver reconciliation.
+export const VIDEO_SYNC_JS = `
+class BenchVideoSync extends HTMLElement {
+  connectedCallback() {
+    if (this._bound) {
+      this._ensureObserver();
+      this._reconcile();
+      return;
+    }
+    this._bound = true;
+    this._audioKey = "";
+    this._playing = false;
+    this._pendingFrac = null;
+    this._pendingSeek = new WeakSet();
+    this._playToken = 0;
+
+    const videos = () => [...this.querySelectorAll("video[data-src]")];
+    const playBtn = () => this.querySelector("[data-vs-play]");
+    const scrub = () => this.querySelector("[data-vs-scrub]");
+    const timeEl = () => this.querySelector("[data-vs-time]");
+
+    const maxDur = (vs) => {
+      let m = 0;
+      for (const v of vs) {
+        if (Number.isFinite(v.duration) && v.duration > m) m = v.duration;
+      }
+      return m;
+    };
+
+    const seekAtFrac = (v, frac, dur) => {
+      if (!Number.isFinite(v.duration) || v.duration <= 0) return false;
+      const target = Math.min(frac * (dur > 0 ? dur : v.duration), v.duration);
+      try { v.currentTime = target; return true; } catch { return false; }
+    };
+
+    const loadOne = (v) => {
+      const want = v.getAttribute("data-src") || "";
+      if (!want) return;
+      const cur = v.getAttribute("src") || "";
+      if (cur !== want) {
+        v.setAttribute("src", want);
+        v.load();
+      }
+      const card = v.closest(".vb-vs-card");
+      if (card) card.classList.add("loaded");
+    };
+
+    const waitReady = (v) => new Promise((resolve) => {
+      if (v.readyState >= 2) { resolve(); return; }
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        v.removeEventListener("canplay", finish);
+        v.removeEventListener("loadeddata", finish);
+        v.removeEventListener("error", finish);
+        resolve();
+      };
+      v.addEventListener("canplay", finish, { once: true });
+      v.addEventListener("loadeddata", finish, { once: true });
+      v.addEventListener("error", finish, { once: true });
+      setTimeout(finish, 5000);
+    });
+
+    const applyAudio = () => {
+      const vs = videos();
+      const keys = new Set(vs.map((v) => v.getAttribute("data-key") || ""));
+      if (this._audioKey && !keys.has(this._audioKey)) this._audioKey = "";
+      for (const v of vs) {
+        const k = v.getAttribute("data-key") || "";
+        v.muted = !(this._audioKey !== "" && k === this._audioKey);
+      }
+      for (const btn of this.querySelectorAll("[data-vs-audio]")) {
+        const on = (btn.getAttribute("data-vs-audio") || "") === this._audioKey;
+        btn.setAttribute("aria-pressed", on ? "true" : "false");
+        btn.classList.toggle("active", on);
+        btn.textContent = on ? "Sound on" : "Sound";
+      }
+    };
+
+    const updateTime = () => {
+      const vs = videos().filter((v) => Number.isFinite(v.duration) && v.duration > 0);
+      const s = scrub();
+      const t = timeEl();
+      if (!vs.length) {
+        if (s) s.value = "0";
+        if (t) t.textContent = "0.0s";
+        return;
+      }
+      const dur = maxDur(vs);
+      const cur = Math.max(...vs.map((v) => v.currentTime || 0));
+      if (s && dur > 0) s.value = String(Math.min(1000, Math.round((cur / dur) * 1000)));
+      if (t) t.textContent = cur.toFixed(1) + "s / " + dur.toFixed(1) + "s";
+    };
+
+    const setPlaying = (on) => {
+      this._playing = on;
+      const btn = playBtn();
+      if (btn) btn.textContent = on ? "Pause all" : "Play all";
+    };
+
+    const pauseAll = () => {
+      this._playToken += 1;
+      for (const v of videos()) v.pause();
+      setPlaying(false);
+    };
+
+    const playAll = async () => {
+      const vs = videos();
+      if (!vs.length) { setPlaying(false); return; }
+      const token = ++this._playToken;
+      for (const v of vs) loadOne(v);
+      applyAudio();
+      await Promise.all(vs.map(waitReady));
+      if (token !== this._playToken) return;
+      const active = videos();
+      if (!active.length) { setPlaying(false); return; }
+      const dur = maxDur(active);
+      if (this._pendingFrac !== null) {
+        const frac = this._pendingFrac;
+        this._pendingFrac = null;
+        this._pendingSeek = new WeakSet();
+        for (const v of active) seekAtFrac(v, frac, dur);
+      } else {
+        const base = active[0].currentTime || 0;
+        for (const v of active) {
+          const target = Number.isFinite(v.duration) && v.duration > 0 ? Math.min(base, v.duration) : base;
+          if (Math.abs((v.currentTime || 0) - target) > 0.12) { try { v.currentTime = target; } catch {} }
+        }
+      }
+      const results = await Promise.allSettled(active.map((v) => v.play()));
+      if (token !== this._playToken) return;
+      const anyStarted = results.some((r) => r.status === "fulfilled");
+      setPlaying(anyStarted);
+      updateTime();
+    };
+
+    this._reconcile = () => {
+      const vs = videos();
+      const sig = vs.map((v) => (v.getAttribute("data-key") || "") + "|" + (v.getAttribute("data-src") || "")).join(";");
+      for (const v of vs) {
+        const card = v.closest(".vb-vs-card");
+        const want = v.getAttribute("data-src") || "";
+        const hasSrc = v.hasAttribute("src");
+        if ((!hasSrc || v.getAttribute("src") !== want) && v.currentSrc) {
+          v.pause();
+          v.removeAttribute("src");
+          v.load();
+          if (card) card.classList.remove("loaded");
+        }
+      }
+      if (sig !== this._sig) {
+        this._sig = sig;
+        this._pendingFrac = null;
+        this._pendingSeek = new WeakSet();
+        this._playToken += 1;
+        this._playing = false;
+      }
+      setPlaying(this._playing && vs.some((v) => !v.paused && !v.ended));
+      applyAudio();
+      updateTime();
+    };
+
+    this._ensureObserver = () => {
+      if (this._mo) return;
+      this._mo = new MutationObserver(() => this._reconcile());
+      this._mo.observe(this, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-src", "src"] });
+    };
+
+    this.addEventListener("click", (e) => {
+      const t = e.target;
+      if (!t || !t.closest) return;
+      if (t.closest("[data-vs-play]")) {
+        if (this._playing) pauseAll(); else void playAll();
+        return;
+      }
+      if (t.closest("[data-vs-reset]")) {
+        const vs = videos();
+        this._pendingFrac = 0;
+        this._pendingSeek = new WeakSet();
+        for (const v of vs) {
+          loadOne(v);
+          if (v.readyState >= 1 && Number.isFinite(v.duration) && v.duration > 0) {
+            try { v.currentTime = 0; this._pendingSeek.add(v); } catch {}
+          }
+        }
+        if (vs.length > 0 && vs.every((v) => this._pendingSeek.has(v))) this._pendingFrac = null;
+        updateTime();
+        return;
+      }
+      const posterBtn = t.closest("[data-vs-load]");
+      if (posterBtn) {
+        const card = posterBtn.closest(".vb-vs-card");
+        const v = card ? card.querySelector("video[data-src]") : null;
+        if (v) { loadOne(v); void playAll(); }
+        return;
+      }
+      const audBtn = t.closest("[data-vs-audio]");
+      if (audBtn) {
+        const k = audBtn.getAttribute("data-vs-audio") || "";
+        this._audioKey = this._audioKey === k ? "" : k;
+        applyAudio();
+        return;
+      }
+      const toggleBtn = t.closest("[data-vs-pick-apply]");
+      if (toggleBtn) {
+        const checked = [...this.querySelectorAll("input[data-vs-pick]:checked")].map((el) => el.value);
+        const msg = this.querySelector("[data-vs-pick-msg]");
+        if (checked.length < 2) {
+          if (msg) msg.textContent = "Pick at least 2 setups.";
+          return;
+        }
+        if (checked.length > 4) {
+          if (msg) msg.textContent = "Pick at most 4 setups.";
+          return;
+        }
+        if (msg) msg.textContent = "";
+        const u = new URL(location.href);
+        u.searchParams.set("compare", checked.join(","));
+        location.assign(u.toString());
+      }
+    });
+
+    this.addEventListener("input", (e) => {
+      const t = e.target;
+      if (!t || !t.matches || !t.matches("[data-vs-scrub]")) return;
+      const frac = Number(t.value) / 1000;
+      const vs = videos();
+      this._pendingFrac = frac;
+      this._pendingSeek = new WeakSet();
+      for (const v of vs) loadOne(v);
+      const dur = maxDur(vs);
+      if (dur > 0) {
+        for (const v of vs) {
+          if (seekAtFrac(v, frac, dur)) this._pendingSeek.add(v);
+        }
+      }
+      if (vs.length > 0 && vs.every((v) => this._pendingSeek.has(v))) this._pendingFrac = null;
+      updateTime();
+    });
+
+    // Capture-phase listeners catch events from both initial and SPA-morphed <video> elements.
+    this.addEventListener("loadedmetadata", (e) => {
+      const v = e.target;
+      if (!v || v.tagName !== "VIDEO") return;
+      if (this._pendingFrac !== null && !this._pendingSeek.has(v) && Number.isFinite(v.duration) && v.duration > 0) {
+        const vs = videos();
+        const dur = maxDur(vs) || v.duration;
+        if (seekAtFrac(v, this._pendingFrac, dur)) this._pendingSeek.add(v);
+        if (vs.length > 0 && vs.every((x) => this._pendingSeek.has(x))) this._pendingFrac = null;
+      }
+      updateTime();
+    }, true);
+
+    this.addEventListener("timeupdate", (e) => {
+      if (e.target && e.target.tagName === "VIDEO") updateTime();
+    }, true);
+
+    this.addEventListener("ended", (e) => {
+      if (e.target && e.target.tagName === "VIDEO") {
+        if (videos().every((x) => x.ended || x.paused)) setPlaying(false);
+        updateTime();
+      }
+    }, true);
+
+    this._ensureObserver();
+    this._reconcile();
+  }
+
+  disconnectedCallback() {
+    if (this._mo) { this._mo.disconnect(); this._mo = null; }
+  }
+}
+if (!customElements.get("bench-video-sync")) customElements.define("bench-video-sync", BenchVideoSync);
+`;

@@ -208,6 +208,18 @@ export function resolveContextUser(context: Table.Context, cfg: AuthConfig): Opt
     return resolvePersonUser(adb, db, cfg, context.me);
 }
 
+/** Resolves the authenticated VokBench user directly from an HTTP request (session cookie or personal API token). */
+export function resolveRequestUser(context: Table.Context, request: Request, cfg: AuthConfig): Option<User> {
+    if (context.scoped === undefined) { return undefined; }
+    const db = context.scoped!.trusted();
+    let adb: Option<Data.Db> = undefined;
+    try { adb = db.inSchema("auth"); } catch { adb = undefined; }
+    if (adb === undefined) { return undefined; }
+    const person = Auth.current(adb!, request, sys.time()).valueOr(undefined);
+    if (person === undefined) { return undefined; }
+    return resolvePersonUser(adb, db, cfg, `person:${person!.id}`);
+}
+
 /** Revokes the caller's Bearer API token (`Authorization: Bearer t....`). */
 export function revokeBearerToken(props: Pages.Props): bool {
     const me = props.context.me;

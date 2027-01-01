@@ -4,6 +4,8 @@
 // VokBench Pages composition root: wires `Pages.appOn`, `.tables`, `pages/.routes`, `public/`,
 // `OAuth.github`, `cors`, `throttle`, theme tokens, and client island enhancements.
 import {CHART_TIP_JS} from "./chart_tip.vok";
+import {VIDEO_SYNC_JS} from "./video_sync.vok";
+import * as Video from "./video.vok";
 import * as Http from "vok/http";
 import {Request, Response} from "vok/http";
 import * as Crypto from "vok/crypto";
@@ -11,17 +13,18 @@ import * as Sql from "vok/sql";
 import * as Task from "vok/task";
 import * as Text from "vok/text";
 import * as Data from "@vok/model/data";
+import * as AppServer from "@vok/app/server";
 import * as Pages from "@vok/app/pages";
 import * as Table from "@vok/app/table";
 import {tables} from "../.tables";
 import {site} from "../pages/.routes";
-import {AuthConfig, peopleConfig} from "./auth.vok";
+import {AuthConfig, isAdmin, peopleConfig, resolveRequestUser} from "./auth.vok";
 import * as Device from "./device.vok";
 import {sitemap} from "./sitemap.vok";
 import * as Og from "./og.vok";
 import * as Store from "./store.vok";
 import {benchThemeCss} from "./theme.vok";
-import {BenchRuntime, busyResponse, registerRuntime, trustedProxies} from "./api_util.vok";
+import {BenchRuntime, busyResponse, errJson, registerRuntime, runtimeFor, throttle, trustedProxies} from "./api_util.vok";
 import {text as LOGO_LIGHT_SVG} from "../public/assets/logo-light.svg";
 import {text as LOGO_DARK_SVG} from "../public/assets/logo-dark.svg";
 import {text as MARK_SVG} from "../public/assets/mark.svg";
@@ -61,7 +64,16 @@ function llmsTxtReply(request: Request, origin: string, context: Table.Context):
     }
 }
 
-function embeddedStaticMount(origin: string): Pages.Mounting {
+const BENCH_SECURITY: AppServer.SecurityHeaders = {
+    csp: "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://avatars.githubusercontent.com; font-src 'self' data:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'"
+};
+const BENCH_API_CORS: Http.Cors = { origin: "*", methods: "GET, POST, PATCH, OPTIONS", headers: "content-type, authorization" };
+
+function finishUploadReply(res: Response): Response {
+    return AppServer.applySecurity(Http.withCorsHeaders(res, BENCH_API_CORS), BENCH_SECURITY);
+}
+
+function embeddedStaticMount(origin: string, dataDir: string, authCfg: AuthConfig): Pages.Mounting {
     const items: Vec<EmbeddedAsset> = [
         embeddedAsset("/assets/logo-light.svg", "image/svg+xml; charset=utf-8", LOGO_LIGHT_SVG, "public, max-age=3600"),
         embeddedAsset("/assets/logo-dark.svg", "image/svg+xml; charset=utf-8", LOGO_DARK_SVG, "public, max-age=3600"),
@@ -78,6 +90,20 @@ function embeddedStaticMount(origin: string): Pages.Mounting {
             answer: (request: Request, _owner: bool): Option<Http.ReplyPlan> => {
                 if (request.method !== "GET" && request.method !== "HEAD") { return undefined; }
                 const path = Http.pathOf(request);
+                if (path.startsWith(Video.MEDIA_PREFIX)) {
+                    try {
+                        const rt = runtimeFor(context());
+                        if (!throttle(rt, request, "media", 600, 6000)) {
+                            return Option.some(Response(
+                                Http.STATUS_TOO_MANY_REQUESTS,
+                                [Http.Header("retry-after", "60"), Http.Header("content-type", "text/plain; charset=utf-8")],
+                                utf8("Too many requests. Please retry later.")
+                            ).plan());
+                        }
+                    } catch { /* runtime lookup optional for media throttling in unit tests */ }
+                    const media = Video.serveMedia(dataDir, request);
+                    if (media !== undefined) { return media; }
+                }
                 if (path === "/sitemap.xml") { return Option.some(sitemapReply(request, origin, context()).plan()); }
                 if (path === "/llms.txt") { return Option.some(llmsTxtReply(request, origin, context()).plan()); }
                 if (path.startsWith("/og/")) {
@@ -97,7 +123,68 @@ function embeddedStaticMount(origin: string): Pages.Mounting {
                 }
                 return undefined;
             },
-            upload: (_request: Request): Option<Pages.Upload> => undefined
+            upload: (request: Request): Option<Pages.Upload> => {
+                if (request.method !== "POST" || Http.pathOf(request) !== "/api/v1/admin/video/clip") {
+                    return undefined;
+                }
+                return Option.some((_owner: bool, exchange: mut Http.Exchange): bool throws Http.HttpError => {
+                    const ctx = context();
+                    try {
+                        const rt = runtimeFor(ctx);
+                        if (!throttle(rt, request, "clip-upload", 300, 3600000)) {
+                            return exchange.send(finishUploadReply(Response(
+                                Http.STATUS_TOO_MANY_REQUESTS,
+                                [Http.Header("retry-after", "60"), Http.Header("content-type", "application/json; charset=utf-8")],
+                                utf8("{\"error\":\"Too many requests. Please retry later.\"}")
+                            )));
+                        }
+                    } catch { /* runtime lookup optional for throttling in isolated tests */ }
+                    // Enforce same-origin CSRF protection for cookie-authenticated writes without Bearer auth (matching Pages).
+                    const hasCookieOnly = Http.header(request.headers, "cookie") !== undefined
+                        && Http.header(request.headers, "authorization") === undefined;
+                    if (hasCookieOnly) {
+                        const reqWithOrigin = request.origin === undefined && authCfg.origin !== "" ? { ...request, origin: authCfg.origin } : request;
+                        const refused = Http.crossSite(reqWithOrigin);
+                        if (refused !== undefined) {
+                            return exchange.send(finishUploadReply(refused!));
+                        }
+                    }
+                    // Authorize all three admin methods (VOKBENCH_INGEST_TOKEN, personal CLI token, session cookie) before reading the body.
+                    const user = resolveRequestUser(ctx, request, authCfg);
+                    if (!isAdmin(authCfg, request, user)) {
+                        return exchange.send(finishUploadReply(errJson(Http.STATUS_FORBIDDEN, "Admin access is required.")));
+                    }
+                    const ct = Http.header(request.headers, "content-type") ?? "";
+                    const limit = Video.mediaLimit(ct);
+                    if (limit === 0) {
+                        return exchange.send(finishUploadReply(errJson(Http.STATUS_BAD_REQUEST, "Unsupported Content-Type: use video/mp4 (H.264) or image/jpeg (poster).")));
+                    }
+                    const clRaw = (Http.header(request.headers, "content-length") ?? "").trim();
+                    if (clRaw !== "") {
+                        const cl = Text.parseI64(clRaw).valueOr(-1);
+                        if (cl > limit) {
+                            return exchange.send(finishUploadReply(errJson(
+                                Http.STATUS_CONTENT_TOO_LARGE,
+                                limit === Video.MAX_CLIP_BYTES ? "Clip exceeds the 25 MiB per-clip limit." : "Poster exceeds the 2 MiB per-poster limit."
+                            )));
+                        }
+                    }
+                    void(exchange.acceptBody());
+                    let fullReq: Request;
+                    try {
+                        fullReq = exchange.whole(limit);
+                    } catch (err: Http.HttpError) {
+                        if (err.status === Http.STATUS_CONTENT_TOO_LARGE) {
+                            return exchange.send(finishUploadReply(errJson(
+                                Http.STATUS_CONTENT_TOO_LARGE,
+                                limit === Video.MAX_CLIP_BYTES ? "Clip exceeds the 25 MiB per-clip limit." : "Poster exceeds the 2 MiB per-poster limit."
+                            )));
+                        }
+                        throw err;
+                    }
+                    return exchange.send(finishUploadReply(Video.handleClipUpload(dataDir, ct, fullReq.body)));
+                });
+            }
         };
     };
 }
@@ -112,7 +199,7 @@ export function fromStranger(request: Request): bool {
     if (request.method !== "GET" && request.method !== "HEAD") { return false; }
     if (!request.path.includes("?")) { return false; }
     const path = Http.pathOf(request);
-    for (const own of ["/api/", "/auth/", "/oauth/", "/assets/", "/_"]) { if (path.startsWith(own)) { return false; } }
+    for (const own of ["/api/", "/auth/", "/oauth/", "/assets/", "/media/", "/_"]) { if (path.startsWith(own)) { return false; } }
     const said = (name: string): string => Http.header(request.headers, name) ?? "";
     return said("cookie") === "" && said("authorization") === "" && said("sec-fetch-site") !== "same-origin";
 }
@@ -358,16 +445,16 @@ export function buildApplication(
 ): BuiltBench throws string {
     const proxies = trustedProxies();
     const baseApp = Pages.appOn(site, tables(), folder, store, undefined);
-    const rt = registerRuntime(baseApp.db, authCfg);
+    const rt = registerRuntime(baseApp.db, authCfg, folder);
     void(Store.bootstrap(baseApp.db.trusted(), importPath));
     const app = baseApp
         .theme(benchThemeCss())
         .origin(authCfg.origin)
         .signIn(peopleConfig(authCfg))
         .public("")
-        .mount(embeddedStaticMount(authCfg.origin))
-        .security({ csp: "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://avatars.githubusercontent.com; font-src 'self' data:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'" })
-        .cors("/api/v1", { origin: "*", methods: "GET, POST, PATCH, OPTIONS", headers: "content-type, authorization" })
+        .mount(embeddedStaticMount(authCfg.origin, folder, authCfg))
+        .security(BENCH_SECURITY)
+        .cors("/api/v1", BENCH_API_CORS)
         .throttle("/api/v1/auth/cli/start", 30, 3600000, proxies)
         .throttle("/oauth/device_authorization", 30, 3600000, proxies)
         .throttle("/api/v1/auth/github-token", 30, 3600000, proxies)
@@ -375,6 +462,7 @@ export function buildApplication(
         .throttle("/api/v1/ingest/monitor", 60, 3600000, proxies)
         .enhanceText("bench-analytics", ANALYTICS_JS, "")
         .enhanceText("bench-chart-tip", CHART_TIP_JS, "")
+        .enhanceText("bench-video-sync", VIDEO_SYNC_JS, "")
         .enhanceText("bench-monitor-handoff", MONITOR_HANDOFF_JS, "");
     return { app, rt };
 }
@@ -387,6 +475,31 @@ export function hardenAuthCache(request: Request, response: Response): Response 
     let headers = response.headers.filter(h => h.name.asciiLowerCase() !== "cache-control");
     headers.push(Http.Header("cache-control", "private, no-store"));
     return Response(response.status, headers, response.body);
+}
+
+function isAlreadyCompressedMedia(response: Response): bool {
+    const ct = (Http.header(response.headers, "content-type") ?? "").split(";")[0].trim().asciiLowerCase();
+    return ct.startsWith("video/") || ct.startsWith("image/") || ct.startsWith("audio/") || ct === "application/mp4";
+}
+
+/** Shared HTTP reply pipeline for `Http.serveStreamed`: sheds stranger floods, preserves progressive streaming
+ * plans (e.g. >1 MiB Range MP4s), hardens authenticated caching, and never re-compresses already-compressed media. */
+export function serveReply(hosted: Pages.Hosted, req: Request): Http.ReplyPlan {
+    const busy = shed(req);
+    if (busy !== undefined) { return busy!.plan(); }
+    const plan = hosted.answer(req);
+    switch (plan.kind) {
+        case "buffered": {
+            // Content-addressed immutable video/poster media is identical for signed-in and anonymous visitors (matching progressive >1 MiB clips).
+            if (Http.pathOf(req).startsWith(Video.MEDIA_PREFIX) && isAlreadyCompressedMedia(plan.response)) {
+                return plan.response.plan();
+            }
+            const hardened = hardenAuthCache(req, plan.response);
+            if (isAlreadyCompressedMedia(hardened)) { return hardened.plan(); }
+            return Http.compressed(req, hardened).plan();
+        }
+        case "progressive": { return plan; }
+    }
 }
 
 /** Creates an in-process hosted `BenchApp` for unit tests and embedded servers. */

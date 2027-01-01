@@ -1,0 +1,18 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+import * as Http from "vok/http";
+import * as Pages from "@vok/app/pages";
+import * as Video from "../../../../../web/video.vok";
+import {errJson, runtimeFor} from "../../../../../web/api_util.vok";
+
+/** Uploads one H.264 MP4 clip (<= 25 MiB) or JPEG poster (<= 2 MiB) into `<dataDir>/video/` by SHA-256 hash. */
+export function POST(props: Pages.Props): Http.Response {
+    const ct = Http.header(props.request.headers, "content-type") ?? "";
+    try {
+        const rt = runtimeFor(props.context);
+        return Video.handleClipUpload(rt.dataDir, ct, props.request.body);
+    } catch {
+        return errJson(Http.STATUS_INTERNAL_ERROR, "VokBench runtime is not initialized.");
+    }
+}

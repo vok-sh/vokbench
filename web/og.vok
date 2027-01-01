@@ -19,6 +19,7 @@ import * as Ranking from "./ranking.vok";
 import * as Answers from "./answers.vok";
 import * as Domains from "./domains.vok";
 import * as Guides from "./guides.vok";
+import * as Video from "./video.vok";
 import * as Visibility from "./visibility.vok";
 import {displayEngineVersion} from "./format.vok";
 import {bytes as SANS_REGULAR_TTF} from "../public/assets/fonts/PretendardStd-Regular.ttf";
@@ -396,7 +397,7 @@ export function pageHead(
 }
 
 export function homeDescription(meta: Catalog.CatalogMeta, domains: Vec<Domains.DomainSummary>): string {
-    const base = `Open, reproducible benchmarks for LLM serving (${Text.grouped(meta.latestRuns)} runs across ${Text.grouped(meta.models.length)} models and ${Text.grouped(meta.gpus.length)} GPUs), databases, languages, and web servers.`;
+    const base = `Open, reproducible benchmarks for LLM serving (${Text.grouped(meta.latestRuns)} runs across ${Text.grouped(meta.models.length)} models and ${Text.grouped(meta.gpus.length)} GPUs), video generation, databases, languages, and web servers.`;
     if (domains.length > 0 && domains[0].headline !== "") {
         return `${base} ${domains[0].headline}.`;
     }
@@ -406,7 +407,7 @@ export function homeDescription(meta: Catalog.CatalogMeta, domains: Vec<Domains.
 export function homeHead(origin: string, meta: Catalog.CatalogMeta, domains: Vec<Domains.DomainSummary>, canonical: bool): string {
     return pageHead(
         `${origin}/`,
-        "VokBench · Open Benchmarks for LLM Serving, Databases, Languages & Web",
+        "VokBench · Open Benchmarks for LLM Serving, Video, Databases, Languages & Web",
         homeDescription(meta, domains),
         "website",
         `${origin}/og/home.png`,
@@ -428,9 +429,9 @@ function leaderName(l: Answers.LeaderSummary): string {
 }
 
 export function entityHead(origin: string, kind: string, key: string, data: Answers.EntityData, canonical: bool): string {
-    const plural = kind === "model" ? "models" : (kind === "gpu" ? "gpus" : kind);
+    const plural = kind === "model" ? "models" : (kind === "gpu" ? "gpus" : (kind === "engine" ? "engines" : kind));
     const url = `${origin}/${plural}/${key}`;
-    const img = `${origin}/og/${kind}/${key}.png`;
+    const img = (kind === "model" || kind === "gpu") ? `${origin}/og/${kind}/${key}.png` : `${origin}/og/home.png`;
     const facts = entityFactsSummary(data.entity);
     let desc = facts !== "" ? `${data.entity.title} (${facts}) on VokBench.` : `${data.entity.title} benchmarks on VokBench.`;
     if (data.shown.headline !== undefined) {
@@ -455,6 +456,49 @@ function runSpeedText(v: Catalog.RunView): string {
     if (x10 > 0) { return `${Catalog.fmtTpsShort(x10)} tok/s`; }
     if (r.prefillX10 > 0) { return `${Catalog.fmtTpsShort(r.prefillX10)} tok/s read`; }
     return "measured run";
+}
+
+function videoSpecSummary(g: Video.VideoGroup): string {
+    let parts: Vec<string> = [];
+    if (g.size !== "") { parts.push(g.size); }
+    if (g.frames !== "") { parts.push(`${g.frames} frames`); }
+    if (g.fps !== "") { parts.push(`${g.fps} fps`); }
+    if (g.steps !== "") { parts.push(`${g.steps} steps`); }
+    if (g.method !== "" && g.method !== "default") { parts.push(g.method); }
+    return parts.join(", ");
+}
+
+export function videoHead(origin: string, data: Video.VideoPageData, canonical: bool): string {
+    const ds = data.dataset;
+    let desc = "Local video generation benchmarks with measured wall time and unedited side-by-side clips on VokBench.";
+    if (data.groups.length > 0 && data.groups[0].rows.length > 0) {
+        const g0 = data.groups[0];
+        const top = g0.rows[0].row;
+        const spec = videoSpecSummary(g0);
+        const specPart = spec !== "" ? ` (${spec})` : "";
+        const noun = ds.rows.length === 1 ? "setup" : "setups";
+        const tail = data.hasAnyClips
+            ? `${Text.grouped(ds.rows.length)} ${noun} measured with unedited side-by-side clips.`
+            : `${Text.grouped(ds.rows.length)} ${noun} measured.`;
+        desc = `${g0.modelName} on ${g0.gpuName}${specPart}: ${top.engineName} ${Video.fmtSec(top.medianSec)}. ${tail}`;
+    }
+    return pageHead(`${origin}/video`, "Video generation · VokBench", desc, "website", `${origin}/og/home.png`, canonical);
+}
+
+export function videoEntityHead(
+    origin: string, kind: string, key: string, title: string, groups: Vec<Video.VideoGroup>, canonical: bool
+): string {
+    const plural = kind === "model" ? "models" : (kind === "gpu" ? "gpus" : "engines");
+    const url = `${origin}/${plural}/${key}`;
+    let desc = `${title} video generation benchmarks on VokBench.`;
+    if (groups.length > 0 && groups[0].rows.length > 0) {
+        const g0 = groups[0];
+        const top = g0.rows[0].row;
+        const spec = videoSpecSummary(g0);
+        const specPart = spec !== "" ? ` (${spec})` : "";
+        desc = `${title} video generation benchmarks${specPart}: ${top.engineName} ${Video.fmtSec(top.medianSec)}.`;
+    }
+    return pageHead(url, `${title} · VokBench`, desc, "website", `${origin}/og/home.png`, canonical);
 }
 
 export function runHead(origin: string, v: Catalog.RunView, canonical: bool): string {
@@ -777,12 +821,13 @@ export function llmsTxt(origin: string, context: Table.Context): string throws M
     let lines: Vec<string> = [
         "# VokBench",
         "",
-        "> Open, reproducible benchmarks for LLM serving, embedded and analytical databases, compiled and scripting languages, and HTTP/web servers.",
+        "> Open, reproducible benchmarks for LLM serving, local video generation, embedded and analytical databases, compiled and scripting languages, and HTTP/web servers.",
         "> Open source (Apache-2.0): https://github.com/vok-sh/vokbench",
         "",
         "## Benchmark Areas",
         `- [Overview](${origin}/): Live leaders across all benchmark areas`,
         `- [LLM Serving](${origin}/llm): ${Text.grouped(meta.latestRuns)} current runs across ${Text.grouped(meta.models.length)} models, ${Text.grouped(meta.gpus.length)} GPUs, and ${Text.grouped(meta.engines.length)} engines`,
+        `- [Video Generation](${origin}/video): Local video generation wall-time benchmarks and unedited side-by-side H.264 clips`,
         `- [Databases](${origin}/databases): Analytical and transactional database suites (ClickBench, TPC-H, OLTP, Records, KV, Search)`,
         `- [Languages](${origin}/languages): 50-program LangArena suite and 100k concurrent task benchmarks`,
         `- [Web](${origin}/web): HTTP servers (nginx, Caddy, Vok) and web frameworks`,

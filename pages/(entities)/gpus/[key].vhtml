@@ -7,17 +7,26 @@ import * as Input from "../../../web/input.vok";
 import * as Answers from "../../../web/answers.vok";
 import * as EntityView from "../../../components/EntityView.vhtml";
 import * as Og from "../../../web/og.vok";
+import * as Video from "../../../web/video.vok";
 import {runtimeFor} from "../../../web/api_util.vok";
 
 export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
 
 const key = params.get("key");
+const vGroups = Video.entityGroups(context, "gpu", key);
 const data = Answers.loadEntity(
     context, "gpu", key,
-    Input.filterFromQuery(Http.queryOf(request), context.scoped!)
+    Input.filterFromQuery(Http.queryOf(request), context.scoped!),
+    vGroups.length > 0
 );
-const head = data !== undefined ? Og.entityHead(runtimeFor(context)!.auth.origin, "gpu", key, data!, !request.path.includes("?")) : "";
+const vTitle = vGroups.length > 0 ? vGroups[0].gpuName : key;
+const origin = runtimeFor(context)!.auth.origin;
+const canonical = !request.path.includes("?");
+const head = data !== undefined
+    ? Og.entityHead(origin, "gpu", key, data!, canonical)
+    : (vGroups.length > 0 ? Og.videoEntityHead(origin, "gpu", key, vTitle, vGroups, canonical) : "");
 </script>
-<title>{data !== undefined ? data!.entity.title + " · VokBench" : "GPU not found · VokBench"}</title>
-<template if={data !== undefined}><template html={head}/>{EntityView.entityBody(data!.meta, data!.entity, data!.f, data!.shown)}</template>
-<template if={data === undefined}>{EntityView.notFoundSection("404 · Not Found", "GPU not found", `No GPU named "${key}" has benchmark runs on VokBench.`)}</template>
+<title>{data !== undefined ? data!.entity.title + " · VokBench" : (vGroups.length > 0 ? vTitle + " · VokBench" : "GPU not found · VokBench")}</title>
+<template if={data !== undefined}><template html={head}/>{EntityView.entityBody(data!.meta, data!.entity, data!.f, data!.shown, vGroups)}</template>
+<template if={data === undefined && vGroups.length > 0}><template html={head}/>{EntityView.videoOnlyEntityBody("gpu", key, vTitle, vGroups)}</template>
+<template if={data === undefined && vGroups.length === 0}>{EntityView.notFoundSection("404 · Not Found", "GPU not found", `No GPU named "${key}" has benchmark runs on VokBench.`)}</template>

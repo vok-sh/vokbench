@@ -1,0 +1,190 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// One-command publisher for video generation benchmarks (`vokbench publish-video`):
+// reads a `vok.bench.v1` rows JSON plus a folder of clips (`<clips>/<engine>/<config>/<prompt>.mp4`),
+// generates JPEG posters with ffmpeg when missing, stores or uploads clips by SHA-256 hash,
+// attaches `clip.<prompt>` and `poster.<prompt>` facts to each row, and publishes the `ai/video` record.
+import * as Bench from "vok/bench";
+import * as Crypto from "vok/crypto";
+import * as Http from "vok/http";
+import * as JsonMod from "vok/json";
+import * as Sql from "vok/sql";
+import * as Pages from "@vok/app/pages";
+import {tables} from "../.tables";
+import {site} from "../pages/.routes";
+import {trimTrailingSlash} from "../common/format.vok";
+import {requestJson, requestUrl} from "../common/http_client.vok";
+import * as Records from "./records.vok";
+import * as Video from "./video.vok";
+
+export type PublishVideoReceipt = {
+    rows: i64;
+    clips: i64;
+    posters: i64;
+    changed: bool;
+};
+
+const SAFE_SEG = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-";
+
+function factOf(facts: Vec<Bench.Fact>, name: string): string {
+    return Bench.fact(facts, name).trim();
+}
+
+function setFact(facts: Vec<Bench.Fact>, name: string, value: string): Vec<Bench.Fact> {
+    let out = facts.filter(f => f.name !== name);
+    out.push({ name, value });
+    return out;
+}
+
+/** Ensures path segments taken from `rows.json` cannot escape `--clips` (no slashes, `..`, or control chars). */
+export function isSafeSegment(seg: string): bool {
+    if (seg === "" || seg === "." || seg === ".." || seg.byteLength > 128) { return false; }
+    for (const c of seg.split("")) {
+        if (!SAFE_SEG.includes(c)) { return false; }
+    }
+    return true;
+}
+
+function uploadMedia(endpoint: string, token: string, contentType: string, data: bytes): Video.StoredClip throws string {
+    const url = `${trimTrailingSlash(endpoint)}/api/v1/admin/video/clip`;
+    const hs: Vec<Http.Header> = [
+        Http.Header("content-type", contentType),
+        Http.Header("accept", "application/json"),
+        Http.Header("authorization", `Bearer ${token.trim()}`)
+    ];
+    const rep = requestUrl("POST", url, hs, data, 65536);
+    const doc = rep.body.length > 0 ? JsonMod.parse(string(rep.body)).maybe() : undefined;
+    if (rep.status < 200 || rep.status >= 300 || doc === undefined) {
+        const msg = doc !== undefined && doc!.field("error").text() !== "" ? doc!.field("error").text() : `HTTP ${rep.status}`;
+        throw `Clip upload failed: ${msg}`;
+    }
+    return {
+        hash: doc!.field("hash").text(),
+        file: doc!.field("file").text(),
+        url: doc!.field("url").text(),
+        bytes: doc!.field("bytes").integerOr(data.length),
+        created: rep.status === Http.STATUS_CREATED
+    };
+}
+
+function ensurePoster(mp4Path: string, tmpDirPath: string): Option<string> {
+    const stem = mp4Path.withoutSuffix(".mp4");
+    const beside = `${stem}.jpg`;
+    if (sys.exists(beside)) { return Option.some(beside); }
+    if (tmpDirPath === "") { return undefined; }
+    const tmpPath = `${tmpDirPath}/vb-poster-${Crypto.randomHex(12)}.jpg`;
+    const r = sys.run("ffmpeg", ["-y", "-loglevel", "error", "-i", mp4Path, "-frames:v", "1", "-q:v", "4", tmpPath]).maybe();
+    if (r !== undefined) {
+        const st = r!.status;
+        if (st.kind === "code" && st.code === 0 && sys.exists(tmpPath)) {
+            return Option.some(tmpPath);
+        }
+    }
+    return undefined;
+}
+
+/** Publishes rows + clips either locally (`local=true`, writing into `dataDir` and `dbPath`) or remotely via HTTP admin API. */
+export function publishVideo(
+    rowsPath: string,
+    clipsDir: string,
+    local: bool,
+    dbPath: string,
+    dataDir: string,
+    endpoint: string,
+    token: string
+): PublishVideoReceipt throws string {
+    if (!sys.exists(rowsPath)) { throw `Rows file not found: ${rowsPath}`; }
+    let raw = "";
+    try { raw = string(sys.readFile(rowsPath)); } catch (e) { throw `Could not read ${rowsPath}: ${e.message()}`; }
+    let doc = Bench.decode(raw);
+    if (doc.suite !== Video.VIDEO_SUITE && !doc.suite.startsWith(`${Video.VIDEO_SUITE}/`)) {
+        throw `Expected suite "${Video.VIDEO_SUITE}", got "${doc.suite}".`;
+    }
+    const prompts = Video.promptIds(doc.facts ?? []);
+    const cleanClipsDir = trimTrailingSlash(clipsDir);
+    let clipsCount: i64 = 0;
+    let postersCount: i64 = 0;
+    let updatedRows: Vec<Bench.Row> = [];
+    const posterTmp = sys.temporaryDir().maybe();
+    const posterTmpPath = posterTmp !== undefined ? (posterTmp!.temporaryPath().maybe() ?? "") : "";
+
+    try {
+        for (const row of doc.rows) {
+            let facts: Vec<Bench.Fact> = row.facts ?? [];
+            const cfg = factOf(facts, "config");
+            const multi = row.values.length > 1;
+            let subjects: Vec<string> = [];
+            if (multi) {
+                for (const v of row.values) {
+                    const s = v.subject.trim();
+                    if (s !== "" && !subjects.includes(s)) { subjects.push(s); }
+                }
+            } else {
+                const eng = factOf(facts, "engine") !== "" ? factOf(facts, "engine") : (row.values.length > 0 ? row.values[0].subject.trim() : "");
+                if (eng !== "") { subjects.push(eng); }
+            }
+            if (cleanClipsDir !== "" && cfg !== "" && subjects.length > 0) {
+                if (!isSafeSegment(cfg)) { throw `Unsafe config path segment in rows.json: "${cfg}"`; }
+                for (const eng of subjects) {
+                    if (!isSafeSegment(eng)) { throw `Unsafe engine path segment in rows.json: "${eng}"`; }
+                    for (const pid of prompts) {
+                        if (!isSafeSegment(pid)) { throw `Unsafe prompt id in rows.json: "${pid}"`; }
+                        const mp4Path = `${cleanClipsDir}/${eng}/${cfg}/${pid}.mp4`;
+                        if (!sys.exists(mp4Path)) { continue; }
+                        const mp4Bytes = sys.readFile(mp4Path).maybe();
+                        if (mp4Bytes === undefined) { throw `Could not read clip ${mp4Path}`; }
+                        const storedClip = local
+                            ? Video.storeClip(dataDir, "video/mp4", mp4Bytes!)
+                            : uploadMedia(endpoint, token, "video/mp4", mp4Bytes!);
+                        const clipFact = multi ? `clip.${pid}.${eng}` : `clip.${pid}`;
+                        const posterFact = multi ? `poster.${pid}.${eng}` : `poster.${pid}`;
+                        facts = setFact(facts, clipFact, storedClip.file);
+                        clipsCount += 1;
+
+                        const posterPath = ensurePoster(mp4Path, posterTmpPath);
+                        if (posterPath !== undefined) {
+                            const jpgBytes = sys.readFile(posterPath!).maybe();
+                            if (jpgBytes !== undefined) {
+                                const storedPoster = local
+                                    ? Video.storeClip(dataDir, "image/jpeg", jpgBytes!)
+                                    : uploadMedia(endpoint, token, "image/jpeg", jpgBytes!);
+                                facts = setFact(facts, posterFact, storedPoster.file);
+                                postersCount += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            updatedRows.push({ ...row, facts });
+        }
+    } finally {
+        if (posterTmp !== undefined) { posterTmp!.dispose(); }
+    }
+
+    const finalDoc = Bench.encode({ ...doc, rows: updatedRows });
+    if (local) {
+        let store: Sql.Database;
+        try { store = Sql.open(dbPath); } catch (e) { throw `Could not open ${dbPath}: ${e.message}`; }
+        try {
+            const app = Pages.appOn(site, tables(), dataDir, store, undefined);
+            const changed = Records.publish(app.db.trusted(), finalDoc, sys.time());
+            return { rows: updatedRows.length, clips: clipsCount, posters: postersCount, changed };
+        } finally {
+            store.dispose();
+        }
+    }
+    const url = `${trimTrailingSlash(endpoint)}/api/v1/admin/records`;
+    const rep = requestJson("POST", url, token.trim(), utf8(finalDoc), 262144);
+    const body = rep.json;
+    if (rep.status < 200 || rep.status >= 300 || body === undefined) {
+        const msg = body !== undefined && body!.field("error").text() !== "" ? body!.field("error").text() : `HTTP ${rep.status}`;
+        throw `Record publish failed: ${msg}`;
+    }
+    return {
+        rows: updatedRows.length,
+        clips: clipsCount,
+        posters: postersCount,
+        changed: body!.field("changed").booleanOr(true)
+    };
+}

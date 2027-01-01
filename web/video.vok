@@ -1,0 +1,768 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Video generation benchmarks: stored in the existing `BenchRecord` table under suite `ai/video`
+// (`vok.bench.v1`), with H.264 MP4 clips and JPEG posters stored by SHA-256 content hash under
+// `<dataDir>/video/` and served via `Http.fileReplyWith` (streaming Range + immutable caching).
+import * as Bench from "vok/bench";
+import * as Crypto from "vok/crypto";
+import * as Http from "vok/http";
+import {Request, Response} from "vok/http";
+import * as Memory from "vok/memory";
+import * as Task from "vok/task";
+import * as Text from "vok/text";
+import {Cache} from "@vok/app";
+import * as Table from "@vok/app/table";
+import {EVEN} from "./schema.vok";
+import {SNAPSHOT_TTL_MS, errJson, lazyCache, noStoreJson, openCache, runtimeFor} from "./api_util.vok";
+import {EntityRow, Facet} from "./catalog_query.vok";
+import * as Records from "./records.vok";
+
+export const VIDEO_SUITE = "ai/video";
+export const MEDIA_PREFIX = "/media/video/";
+export const MAX_CLIP_BYTES: i64 = 26214400; // 25 MiB per clip
+export const MAX_POSTER_BYTES: i64 = 2097152; // 2 MiB per poster
+export const MAX_VIDEO_TOTAL_BYTES: i64 = 2147483648; // 2 GiB total in data/video/
+
+const HEX_CHARS = "0123456789abcdef";
+const CLIP_STORE_LOCK = Task.lock();
+const VIDEO_DATASET_CACHE = lazyCache<VideoDataset>(2097152);
+const MEDIA_FILES_CACHE = Memory.create<Map<string, Http.Files>>(new Map<string, Http.Files>());
+
+export type VideoPrompt = {
+    id: string;
+    label: string;
+    text: string;
+    seed: string;
+};
+
+export type VideoClipRef = {
+    promptId: string;
+    clipFile: string;
+    posterFile: string;
+};
+
+export type VideoRow = {
+    id: string;
+    modelSlug: string;
+    modelName: string;
+    gpuSlug: string;
+    gpuName: string;
+    engineSlug: string;
+    engineName: string;
+    engineVersion: string;
+    config: string;
+    weights: string;
+    method: string;
+    size: string;
+    frames: string;
+    fps: string;
+    steps: string;
+    medianSec: f64;
+    runs: Vec<f64>;
+    secPerMin: string;
+    secPerStep: string;
+    decoderSec: string;
+    coldStartSec: string;
+    vramGib: string;
+    ramGib: string;
+    powerW: string;
+    command: string;
+    notes: string;
+    date: string;
+    clips: Vec<VideoClipRef>;
+};
+
+export type RankedVideoRow = {
+    place: i64;
+    row: VideoRow;
+    ratio: f64;
+};
+
+export type VideoGroup = {
+    key: string;
+    modelSlug: string;
+    modelName: string;
+    gpuSlug: string;
+    gpuName: string;
+    size: string;
+    frames: string;
+    fps: string;
+    steps: string;
+    method: string;
+    totalInGroup: i64;
+    rows: Vec<RankedVideoRow>;
+};
+
+export type VideoFacet = {
+    slug: string;
+    name: string;
+    count: i64;
+};
+
+export type VideoDataset = {
+    rows: Vec<VideoRow>;
+    prompts: Vec<VideoPrompt>;
+    models: Vec<VideoFacet>;
+    gpus: Vec<VideoFacet>;
+    engines: Vec<VideoFacet>;
+    latestDay: string;
+};
+
+export type VideoPageData = {
+    dataset: VideoDataset;
+    model: string;
+    gpu: string;
+    promptId: string;
+    hasAnyClips: bool;
+    selectedIds: Vec<string>;
+    groups: Vec<VideoGroup>;
+    compareRows: Vec<VideoRow>;
+};
+
+export type StoredClip = {
+    hash: string;
+    file: string;
+    url: string;
+    bytes: i64;
+    created: bool;
+};
+
+function isFinitePositive(v: f64): bool {
+    return v > 0.0 && v === v && v < 1.0e15;
+}
+
+function factOf(facts: Vec<Bench.Fact>, name: string): string {
+    return Bench.fact(facts, name).trim();
+}
+
+/** Extracts ordered prompt IDs from suite facts (`prompts` CSV or `prompt.<id>.text` keys). */
+export function promptIds(facts: Vec<Bench.Fact>): Vec<string> {
+    const rawIds = factOf(facts, "prompts");
+    let ids: Vec<string> = [];
+    if (rawIds !== "") {
+        for (const p of rawIds.split(",")) {
+            const t = p.trim();
+            if (t !== "" && !ids.includes(t)) { ids.push(t); }
+        }
+    } else {
+        for (const f of facts) {
+            if (f.name.startsWith("prompt.") && f.name.endsWith(".text")) {
+                const id = f.name.withoutPrefix("prompt.").withoutSuffix(".text");
+                if (id !== "" && !ids.includes(id)) { ids.push(id); }
+            }
+        }
+    }
+    return ids;
+}
+
+function parsePrompts(facts: Vec<Bench.Fact>): Vec<VideoPrompt> {
+    let out: Vec<VideoPrompt> = [];
+    for (const id of promptIds(facts)) {
+        const text = factOf(facts, `prompt.${id}.text`);
+        const label = factOf(facts, `prompt.${id}.label`);
+        const seed = factOf(facts, `prompt.${id}.seed`);
+        out.push({ id, label: label !== "" ? label : id, text, seed });
+    }
+    return out;
+}
+
+function safeClipFile(raw: string): string {
+    return validMediaName(raw) === "video/mp4" ? raw : "";
+}
+
+function safePosterFile(raw: string): string {
+    return validMediaName(raw) === "image/jpeg" ? raw : "";
+}
+
+function rowComplete(doc: Bench.Published, row: Bench.Row): bool {
+    // Reuse `Bench.rowLacks`; single-setup video rows legitimately have 1 subject and semver builds (no `+` dirty suffix).
+    const lacks = Bench.rowLacks(row, doc.facts).filter(each => each !== "a second product" && each !== "commit");
+    return lacks.length === 0;
+}
+
+function subjectDisplayName(doc: Bench.Published, slug: string): string {
+    for (const s of doc.subjects) {
+        if (s.id === slug && s.name.trim() !== "") { return s.name.trim(); }
+    }
+    return slug;
+}
+
+function parseClipsFor(f: Vec<Bench.Fact>, prompts: Vec<VideoPrompt>, subject: string, multi: bool): Vec<VideoClipRef> {
+    let clips: Vec<VideoClipRef> = [];
+    const lookup = (prefix: string, pid: string): string => {
+        if (multi) {
+            const scoped = factOf(f, `${prefix}.${pid}.${subject}`);
+            if (scoped !== "") { return scoped; }
+        }
+        return factOf(f, `${prefix}.${pid}`);
+    };
+    for (const p of prompts) {
+        const cf = safeClipFile(lookup("clip", p.id));
+        const pf = safePosterFile(lookup("poster", p.id));
+        if (cf !== "" || pf !== "") {
+            clips.push({ promptId: p.id, clipFile: cf, posterFile: pf });
+        }
+    }
+    for (const each of f) {
+        if (!each.name.startsWith("clip.")) { continue; }
+        const rest = each.name.withoutPrefix("clip.");
+        let pid = rest;
+        if (multi && rest.endsWith(`.${subject}`)) {
+            pid = rest.withoutSuffix(`.${subject}`);
+        } else if (multi && rest.includes(".")) {
+            continue;
+        }
+        const cf = safeClipFile(each.value.trim());
+        const pf = safePosterFile(lookup("poster", pid));
+        if (pid !== "" && (cf !== "" || pf !== "") && !clips.some(c => c.promptId === pid)) {
+            clips.push({ promptId: pid, clipFile: cf, posterFile: pf });
+        }
+    }
+    return clips;
+}
+
+function parseRows(doc: Bench.Published, row: Bench.Row, prompts: Vec<VideoPrompt>, suitePrefix: string): Vec<VideoRow> {
+    if (row.values.length === 0 || !rowComplete(doc, row)) { return []; }
+    const f: Vec<Bench.Fact> = row.facts ?? [];
+    const modelSlug = factOf(f, "model");
+    const gpuSlug = factOf(f, "gpu");
+    if (modelSlug === "" || gpuSlug === "") { return []; }
+    const modelName = factOf(f, "model_name");
+    const gpuName = factOf(f, "gpu_name");
+    const method = factOf(f, "method");
+    const multi = row.values.length > 1;
+    let out: Vec<VideoRow> = [];
+
+    for (const v of row.values) {
+        if (!isFinitePositive(v.value)) { continue; }
+        const rawEng = (!multi && factOf(f, "engine") !== "") ? factOf(f, "engine") : v.subject.trim();
+        if (rawEng === "") { continue; }
+        const engFactName = !multi ? factOf(f, "engine_name") : "";
+        const engineName = engFactName !== "" ? engFactName : subjectDisplayName(doc, rawEng);
+        const engineVersion = (!multi && factOf(f, "engine_version") !== "") ? factOf(f, "engine_version") : v.version.trim();
+        const baseId = multi ? `${row.item.id}:${rawEng}` : row.item.id;
+        const id = suitePrefix !== "" ? `${suitePrefix}:${baseId}` : baseId;
+        const validRuns = (v.runs ?? [v.value]).filter(x => isFinitePositive(x));
+        out.push({
+            id,
+            modelSlug,
+            modelName: modelName !== "" ? modelName : modelSlug,
+            gpuSlug,
+            gpuName: gpuName !== "" ? gpuName : (row.machine !== "" ? row.machine : gpuSlug),
+            engineSlug: rawEng,
+            engineName,
+            engineVersion,
+            config: factOf(f, "config"),
+            weights: factOf(f, "weights"),
+            method: method !== "" ? method : "default",
+            size: factOf(f, "size"),
+            frames: factOf(f, "frames"),
+            fps: factOf(f, "fps"),
+            steps: factOf(f, "steps"),
+            medianSec: v.value,
+            runs: validRuns.length > 0 ? validRuns : [v.value],
+            secPerMin: factOf(f, "sec_per_min"),
+            secPerStep: factOf(f, "sec_per_step"),
+            decoderSec: factOf(f, "decoder_s"),
+            coldStartSec: factOf(f, "cold_start_s"),
+            vramGib: factOf(f, "vram_gib"),
+            ramGib: factOf(f, "ram_gib"),
+            powerW: factOf(f, "power_w"),
+            command: factOf(f, "command"),
+            notes: factOf(f, "notes") !== "" ? factOf(f, "notes") : row.note,
+            date: row.date,
+            clips: parseClipsFor(f, prompts, rawEng, multi)
+        });
+    }
+    return out;
+}
+
+function collectFacets(pairs: Vec<{ slug: string; name: string; }>): Vec<VideoFacet> {
+    let counts = new Map<string, i64>();
+    let names = new Map<string, string>();
+    for (const p of pairs) {
+        counts.set(p.slug, (counts.get(p.slug) ?? 0) + 1);
+        if (names.get(p.slug) === undefined) { names.set(p.slug, p.name); }
+    }
+    let out: Vec<VideoFacet> = [];
+    for (const [slug, count] of counts) {
+        out.push({ slug, name: names.get(slug) ?? slug, count });
+    }
+    out.sort((a, b) => a.count !== b.count ? a.count > b.count : a.name < b.name);
+    return out;
+}
+
+function buildDataset(context: Table.Context): VideoDataset {
+    let docs: Vec<Bench.Published> = [];
+    try {
+        const recs = Records.newestOnes(Records.documents(context));
+        for (const rec of recs) {
+            if (rec.suite === VIDEO_SUITE || rec.suite.startsWith(`${VIDEO_SUITE}/`)) {
+                try { docs.push(Records.checked(rec.document)); } catch {}
+            }
+        }
+    } catch {
+        // Video records are optional; empty dataset is handled cleanly.
+    }
+    const multiSuite = docs.length > 1;
+    let prompts: Vec<VideoPrompt> = [];
+    let rows: Vec<VideoRow> = [];
+    let seenIds = new Set<string>();
+    let latestDay = "";
+
+    for (const doc of docs) {
+        const docPrompts = parsePrompts(doc.facts ?? []);
+        for (const p of docPrompts) {
+            const idx = prompts.findIndex(x => x.id === p.id);
+            if (idx < 0) {
+                prompts.push(p);
+            } else {
+                const cur = prompts[idx];
+                prompts[idx] = {
+                    id: cur.id,
+                    label: cur.label !== cur.id ? cur.label : p.label,
+                    text: cur.text !== "" ? cur.text : p.text,
+                    seed: cur.seed !== "" ? cur.seed : p.seed
+                };
+            }
+        }
+        const prefix = multiSuite ? doc.suite.withoutPrefix(`${VIDEO_SUITE}/`).replaceAll("/", "-") : "";
+        for (const r of doc.rows) {
+            for (const pr of parseRows(doc, r, docPrompts, prefix)) {
+                let rowId = pr.id;
+                let suffix: i64 = 2;
+                while (seenIds.has(rowId)) { rowId = `${pr.id}-${suffix}`; suffix += 1; }
+                seenIds.add(rowId);
+                rows.push(rowId === pr.id ? pr : { ...pr, id: rowId });
+                if (pr.date > latestDay) { latestDay = pr.date; }
+                for (const c of pr.clips) {
+                    if (!prompts.some(x => x.id === c.promptId)) {
+                        prompts.push({ id: c.promptId, label: c.promptId, text: "", seed: "" });
+                    }
+                }
+            }
+        }
+    }
+    return {
+        rows,
+        prompts,
+        models: collectFacets(rows.map(r => ({ slug: r.modelSlug, name: r.modelName }))),
+        gpus: collectFacets(rows.map(r => ({ slug: r.gpuSlug, name: r.gpuName }))),
+        engines: collectFacets(rows.map(r => ({ slug: r.engineSlug, name: r.engineName }))),
+        latestDay
+    };
+}
+
+/** Loads the newest public `ai/video` dataset from `BenchRecord`, cached per runtime catalog version. */
+export function loadDataset(context: Table.Context): VideoDataset {
+    let cacheKey = "";
+    let ver: i64 = 0;
+    try {
+        const rt = runtimeFor(context);
+        cacheKey = `${rt.id}|video`;
+        ver = rt.catalogVersion.load();
+    } catch {
+        return buildDataset(context);
+    }
+    const store = openCache(VIDEO_DATASET_CACHE);
+    const now = Task.now();
+    const hit = store.get(cacheKey, ver, now);
+    if (hit !== undefined) { return hit!; }
+    const gen = store.generation();
+    const ds = buildDataset(context);
+    store.put(Cache.Entry<VideoDataset>(cacheKey, ["video"], now + SNAPSHOT_TTL_MS, ver, 8192, ds), now, gen);
+    return ds;
+}
+
+/** Groups rows strictly by (model, gpu, size, frames, fps, steps, method) and ranks each group by median seconds. */
+export function groupAndRank(rows: Vec<VideoRow>): Vec<VideoGroup> {
+    let byKey = new Map<string, Vec<VideoRow>>();
+    let order: Vec<string> = [];
+    for (const r of rows) {
+        if (!isFinitePositive(r.medianSec)) { continue; }
+        const key = `${r.modelSlug}|${r.gpuSlug}|${r.size}|${r.frames}|${r.fps}|${r.steps}|${r.method.toLowerCase()}`;
+        let list = byKey.get(key) ?? [];
+        if (list.length === 0) { order.push(key); }
+        list.push(r);
+        byKey.set(key, list);
+    }
+    let groups: Vec<VideoGroup> = [];
+    for (const key of order) {
+        let items = byKey.get(key) ?? [];
+        items.sort((a, b) => a.medianSec !== b.medianSec ? a.medianSec < b.medianSec : a.engineName < b.engineName);
+        const best = items.length > 0 ? items[0].medianSec : 0.0;
+        let ranked: Vec<RankedVideoRow> = [];
+        let place: i64 = 1;
+        for (const i of range(0, items.length)) {
+            const cur = items[i];
+            if (i > 0) {
+                const anchor = items[place - 1];
+                const tied = anchor.medianSec > 0.0 && cur.medianSec <= anchor.medianSec * (1.0 + EVEN);
+                if (!tied) { place = i + 1; }
+            }
+            const ratio = best > 0.0 ? cur.medianSec / best : 1.0;
+            ranked.push({ place, row: cur, ratio });
+        }
+        const first = items[0];
+        groups.push({
+            key,
+            modelSlug: first.modelSlug,
+            modelName: first.modelName,
+            gpuSlug: first.gpuSlug,
+            gpuName: first.gpuName,
+            size: first.size,
+            frames: first.frames,
+            fps: first.fps,
+            steps: first.steps,
+            method: first.method,
+            totalInGroup: ranked.length,
+            rows: ranked
+        });
+    }
+    groups.sort((a, b) => a.rows.length !== b.rows.length ? a.rows.length > b.rows.length : a.key < b.key);
+    return groups;
+}
+
+function rowHasClipFor(r: VideoRow, promptId: string): bool {
+    return r.clips.some(c => c.promptId === promptId && (c.clipFile !== "" || c.posterFile !== ""));
+}
+
+/** Builds `/video` page view state from query parameters (`model`, `gpu`, `prompt`, `compare`). */
+export function buildPage(context: Table.Context, request: Http.Request): VideoPageData {
+    const q = Http.queryOf(request);
+    const dataset = loadDataset(context);
+    const reqModel = q.get("model").trim();
+    const reqGpu = q.get("gpu").trim();
+    const model = reqModel !== "" && dataset.models.some(m => m.slug === reqModel) ? reqModel : "";
+    const gpu = reqGpu !== "" && dataset.gpus.some(g => g.slug === reqGpu) ? reqGpu : "";
+    const filtered = dataset.rows.filter(r => (model === "" || r.modelSlug === model) && (gpu === "" || r.gpuSlug === gpu));
+    const groups = groupAndRank(filtered);
+
+    const hasAnyClips = filtered.some(r => r.clips.some(c => c.clipFile !== "" || c.posterFile !== ""));
+    const firstWithClips = dataset.prompts.find(p => filtered.some(r => rowHasClipFor(r, p.id)));
+    const reqPrompt = q.get("prompt").trim();
+    const promptId = reqPrompt !== "" && dataset.prompts.some(p => p.id === reqPrompt)
+        ? reqPrompt
+        : (firstWithClips !== undefined ? firstWithClips!.id : (dataset.prompts.length > 0 ? dataset.prompts[0].id : ""));
+
+    const withClips = filtered.filter(r => rowHasClipFor(r, promptId));
+    const reqCmp = q.get("compare").trim();
+    let selectedIds: Vec<string> = [];
+    if (reqCmp !== "") {
+        for (const id of reqCmp.split(",")) {
+            const t = id.trim();
+            if (t !== "" && withClips.some(r => r.id === t) && !selectedIds.includes(t) && selectedIds.length < 4) {
+                selectedIds.push(t);
+            }
+        }
+    }
+    if (selectedIds.length === 0) {
+        for (const r of withClips) {
+            if (selectedIds.length < 4) { selectedIds.push(r.id); }
+        }
+    }
+    let compareRows: Vec<VideoRow> = [];
+    for (const id of selectedIds) {
+        const found = withClips.find(r => r.id === id);
+        if (found !== undefined) { compareRows.push(found!); }
+    }
+    return { dataset, model, gpu, promptId, hasAnyClips, selectedIds, groups, compareRows };
+}
+
+/** Returns ranked video groups for a single model, GPU, or engine entity page.
+ * Ranks across the FULL dataset first so engine pages preserve true group ranks (never falsely `#1`). */
+export function entityGroups(context: Table.Context, kind: string, key: string): Vec<VideoGroup> {
+    const ds = loadDataset(context);
+    const allGroups = groupAndRank(ds.rows);
+    if (kind === "model") { return allGroups.filter(g => g.modelSlug === key); }
+    if (kind === "gpu") { return allGroups.filter(g => g.gpuSlug === key); }
+    if (kind === "engine") {
+        let out: Vec<VideoGroup> = [];
+        for (const g of allGroups) {
+            const mine = g.rows.filter(item => item.row.engineSlug === key);
+            if (mine.length > 0) {
+                out.push({ ...g, rows: mine });
+            }
+        }
+        return out;
+    }
+    return [];
+}
+
+/** Merges video-only models, GPUs, or engines into the `/models`, `/gpus`, `/engines` entity index. */
+export function mergeEntityIndex(context: Table.Context, kind: string, existing: Vec<EntityRow>): Vec<EntityRow> {
+    const ds = loadDataset(context);
+    if (ds.rows.length === 0) { return existing; }
+    let byKey = new Map<string, i64>();
+    let out: Vec<EntityRow> = [...existing];
+    for (const i of range(0, out.length)) { byKey.set(out[i].key, i); }
+
+    const facets = kind === "model" ? ds.models : (kind === "gpu" ? ds.gpus : (kind === "engine" ? ds.engines : []));
+    for (const f of facets) {
+        const rows = ds.rows.filter(r =>
+            (kind === "model" && r.modelSlug === f.slug) ||
+            (kind === "gpu" && r.gpuSlug === f.slug) ||
+            (kind === "engine" && r.engineSlug === f.slug)
+        );
+        let firstDay = "";
+        let lastDay = "";
+        for (const r of rows) {
+            if (r.date !== "") {
+                if (firstDay === "" || r.date < firstDay) { firstDay = r.date; }
+                if (r.date > lastDay) { lastDay = r.date; }
+            }
+        }
+        const idx = byKey.get(f.slug);
+        if (idx !== undefined) {
+            const cur = out[idx!];
+            const st = cur.stats;
+            const mergedFirst = st.firstDay === "" ? firstDay : (firstDay !== "" && firstDay < st.firstDay ? firstDay : st.firstDay);
+            const mergedLast = lastDay > st.lastDay ? lastDay : st.lastDay;
+            out[idx!] = {
+                ...cur,
+                stats: { ...st, runs: st.runs + rows.length, firstDay: mergedFirst, lastDay: mergedLast }
+            };
+            continue;
+        }
+        const mFacets: Vec<Facet> = collectFacets(rows.map(r => ({ slug: r.modelSlug, name: r.modelName })))
+            .map((x): Facet => ({ kind: "model", key: x.slug, label: x.name, count: x.count }));
+        const eFacets: Vec<Facet> = collectFacets(rows.map(r => ({ slug: r.engineSlug, name: r.engineName })))
+            .map((x): Facet => ({ kind: "engine", key: x.slug, label: x.name, count: x.count }));
+        const gFacets: Vec<Facet> = collectFacets(rows.map(r => ({ slug: r.gpuSlug, name: r.gpuName })))
+            .map((x): Facet => ({ kind: "gpu", key: x.slug, label: x.name, count: x.count }));
+        out.push({
+            key: f.slug,
+            label: f.name,
+            sub: "Video generation",
+            avatar: "",
+            stats: {
+                runs: rows.length,
+                firstDay,
+                lastDay,
+                models: mFacets,
+                engines: eFacets,
+                gpus: gFacets,
+                users: []
+            }
+        });
+    }
+    out.sort((a, b) => a.stats.runs !== b.stats.runs ? a.stats.runs > b.stats.runs : a.label < b.label);
+    return out;
+}
+
+export function clipForPrompt(row: VideoRow, promptId: string): Option<VideoClipRef> {
+    return row.clips.find(c => c.promptId === promptId);
+}
+
+export function fmtSec(v: f64): string {
+    if (!isFinitePositive(v)) { return "—"; }
+    const tenths = i64(Math.round(v * 10.0));
+    return `${tenths / 10}.${tenths % 10} s`;
+}
+
+export function fmtRatio(r: f64): string {
+    if (!isFinitePositive(r)) { return "—"; }
+    if (r <= 1.005) { return "1.00×"; }
+    const hundredths = i64(Math.round(r * 100.0));
+    const w = hundredths / 100;
+    const f = hundredths % 100;
+    return `${w}.${f < 10 ? "0" : ""}${f}×`;
+}
+
+// ---- Clip storage, GC & SDK-backed HTTP Range serving
+
+function isHex64(s: string): bool {
+    if (s.byteLength !== 64) { return false; }
+    for (const c of s.split("")) {
+        if (!HEX_CHARS.includes(c)) { return false; }
+    }
+    return true;
+}
+
+/** Validates content-hashed filename `<64-hex>.mp4` or `<64-hex>.jpg` and returns MIME type, or "". */
+export function validMediaName(name: string): string {
+    if (name.endsWith(".mp4")) {
+        const stem = name.withoutSuffix(".mp4");
+        return isHex64(stem) ? "video/mp4" : "";
+    }
+    if (name.endsWith(".jpg")) {
+        const stem = name.withoutSuffix(".jpg");
+        return isHex64(stem) ? "image/jpeg" : "";
+    }
+    return "";
+}
+
+/** Returns per-file byte limit for an admitted video/poster Content-Type, or 0 if unsupported. */
+export function mediaLimit(contentType: string): i64 {
+    const ct = contentType.split(";")[0].trim().toLowerCase();
+    if (ct === "video/mp4" || ct === "application/mp4") { return MAX_CLIP_BYTES; }
+    if (ct === "image/jpeg" || ct === "image/jpg") { return MAX_POSTER_BYTES; }
+    return 0;
+}
+
+function isValidMp4(data: bytes): bool {
+    return data.length >= 12 && data[4] === 102 && data[5] === 116 && data[6] === 121 && data[7] === 112;
+}
+
+function isValidJpeg(data: bytes): bool {
+    return data.length >= 4 && data[0] === 255 && data[1] === 216;
+}
+
+/** Computes total bytes currently stored in `<dataDir>/video/`. */
+export function folderBytes(videoDir: string): i64 {
+    if (!sys.exists(videoDir)) { return 0; }
+    let total: i64 = 0;
+    const dir = sys.directory(videoDir).maybe();
+    if (dir === undefined) { return 0; }
+    try {
+        const list = dir!.list("").maybe();
+        if (list !== undefined) {
+            for (const name of list!) {
+                const st = dir!.info(name).maybe();
+                if (st !== undefined && st!.kind === "file") { total += st!.size; }
+            }
+        }
+    } finally {
+        dir!.dispose();
+    }
+    return total;
+}
+
+/** Validates, SHA-256 hashes, and atomically writes an MP4 clip or JPEG poster into `<dataDir>/video/`.
+ * Serializes the quota check + write behind `CLIP_STORE_LOCK` to prevent concurrent quota races. */
+export function storeClip(dataDir: string, contentType: string, data: bytes): StoredClip throws string {
+    const ct = contentType.split(";")[0].trim().toLowerCase();
+    const isMp4 = ct === "video/mp4" || ct === "application/mp4";
+    const isJpg = ct === "image/jpeg" || ct === "image/jpg";
+    if (!isMp4 && !isJpg) {
+        throw "Unsupported Content-Type: use video/mp4 (H.264) or image/jpeg (poster).";
+    }
+    const maxOne = isMp4 ? MAX_CLIP_BYTES : MAX_POSTER_BYTES;
+    if (data.length === 0) { throw "Empty media body."; }
+    if (data.length > maxOne) {
+        throw isMp4 ? "Clip exceeds the 25 MiB per-clip limit." : "Poster exceeds the 2 MiB per-poster limit.";
+    }
+    if (isMp4 && !isValidMp4(data)) { throw "Body is not a valid MP4 file (missing ftyp box)."; }
+    if (isJpg && !isValidJpeg(data)) { throw "Body is not a valid JPEG image."; }
+
+    const hash = Text.hexEncode(Crypto.sha256(data));
+    const ext = isMp4 ? ".mp4" : ".jpg";
+    const file = `${hash}${ext}`;
+    const videoDir = `${dataDir}/video`;
+    const target = `${videoDir}/${file}`;
+
+    CLIP_STORE_LOCK.acquire();
+    try {
+        if (sys.exists(target)) {
+            return { hash, file, url: `${MEDIA_PREFIX}${file}`, bytes: data.length, created: false };
+        }
+        const used = folderBytes(videoDir);
+        if (used + data.length > MAX_VIDEO_TOTAL_BYTES) {
+            throw "Video folder exceeds the 2 GiB total storage limit.";
+        }
+        try {
+            sys.makeDirectories(videoDir);
+            sys.replaceFile(target, data);
+        } catch (e) {
+            throw `Could not store clip: ${e.message()}`;
+        }
+        return { hash, file, url: `${MEDIA_PREFIX}${file}`, bytes: data.length, created: true };
+    } finally {
+        CLIP_STORE_LOCK.release();
+    }
+}
+
+/** Shared response builder for `POST /api/v1/admin/video/clip` (used by both streamed upload mount and buffered route). */
+export function handleClipUpload(dataDir: string, contentType: string, body: bytes): Response {
+    const limit = mediaLimit(contentType);
+    if (limit === 0) {
+        return errJson(Http.STATUS_BAD_REQUEST, "Unsupported Content-Type: use video/mp4 (H.264) or image/jpeg (poster).");
+    }
+    if (body.length > limit) {
+        return errJson(Http.STATUS_CONTENT_TOO_LARGE, limit === MAX_CLIP_BYTES ? "Clip exceeds the 25 MiB per-clip limit." : "Poster exceeds the 2 MiB per-poster limit.");
+    }
+    try {
+        const stored = storeClip(dataDir, contentType, body);
+        return noStoreJson(
+            { ok: true, hash: stored.hash, file: stored.file, url: stored.url, bytes: stored.bytes },
+            stored.created ? Http.STATUS_CREATED : Http.STATUS_OK
+        );
+    } catch (why: string) {
+        const code = why.includes("exceeds") ? Http.STATUS_CONTENT_TOO_LARGE : Http.STATUS_BAD_REQUEST;
+        return errJson(code, why);
+    }
+}
+
+/** Removes orphaned media files under `<dataDir>/video/` that are unreferenced by any active `ai/video` record and older than `minAgeMs`. */
+export function pruneUnusedMedia(context: Table.Context, dataDir: string, minAgeMs: i64 = 3600000): i64 {
+    const videoDir = `${dataDir}/video`;
+    if (!sys.exists(videoDir)) { return 0; }
+    const ds = buildDataset(context);
+    let kept = new Set<string>();
+    for (const r of ds.rows) {
+        for (const c of r.clips) {
+            if (c.clipFile !== "") { kept.add(c.clipFile); }
+            if (c.posterFile !== "") { kept.add(c.posterFile); }
+        }
+    }
+    const now = sys.time();
+    let removed: i64 = 0;
+    CLIP_STORE_LOCK.acquire();
+    try {
+        const dir = sys.directory(videoDir).maybe();
+        if (dir === undefined) { return 0; }
+        try {
+            const list = dir!.list("").maybe();
+            if (list !== undefined) {
+                for (const name of list!) {
+                    if (validMediaName(name) === "" || kept.has(name)) { continue; }
+                    const st = dir!.info(name).maybe();
+                    if (st === undefined || st!.kind !== "file") { continue; }
+                    if (minAgeMs > 0 && now - st!.modified < minAgeMs) { continue; }
+                    if (dir!.remove(name).maybe() === true) { removed += 1; }
+                }
+            }
+        } finally {
+            dir!.dispose();
+        }
+    } finally {
+        CLIP_STORE_LOCK.release();
+    }
+    return removed;
+}
+
+function openMediaFiles(videoDir: string): Option<Http.Files> {
+    const cur = Memory.load(MEDIA_FILES_CACHE).get(videoDir);
+    if (cur !== undefined) { return cur; }
+    if (!sys.exists(videoDir)) { return undefined; }
+    const dir = sys.directory(videoDir).maybe();
+    if (dir === undefined) { return undefined; }
+    const files = Http.files(dir!);
+    const stored = Memory.update(MEDIA_FILES_CACHE, (all: mut Map<string, Http.Files>): bool => {
+        if (all.get(videoDir) !== undefined) { return false; }
+        all.set(videoDir, files);
+        return true;
+    });
+    if (!stored) { dir!.dispose(); }
+    return Memory.load(MEDIA_FILES_CACHE).get(videoDir);
+}
+
+/** Serves `/media/video/<sha256>.mp4` or `.jpg` through `Http.fileReplyWith` (streaming Range, weak 304, zero-read HEAD, immutable cache). */
+export function serveMedia(dataDir: string, request: Request): Option<Http.ReplyPlan> {
+    if (request.method !== "GET" && request.method !== "HEAD") { return undefined; }
+    const path = Http.pathOf(request);
+    if (!path.startsWith(MEDIA_PREFIX)) { return undefined; }
+    const name = path.withoutPrefix(MEDIA_PREFIX);
+    if (validMediaName(name) === "") {
+        return Option.some(Response(404, [Http.Header("content-type", "text/plain; charset=utf-8")], utf8("Not found\n")).plan());
+    }
+    const files = openMediaFiles(`${dataDir}/video`);
+    if (files === undefined) {
+        return Option.some(Response(404, [Http.Header("content-type", "text/plain; charset=utf-8")], utf8("Not found\n")).plan());
+    }
+    return Option.some(Http.fileReplyWith(files!, request, name, sys.time(), [
+        Http.Header("cache-control", "public, max-age=31536000, immutable"),
+        Http.Header("x-content-type-options", "nosniff")
+    ]));
+}

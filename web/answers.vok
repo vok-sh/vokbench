@@ -1070,12 +1070,15 @@ function matches(computed: Boards, a: string, b: string): Vec<Match> {
 export type EntityData = { meta: CatalogMeta; entity: EntityPage; f: Filter; shown: Shown; };
 
 /** What the page of a model, an engine, a GPU or a person shows. */
-export function loadEntity(context: Table.Context, kind: string, key: string, asked: Filter): Option<EntityData> {
-    try { return entityData(context, kind, key, asked); } catch (fault) { context.meter.fault.store(fault); return undefined; }
+export function loadEntity(context: Table.Context, kind: string, key: string, asked: Filter, hasVideo: bool = false): Option<EntityData> {
+    try { return entityData(context, kind, key, asked, hasVideo); } catch (fault) { context.meter.fault.store(fault); return undefined; }
 }
-function entityData(context: Table.Context, kind: string, key: string, asked: Filter): Option<EntityData> throws Model.Rejection {
+function entityData(context: Table.Context, kind: string, key: string, asked: Filter, hasVideo: bool): Option<EntityData> throws Model.Rejection {
     const cat = loadCatalog(context); const entity = entityPage(cat, kind, key);
-    if (entity === undefined) { Pages.notFound(context); return undefined; }
+    if (entity === undefined) {
+        if (!hasVideo) { Pages.notFound(context); }
+        return undefined;
+    }
     let f = { ...asked };
     if (kind === "model") { f.model = entity!.key; }
     else if (kind === "engine") {

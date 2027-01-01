@@ -4,12 +4,13 @@
 import * as Pages from "@vok/app/pages";
 import {BenchRun} from "../../../web/schema.vok";
 import * as Catalog from "../../../web/catalog_query.vok";
+import * as Video from "../../../web/video.vok";
 import * as EntityView from "../../../components/EntityView.vhtml";
 
 export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
 
 const runsTbl = table<BenchRun>();
-const rows = Catalog.entityIndex(Catalog.loadCatalog(runsTbl.context)!, "gpu");
+const rows = Video.mergeEntityIndex(runsTbl.context, "gpu", Catalog.entityIndex(Catalog.loadCatalog(runsTbl.context)!, "gpu"));
 </script>
 <title>GPUs · VokBench</title>
 {EntityView.indexBody("gpu", rows)}

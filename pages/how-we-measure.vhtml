@@ -28,6 +28,7 @@ const hasWeb = compared.some(c => c.key === "web");
         <a class="vb-toc-link" href="#known">Limitations</a>
         <a class="vb-toc-link" href="#workloads">Workloads</a>
         <a class="vb-toc-link" href="#conditions">Conditions</a>
+        <a class="vb-toc-link" href="#video">Video</a>
         <a class="vb-toc-link" href="#comparisons">Systems</a>
         <a class="vb-toc-link" href="#api">JSON API</a>
     </nav>
@@ -110,6 +111,17 @@ const hasWeb = compared.some(c => c.key === "web");
                 <tbody><tr each={c of conditionSpecs()}><th scope="row">{c.label}</th><td>{c.summary}</td></tr></tbody>
             </table>
         </div>
+    </section>
+
+    <section class="c-part" id="video">
+        <h2>Video generation</h2>
+        <p>The <a href="/video">Video</a> area records both generation speed and the generated clips themselves for fixed prompts and seeds.</p>
+        <ul>
+            <li><strong>Strict grouping:</strong> rows are ranked by median seconds of three warm runs per clip only within the <strong>same model, GPU, resolution, frame count, frame rate, step count, and method</strong>. Different step counts, frame rates, or special acceleration methods (such as LoRA distillations or step-caching modes) always stand in separate groups and are never ranked together.</li>
+            <li><strong>Weights shown on every row:</strong> precision formats (such as <code>NVFP4</code>, <code>FP8</code>, or <code>BF16</code>) appear directly in the table alongside timing, decoder time, cold start, VRAM, RAM, power limit, and exact launch command.</li>
+            <li><strong>Visual quality:</strong> quality is judged by looking at the side-by-side clips. Every clip is unedited output from the recorded command and seed.</li>
+            <li><strong>Clip format and storage limits:</strong> clips are stored as H.264 in MP4 (up to <strong>25 MiB</strong> per clip; JPEG posters up to <strong>2 MiB</strong>; <strong>2 GiB</strong> total in the site&apos;s data folder), addressed by SHA-256 content hash with HTTP Range support and immutable caching.</li>
+        </ul>
     </section>
 
     <section class="c-part" id="comparisons">

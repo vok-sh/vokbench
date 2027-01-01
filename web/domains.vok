@@ -8,6 +8,8 @@ import * as Table from "@vok/app/table";
 import * as Catalog from "./catalog_query.vok";
 import * as Answers from "./answers.vok";
 import * as Comparisons from "./comparisons.vok";
+import {plural} from "./format.vok";
+import * as Video from "./video.vok";
 
 export type DomainSummary = {
     key: string;
@@ -115,6 +117,42 @@ export function domainSummaries(context: Table.Context, cat: Catalog.Catalog): V
         latestDay: llmDay,
         subLinks: []
     });
+
+    const vds = Video.loadDataset(context);
+    const vGroups = Video.groupAndRank(vds.rows);
+    if (vGroups.length > 0 && vGroups[0].rows.length > 0) {
+        const g0 = vGroups[0];
+        const top = g0.rows[0].row;
+        let specParts: Vec<string> = [];
+        if (g0.size !== "") { specParts.push(g0.size); }
+        if (g0.frames !== "") { specParts.push(`${g0.frames}f`); }
+        if (g0.fps !== "") { specParts.push(`${g0.fps} fps`); }
+        if (g0.steps !== "") { specParts.push(`${g0.steps} steps`); }
+        const spec = specParts.length > 0 ? `${g0.modelName} · ${specParts.join(" ")}` : g0.modelName;
+        let vLead = `${spec}: ${top.engineName} ${Video.fmtSec(top.medianSec)}`;
+        if (g0.rows.length > 1) {
+            const nxt = g0.rows[1].row;
+            vLead = `${vLead} (vs ${nxt.engineName} ${Video.fmtSec(nxt.medianSec)})`;
+        }
+        vLead = `${vLead} · lower is faster`;
+        const hasClips = vds.rows.some(r => r.clips.some(c => c.clipFile !== "" || c.posterFile !== ""));
+        const vSecond = hasClips
+            ? `${plural(vds.prompts.length, "fixed prompt")} · unedited side-by-side clips`
+            : `${plural(vds.rows.length, "measured setup")} · ${plural(vds.engines.length, "engine")}`;
+        out.push({
+            key: "video",
+            title: "Video",
+            shortTitle: "Video",
+            question: "How fast are local video models, and how do the clips look?",
+            href: "/video",
+            suitesCount: plural(vds.rows.length, "setup"),
+            scope: `${plural(vds.models.length, "model")} · ${plural(vds.gpus.length, "GPU")} · ${plural(vds.engines.length, "engine")}`,
+            headline: vLead,
+            secondLine: vSecond,
+            latestDay: vds.latestDay,
+            subLinks: []
+        });
+    }
 
     let held: Comparisons.Held = new Map();
     try { held = Comparisons.loadHeld(context); } catch { return out; }

@@ -17,6 +17,7 @@ import {VERSION} from "./common/format.vok";
 import * as Auth from "./web/auth.vok";
 import * as Track from "./pages/api/track.vok";
 import * as WebServer from "./web/server.vok";
+import * as VideoPublish from "./web/video_publish.vok";
 
 const DEFAULT_ENDPOINT = "https://bench.vok.sh";
 /** The commands that `vok bench` has taken over, and what to type now. */
@@ -32,6 +33,7 @@ function cmdServe(ctx: Cli.Context): i64 throws string {
     const port = ctx.int("port");
     const listen = ctx.text("listen").trim();
     const dbPath = ctx.text("db").trim();
+    const dataDir = ctx.text("data").trim();
     let importPath = ctx.text("import").trim();
     if (importPath === "") { importPath = (sys.environment("VOKBENCH_IMPORT") ?? "").trim(); }
     const originArg = ctx.text("origin");
@@ -40,7 +42,7 @@ function cmdServe(ctx: Cli.Context): i64 throws string {
     const defaultOrigin = originArg !== "" ? originArg : `http://${listen === "0.0.0.0" ? "127.0.0.1" : listen}:${port}`;
     const authCfg = Auth.loadConfig(defaultOrigin);
     let built: WebServer.BuiltBench;
-    try { built = WebServer.buildApplication(store, "data", importPath, authCfg); } catch (e) { return failMsg(ctx, e); }
+    try { built = WebServer.buildApplication(store, dataDir, importPath, authCfg); } catch (e) { return failMsg(ctx, e); }
     Task.pause();
     void(Task.spawn((): void => {
         while (true) { void(Auth.refreshRepoStars(authCfg.githubApiUrl, "vok-sh/vokbench")); Task.sleep(600000); }
@@ -52,10 +54,12 @@ function cmdServe(ctx: Cli.Context): i64 throws string {
     }
     const hosted = built.app.hosted();
     ctx.line(`VokBench ${VERSION} listening on http://${listen}:${port} (db=${dbPath}, origin=${authCfg.origin})`);
-    const answer = Http.whole(hosted.answer);
     try {
-        void(Http.serve(listener, (req: Http.Request): Http.Response =>
-            WebServer.shed(req) ?? Http.compressed(req, WebServer.hardenAuthCache(req, answer(req)))));
+        void(Http.serveStreamed(
+            listener,
+            (req: Http.Request): Http.ReplyPlan => WebServer.serveReply(hosted, req),
+            hosted.uploads
+        ));
     } catch (e) {
         return failMsg(ctx, `Server stopped with error: ${e.message()}`);
     }
@@ -101,6 +105,24 @@ function cmdSync(ctx: Cli.Context): i64 throws string {
     } catch (e) { return failMsg(ctx, `${e}`); }
 }
 
+function cmdPublishVideo(ctx: Cli.Context): i64 throws string {
+    const rowsPath = ctx.arg("rows");
+    const clipsDir = ctx.text("clips").trim();
+    const local = ctx.flag("local");
+    const dbPath = ctx.text("db").trim();
+    const dataDir = ctx.text("data").trim();
+    const endpoint = ctx.text("endpoint").trim();
+    const token = ctx.text("token").trim();
+    if (!local && token === "") {
+        return failMsg(ctx, "publish-video needs --token (or VOKBENCH_TOKEN), or pass --local.");
+    }
+    try {
+        const r = VideoPublish.publishVideo(rowsPath, clipsDir, local, dbPath, dataDir, endpoint, token);
+        ctx.line(`Published video record (rows=${r.rows}, clips=${r.clips}, posters=${r.posters}, changed=${r.changed})`);
+        return 0;
+    } catch (e) { return failMsg(ctx, `${e}`); }
+}
+
 /** Declarative CLI application for VokBench. */
 export function vokbenchApp(): Cli.Cmd {
     const serveSub = Cli.cmd("serve", "Run the VokBench web server and leaderboard API.", {
@@ -108,6 +130,7 @@ export function vokbenchApp(): Cli.Cmd {
             Cli.int("port", "Listen TCP port.", { env: "VOKBENCH_PORT", defaultInt: 8810, min: 1, max: 65535 }),
             Cli.text("listen", "Bind address.", { env: "VOKBENCH_LISTEN", defaultText: "127.0.0.1" }),
             Cli.path("db", "SQLite database path.", { env: "VOKBENCH_DB", defaultText: "bench.db" }),
+            Cli.path("data", "Data directory for static media and video clips.", { env: "VOKBENCH_DATA", defaultText: "data" }),
             Cli.path("import", "Import catalog JSON on startup.", { env: "VOKBENCH_IMPORT_FILE" }),
             Cli.text("origin", "Public origin URL.")
         ],
@@ -124,7 +147,19 @@ export function vokbenchApp(): Cli.Cmd {
         ],
         run: cmdSync
     });
-    return Cli.app("vokbench", "The benchmark site of Vok.", { version: VERSION, subcommands: [serveSub, syncSub] });
+    const pubVidSub = Cli.cmd("publish-video", "Publish video benchmark rows and H.264 clips.", {
+        args: [Cli.arg("rows", "Path to vok.bench.v1 ai/video rows JSON.", { required: true })],
+        options: [
+            Cli.path("clips", "Folder containing ENGINE/CONFIG/PROMPT.mp4 clips.", { defaultText: "" }),
+            Cli.flag("local", "Write clips to --data and record directly to --db."),
+            Cli.path("db", "SQLite database path (with --local).", { env: "VOKBENCH_DB", defaultText: "bench.db" }),
+            Cli.path("data", "Data directory (with --local).", { env: "VOKBENCH_DATA", defaultText: "data" }),
+            Cli.text("endpoint", "VokBench server URL.", { env: "VOKBENCH_ENDPOINT", defaultText: DEFAULT_ENDPOINT }),
+            Cli.text("token", "Token of an administrator.", { env: "VOKBENCH_TOKEN" })
+        ],
+        run: cmdPublishVideo
+    });
+    return Cli.app("vokbench", "The benchmark site of Vok.", { version: VERSION, subcommands: [serveSub, syncSub, pubVidSub] });
 }
 
 function main(): i64 {

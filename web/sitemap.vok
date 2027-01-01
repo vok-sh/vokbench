@@ -10,11 +10,16 @@ import * as Catalog from "./catalog_query.vok";
 import * as Comparisons from "./comparisons.vok";
 import * as Visibility from "./visibility.vok";
 import * as Guides from "./guides.vok";
+import * as Video from "./video.vok";
 
 /** The paths in the sitemap, each once: only pages that a visitor without an account can open. */
 export function paths(context: Table.Context): Vec<string> throws Model.Rejection {
-    let out: Vec<string> = ["/", "/llm", "/compare", "/models", "/gpus", "/engines", "/how-we-measure", "/guides"];
-    out.push(...Guides.all().map(g => `/guides/${Http.encode(g.slug)}`));
+    let out: Vec<string> = ["/", "/llm", "/video", "/compare", "/models", "/gpus", "/engines", "/how-we-measure", "/guides"];
+    let seen = new Set<string>(out);
+    const addPath = (p: string): void => {
+        if (!seen.has(p)) { seen.add(p); out.push(p); }
+    };
+    for (const g of Guides.all()) { addPath(`/guides/${Http.encode(g.slug)}`); }
     const held = Comparisons.loadHeld(context);
     const areas: Vec<{ root: string; view: Option<Comparisons.AreaPage>; }> = [
         { root: "/databases", view: Comparisons.databaseView(held, "clickbench", "") },
@@ -24,13 +29,21 @@ export function paths(context: Table.Context): Vec<string> throws Model.Rejectio
     for (const area of areas) {
         if (area.view === undefined) { continue; }
         // The first suite of an area is the page of the area itself.
-        out.push(area.root);
-        out.push(...area.view!.tabs.filter(tab => !tab.active).map(tab => tab.href));
+        addPath(area.root);
+        for (const tab of area.view!.tabs) {
+            if (!tab.active) { addPath(tab.href); }
+        }
     }
     const cat = Catalog.loadCatalog(context, false, "", "", Visibility.anonymousViewer());
     for (const kind of ["model", "gpu", "engine"]) {
-        for (const row of Catalog.entityIndex(cat, kind)) { if (row.stats.runs > 0) { out.push(`/${kind}s/${Http.encode(row.key)}`); } }
+        for (const row of Catalog.entityIndex(cat, kind)) {
+            if (row.stats.runs > 0) { addPath(`/${kind}s/${Http.encode(row.key)}`); }
+        }
     }
+    const vds = Video.loadDataset(context);
+    for (const m of vds.models) { addPath(`/models/${Http.encode(m.slug)}`); }
+    for (const g of vds.gpus) { addPath(`/gpus/${Http.encode(g.slug)}`); }
+    for (const e of vds.engines) { addPath(`/engines/${Http.encode(e.slug)}`); }
     return out;
 }
 

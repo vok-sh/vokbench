@@ -4,12 +4,13 @@
 import * as Pages from "@vok/app/pages";
 import {BenchRun} from "../../../web/schema.vok";
 import * as Catalog from "../../../web/catalog_query.vok";
+import * as Video from "../../../web/video.vok";
 import * as EntityView from "../../../components/EntityView.vhtml";
 
 export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
 
 const runsTbl = table<BenchRun>();
-const rows = Catalog.entityIndex(Catalog.loadCatalog(runsTbl.context)!, "engine");
+const rows = Video.mergeEntityIndex(runsTbl.context, "engine", Catalog.entityIndex(Catalog.loadCatalog(runsTbl.context)!, "engine"));
 </script>
 <title>Engines · VokBench</title>
 {EntityView.indexBody("engine", rows)}

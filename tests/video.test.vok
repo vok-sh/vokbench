@@ -1,0 +1,660 @@
+// SPDX-FileCopyrightText: 2026 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Unit and integration tests for Video generation benchmarks (/video, entity blocks,
+// content-hashed clip storage, streamed 25 MiB HTTP upload, RFC 9110 Range serving, and publish-video).
+import {expect, test} from "vok/test";
+import * as Bench from "vok/bench";
+import * as Http from "vok/http";
+import {Request, Header} from "vok/http";
+import * as JsonMod from "vok/json";
+import * as Task from "vok/task";
+import {Auth as AppAuth} from "@vok/app";
+import * as Auth from "../web/auth.vok";
+import * as Og from "../web/og.vok";
+import * as Records from "../web/records.vok";
+import * as WebServer from "../web/server.vok";
+import {benchThemeCss} from "../web/theme.vok";
+import * as Video from "../web/video.vok";
+import * as VideoPublish from "../web/video_publish.vok";
+import {requestUrl} from "../common/http_client.vok";
+
+function freshVideoApp(tag: string): { ctx: WebServer.BenchApp; root: string; dbPath: string; dataDir: string; } {
+    const root = `${sys.temporaryDir()!.temporaryPath()!}/vokbench-vid-${tag}-${sys.time()}`;
+    sys.makeDirectories(root)!;
+    const dbPath = `${root}/bench.db`;
+    const dataDir = `${root}/data`;
+    sys.makeDirectories(dataDir)!;
+    const cfg: Auth.AuthConfig = {
+        origin: "http://127.0.0.1:18819",
+        secure: false,
+        secret: utf8("test-secret-key-for-vokbench-video-tests-0123456789"),
+        githubClientId: "gh-client-123",
+        githubClientSecret: "gh-secret-456",
+        githubAuthorizeUrl: "https://github.com/login/oauth/authorize",
+        githubTokenUrl: "https://github.com/login/oauth/access_token",
+        githubApiUrl: "https://api.github.com",
+        admins: ["maintainer"],
+        ingestToken: "video-admin-token-xyz",
+        allowFastAttest: true
+    };
+    return { ctx: WebServer.createHostedApp(dbPath, "", cfg, dataDir)!, root, dbPath, dataDir };
+}
+
+function makeTinyClip(outPath: string, color: string): void {
+    const r = sys.run("ffmpeg", [
+        "-y", "-loglevel", "error",
+        "-f", "lavfi", "-i", `color=c=${color}:s=320x180:d=1`,
+        "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+        "-c:a", "aac", "-shortest", outPath
+    ])!;
+    const st = r.status;
+    expect(st.kind === "code" && st.code === 0).toBe(true);
+}
+
+function makeSyntheticMp4(totalBytes: i64): bytes {
+    // Minimal valid ISO BMFF header ("ftypisom") padded to `totalBytes`.
+    let head: bytes = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2";
+    let chunk: bytes = b"";
+    let unit = utf8("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+    while (unit.length < 65536) { unit = unit + unit; }
+    let out = head;
+    while (out.length + unit.length <= totalBytes) { out = out + unit; }
+    if (out.length < totalBytes) { out = out + unit.slice(0, totalBytes - out.length); }
+    return out;
+}
+
+function sampleVideoDoc(): string {
+    const doc: Bench.Published = {
+        suite: "ai/video",
+        title: "Video generation",
+        subjects: [
+            { id: "vok", name: "Vok" },
+            { id: "wan2gp", name: "Wan2GP" },
+            { id: "comfyui", name: "ComfyUI" }
+        ],
+        groups: [],
+        goals: [],
+        facts: [
+            { name: "prompts", value: "fox,city" },
+            { name: "prompt.fox.label", value: "Fox in snow" },
+            { name: "prompt.fox.text", value: "A red fox trotting through fresh snow at sunrise, 35mm film." },
+            { name: "prompt.fox.seed", value: "42" },
+            { name: "prompt.city.label", value: "Rainy street" },
+            { name: "prompt.city.text", value: "Neon reflections on a rainy night street, steady tracking shot." },
+            { name: "prompt.city.seed", value: "77" }
+        ],
+        rows: [
+            {
+                item: { id: "h3-5090-vok-fp4-8s", title: "Vok NVFP4 8 steps", group: "minimax-h3-turbo", unit: "s", better: "low" },
+                size: "832x480x81", date: "2027-01-01", machine: "NVIDIA GeForce RTX 5090", build: "0.6.7", source: "run", note: "3 warm runs",
+                values: [{ ...Bench.of("vok", 14.2, "0.6.7"), runs: [14.1, 14.2, 14.4] }],
+                facts: [
+                    { name: "model", value: "minimax-h3-turbo" },
+                    { name: "model_name", value: "MiniMax H3 (Turbo)" },
+                    { name: "gpu", value: "nvidia-geforce-rtx-5090" },
+                    { name: "gpu_name", value: "NVIDIA GeForce RTX 5090" },
+                    { name: "engine", value: "vok" },
+                    { name: "engine_name", value: "Vok" },
+                    { name: "config", value: "nvfp4-8step" },
+                    { name: "weights", value: "NVFP4" },
+                    { name: "method", value: "default" },
+                    { name: "size", value: "832x480" },
+                    { name: "frames", value: "81" },
+                    { name: "fps", value: "16" },
+                    { name: "steps", value: "8" },
+                    { name: "sec_per_min", value: "21.4" },
+                    { name: "sec_per_step", value: "1.55" },
+                    { name: "decoder_s", value: "1.8" },
+                    { name: "cold_start_s", value: "6.4" },
+                    { name: "vram_gib", value: "19.2" },
+                    { name: "ram_gib", value: "4.1" },
+                    { name: "power_w", value: "450" },
+                    { name: "command", value: "vok ai video --model h3 --size 832x480 --frames 81 --steps 8" }
+                ]
+            },
+            {
+                item: { id: "h3-5090-wan2gp-fp8-8s", title: "Wan2GP FP8 8 steps", group: "minimax-h3-turbo", unit: "s", better: "low" },
+                size: "832x480x81", date: "2027-01-01", machine: "NVIDIA GeForce RTX 5090", build: "2.1.0", source: "run", note: "3 warm runs",
+                values: [{ ...Bench.of("wan2gp", 21.8, "2.1.0"), runs: [21.6, 21.8, 22.1] }],
+                facts: [
+                    { name: "model", value: "minimax-h3-turbo" },
+                    { name: "model_name", value: "MiniMax H3 (Turbo)" },
+                    { name: "gpu", value: "nvidia-geforce-rtx-5090" },
+                    { name: "gpu_name", value: "NVIDIA GeForce RTX 5090" },
+                    { name: "engine", value: "wan2gp" },
+                    { name: "engine_name", value: "Wan2GP" },
+                    { name: "config", value: "fp8-8step" },
+                    { name: "weights", value: "FP8" },
+                    { name: "method", value: "default" },
+                    { name: "size", value: "832x480" },
+                    { name: "frames", value: "81" },
+                    { name: "fps", value: "16" },
+                    { name: "steps", value: "8" },
+                    { name: "sec_per_min", value: "13.9" },
+                    { name: "sec_per_step", value: "2.45" },
+                    { name: "decoder_s", value: "2.2" },
+                    { name: "cold_start_s", value: "11.0" },
+                    { name: "vram_gib", value: "24.5" },
+                    { name: "ram_gib", value: "9.8" },
+                    { name: "power_w", value: "450" },
+                    { name: "command", value: "python wgp.py --model h3-turbo --quant fp8 --steps 8" }
+                ]
+            },
+            {
+                item: { id: "h3-5090-comfy-bf16-4s", title: "ComfyUI BF16 4 steps Turbo LoRA", group: "minimax-h3-turbo", unit: "s", better: "low" },
+                size: "832x480x81", date: "2027-01-01", machine: "NVIDIA GeForce RTX 5090", build: "0.3.14", source: "run", note: "4-step Turbo LoRA",
+                values: [{ ...Bench.of("comfyui", 11.5, "0.3.14"), runs: [11.4, 11.5, 11.7] }],
+                facts: [
+                    { name: "model", value: "minimax-h3-turbo" },
+                    { name: "model_name", value: "MiniMax H3 (Turbo)" },
+                    { name: "gpu", value: "nvidia-geforce-rtx-5090" },
+                    { name: "gpu_name", value: "NVIDIA GeForce RTX 5090" },
+                    { name: "engine", value: "comfyui" },
+                    { name: "engine_name", value: "ComfyUI" },
+                    { name: "config", value: "bf16-4step-lora" },
+                    { name: "weights", value: "BF16" },
+                    { name: "method", value: "Turbo LoRA" },
+                    { name: "size", value: "832x480" },
+                    { name: "frames", value: "81" },
+                    { name: "fps", value: "16" },
+                    { name: "steps", value: "4" },
+                    { name: "sec_per_min", value: "26.4" },
+                    { name: "sec_per_step", value: "2.35" },
+                    { name: "decoder_s", value: "2.1" },
+                    { name: "cold_start_s", value: "14.2" },
+                    { name: "vram_gib", value: "28.4" },
+                    { name: "ram_gib", value: "12.0" },
+                    { name: "power_w", value: "450" },
+                    { name: "command", value: "comfy run h3_turbo_lora_4step.json" }
+                ]
+            }
+        ]
+    };
+    return Bench.encode(doc);
+}
+
+test("empty /video, overview, how-we-measure, theme CSS, and sitemap work with no video data", () => {
+    const env = freshVideoApp("empty");
+    try {
+        const v = env.ctx.answer(Request("GET", "/video", [], b""));
+        expect(v.status).toBe(200);
+        const vHtml = string(v.body);
+        expect(vHtml.includes("Nothing is measured yet")).toBe(true);
+        expect(vHtml.includes("/how-we-measure#video")).toBe(true);
+        expect(vHtml.includes("name=\"description\"")).toBe(true);
+        expect(vHtml.includes("property=\"og:title\"")).toBe(true);
+        expect(vHtml.includes("rel=\"canonical\"")).toBe(true);
+
+        const home = env.ctx.answer(Request("GET", "/", [], b""));
+        expect(home.status).toBe(200);
+        const homeHtml = string(home.body);
+        expect(homeHtml.includes("href=\"/video\"")).toBe(true);
+        expect(homeHtml.includes("Video, Databases")).toBe(true);
+        expect(homeHtml.includes("Nothing is measured yet")).toBe(false);
+
+        const llms = env.ctx.answer(Request("GET", "/llms.txt", [], b""));
+        expect(llms.status).toBe(200);
+        expect(string(llms.body).includes("/video)")).toBe(true);
+        expect(string(llms.body).includes("local video generation")).toBe(true);
+
+        const hwm = env.ctx.answer(Request("GET", "/how-we-measure", [], b""));
+        expect(hwm.status).toBe(200);
+        const hwmHtml = string(hwm.body);
+        expect(hwmHtml.includes("id=\"video\"")).toBe(true);
+        expect(hwmHtml.includes("frame rate")).toBe(true);
+        expect(hwmHtml.includes("judged by looking")).toBe(true);
+        expect(hwmHtml.includes("unedited")).toBe(true);
+        expect(hwmHtml.includes("25 MiB")).toBe(true);
+
+        const sm = env.ctx.answer(Request("GET", "/sitemap.xml", [], b""));
+        expect(sm.status).toBe(200);
+        expect(string(sm.body).includes("/video</loc>")).toBe(true);
+
+        // CSS regression checks: no undefined --color-card, no video override of .vb-chip, unedited object-fit: contain
+        const css = benchThemeCss();
+        expect(css.includes("var(--color-card)")).toBe(false);
+        expect(css.includes(".vb-vid-chip")).toBe(true);
+        expect(css.includes(".vb-vs-video { width: 100%; height: 100%; object-fit: contain;")).toBe(true);
+        expect(css.includes(".vb-vid-poster { width: 100%; height: 100%; object-fit: contain;")).toBe(true);
+    } finally {
+        void(sys.removeTree(env.root).maybe());
+    }
+});
+
+test("publish-video, true engine ranks, prompt-without-clips, sitemap/indexes, nav highlight, and orphan GC", () => {
+    const env = freshVideoApp("full");
+    try {
+        const clipsRoot = `${env.root}/src-clips`;
+        sys.makeDirectories(`${clipsRoot}/vok/nvfp4-8step`)!;
+        sys.makeDirectories(`${clipsRoot}/wan2gp/fp8-8step`)!;
+        sys.makeDirectories(`${clipsRoot}/comfyui/bf16-4step-lora`)!;
+        makeTinyClip(`${clipsRoot}/vok/nvfp4-8step/fox.mp4`, "blue");
+        makeTinyClip(`${clipsRoot}/wan2gp/fp8-8step/fox.mp4`, "red");
+        makeTinyClip(`${clipsRoot}/comfyui/bf16-4step-lora/fox.mp4`, "green");
+
+        const rowsPath = `${env.root}/rows.json`;
+        sys.replaceFile(rowsPath, utf8(sampleVideoDoc()))!;
+
+        const rec = VideoPublish.publishVideo(rowsPath, clipsRoot, true, env.dbPath, env.dataDir, "", "")!;
+        expect(rec.rows).toBe(3);
+        expect(rec.clips).toBe(3);
+        expect(rec.posters).toBe(3);
+        expect(rec.changed).toBe(true);
+
+        const app2 = WebServer.createHostedApp(env.dbPath, "", env.ctx.auth, env.dataDir)!;
+
+        // Verify /video groups, fps display, and non-duplicated decimals
+        const vRes = app2.answer(Request("GET", "/video", [], b""));
+        expect(vRes.status).toBe(200);
+        const vHtml = string(vRes.body);
+        expect(vHtml.includes("MiniMax H3 (Turbo) — 8 steps · default")).toBe(true);
+        expect(vHtml.includes("MiniMax H3 (Turbo) — 4 steps · Turbo LoRA")).toBe(true);
+        expect(vHtml.includes("16 fps")).toBe(true);
+        expect(vHtml.includes("Ranked within this group")).toBe(true);
+        expect(vHtml.includes("14.2 s")).toBe(true);
+        expect(vHtml.includes("21.8 s")).toBe(true);
+        expect(vHtml.includes("1.54×")).toBe(true);
+        expect(vHtml.includes("11.5 s")).toBe(true);
+        expect(vHtml.includes("NVFP4")).toBe(true);
+        expect(vHtml.includes("FP8")).toBe(true);
+        expect(vHtml.includes("BF16")).toBe(true);
+        expect(vHtml.includes("Seed: 42")).toBe(true);
+        expect(vHtml.includes("<bench-video-sync>")).toBe(true);
+        expect(vHtml.includes("preload=\"none\"")).toBe(true);
+        expect(vHtml.includes("vb-vid-chip")).toBe(true);
+        expect(vHtml.includes("role=\"radiogroup\"")).toBe(true);
+        expect(vHtml.includes("role=\"radio\"")).toBe(true);
+        expect(vHtml.includes("aria-checked=\"true\"")).toBe(true);
+
+        // Selecting a prompt without clips (?prompt=city) MUST keep the prompt picker and show prompt details
+        const cityRes = app2.answer(Request("GET", "/video?prompt=city", [], b""));
+        expect(cityRes.status).toBe(200);
+        const cityHtml = string(cityRes.body);
+        expect(cityHtml.includes("Fox in snow")).toBe(true);
+        expect(cityHtml.includes("Rainy street")).toBe(true);
+        expect(cityHtml.includes("Neon reflections")).toBe(true);
+        expect(cityHtml.includes("No clips recorded for this prompt yet")).toBe(true);
+
+        // Filtering query params work cleanly
+        const filtRes = app2.answer(Request("GET", "/video?model=minimax-h3-turbo&gpu=nvidia-geforce-rtx-5090&compare=h3-5090-vok-fp4-8s,h3-5090-wan2gp-fp8-8s", [], b""));
+        expect(filtRes.status).toBe(200);
+        expect(string(filtRes.body).includes("MiniMax H3 (Turbo)")).toBe(true);
+
+        // Overview shows Video card with clean singular/plural & direction
+        const home2 = app2.answer(Request("GET", "/", [], b""));
+        expect(home2.status).toBe(200);
+        const home2Html = string(home2.body);
+        expect(home2Html.includes("3 setups")).toBe(true);
+        expect(home2Html.includes("1 model · 1 GPU · 3 engines")).toBe(true);
+        expect(home2Html.includes("lower is faster")).toBe(true);
+
+        // Engine entity page /engines/wan2gp MUST preserve true group rank #2 (NOT falsely #1!) and highlight Video nav
+        const wanRes = app2.answer(Request("GET", "/engines/wan2gp", [], b""));
+        expect(wanRes.status).toBe(200);
+        const wanHtml = string(wanRes.body);
+        expect(wanHtml.includes("Video generation")).toBe(true);
+        expect(wanHtml.includes("<td class=\"num mono\">2</td>")).toBe(true);
+        expect(wanHtml.includes("1.54×")).toBe(true);
+        expect(wanHtml.includes("Ranked within this group (2)")).toBe(true);
+        expect(wanHtml.includes("href=\"/video\"")).toBe(true);
+        expect(wanHtml.includes("class=\"gb-link active\" aria-current=\"page\" href=\"/video\"")).toBe(true);
+
+        // Video-only model page also highlights Video nav
+        const modRes = app2.answer(Request("GET", "/models/minimax-h3-turbo", [], b""));
+        expect(modRes.status).toBe(200);
+        expect(string(modRes.body).includes("class=\"gb-link active\" aria-current=\"page\" href=\"/video\"")).toBe(true);
+
+        // Sitemap & entity index pages include video-only entities
+        const sm2 = string(app2.answer(Request("GET", "/sitemap.xml", [], b"")).body);
+        expect(sm2.includes("/models/minimax-h3-turbo</loc>")).toBe(true);
+        expect(sm2.includes("/gpus/nvidia-geforce-rtx-5090</loc>")).toBe(true);
+        expect(sm2.includes("/engines/wan2gp</loc>")).toBe(true);
+
+        expect(string(app2.answer(Request("GET", "/models", [], b"")).body).includes("MiniMax H3 (Turbo)")).toBe(true);
+        expect(string(app2.answer(Request("GET", "/engines", [], b"")).body).includes("Wan2GP")).toBe(true);
+        expect(string(app2.answer(Request("GET", "/gpus", [], b"")).body).includes("NVIDIA GeForce RTX 5090")).toBe(true);
+
+        // Orphan media GC removes unreferenced clips without touching active ones; folderBytes reflects actual disk usage
+        const bytesBeforeOrphan = Video.folderBytes(`${env.dataDir}/video`);
+        expect(bytesBeforeOrphan > 0).toBe(true);
+        const orphan = Video.storeClip(env.dataDir, "video/mp4", makeSyntheticMp4(4096))!;
+        expect(sys.exists(`${env.dataDir}/video/${orphan.file}`)).toBe(true);
+        expect(Video.folderBytes(`${env.dataDir}/video`)).toBe(bytesBeforeOrphan + 4096);
+        const pruned = Video.pruneUnusedMedia(app2.app.context(), env.dataDir, 0);
+        expect(pruned).toBe(1);
+        expect(sys.exists(`${env.dataDir}/video/${orphan.file}`)).toBe(false);
+        expect(Video.folderBytes(`${env.dataDir}/video`)).toBe(bytesBeforeOrphan);
+
+        // Republishing ai/video replaces the previous version (no duplicate rows)
+        const v2Doc = sampleVideoDoc().replaceAll("21.8", "21.4").replace("14.2", "13.8");
+        const rowsPath2 = `${env.root}/rows-v2.json`;
+        sys.replaceFile(rowsPath2, utf8(v2Doc))!;
+        const rec2 = VideoPublish.publishVideo(rowsPath2, clipsRoot, true, env.dbPath, env.dataDir, "", "")!;
+        expect(rec2.changed).toBe(true);
+        const app3 = WebServer.createHostedApp(env.dbPath, "", env.ctx.auth, env.dataDir)!;
+        const v3Html = string(app3.answer(Request("GET", "/video", [], b"")).body);
+        expect(v3Html.includes("13.8 s")).toBe(true);
+        expect(v3Html.includes("21.4 s")).toBe(true);
+        expect(v3Html.includes("21.8 s")).toBe(false);
+    } finally {
+        void(sys.removeTree(env.root).maybe());
+    }
+});
+
+test("real Http.serveStreamed handles 17 MiB upload, skips MP4 compression, weak 304 ETag, RFC 9110 Range, and remote publish-video", () => {
+    const env = freshVideoApp("http");
+    const listener = sys.listen("127.0.0.1", 0)!;
+    const port = listener.port();
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const draining = Task.cell<bool>(false);
+    const hosted = env.ctx.hosted;
+    const srvTask = Task.spawn((): void => {
+        try {
+            void(Http.serveStreamed(
+                listener,
+                (req: Http.Request): Http.ReplyPlan => WebServer.serveReply(hosted, req),
+                hosted.uploads,
+                Option.some(draining)
+            ));
+        } catch { /* listener closed during test teardown */ }
+    });
+    try {
+        // 1. Remote publish-video over real HTTP (also testing prompt.<id>.text fallback without `prompts` CSV fact)
+        const clipsRoot = `${env.root}/remote-clips`;
+        sys.makeDirectories(`${clipsRoot}/vok/nvfp4-8step`)!;
+        makeTinyClip(`${clipsRoot}/vok/nvfp4-8step/fox.mp4`, "blue");
+        const noCsvDoc = sampleVideoDoc().replace("{\"name\":\"prompts\",\"value\":\"fox,city\"},", "");
+        const rowsPath = `${env.root}/remote-rows.json`;
+        sys.replaceFile(rowsPath, utf8(noCsvDoc))!;
+
+        const remoteRec = VideoPublish.publishVideo(rowsPath, clipsRoot, false, "", "", baseUrl, "video-admin-token-xyz")!;
+        expect(remoteRec.rows).toBe(3);
+        expect(remoteRec.clips).toBe(1);
+        expect(remoteRec.posters).toBe(1);
+        expect(remoteRec.changed).toBe(true);
+
+        // 2. Unauthenticated upload (even with a dummy Cookie) rejected with 403 + security/CORS headers before buffering
+        const unauth = requestUrl("POST", `${baseUrl}/api/v1/admin/video/clip`, [
+            Header("content-type", "video/mp4"),
+            Header("cookie", "vok_session=fake")
+        ], makeSyntheticMp4(1024))!;
+        expect(unauth.status).toBe(403);
+        expect(Http.header(unauth.headers, "x-content-type-options") ?? "").toBe("nosniff");
+        expect(Http.header(unauth.headers, "access-control-allow-origin") ?? "").toBe("*");
+
+        // 2b. Non-admin personal CLI token rejected with 403; admin personal CLI token (VOKBENCH_TOKEN) succeeds up to 25 MiB!
+        const now = sys.time();
+        const adb = env.ctx.db.inSchema("auth")!;
+        const alicePid = Auth.ensureGithubAccount(adb, env.ctx.db, "5001", "alice", "Alice", "", now)!;
+        const aliceTok = AppAuth.newApiToken(adb, alicePid, "cli", 0, now)!;
+        const nonAdminUp = requestUrl("POST", `${baseUrl}/api/v1/admin/video/clip`, [
+            Header("authorization", `Bearer ${aliceTok}`),
+            Header("content-type", "video/mp4")
+        ], makeSyntheticMp4(1024))!;
+        expect(nonAdminUp.status).toBe(403);
+
+        const adminPid = Auth.ensureGithubAccount(adb, env.ctx.db, "5002", "maintainer", "Maintainer", "", now)!;
+        const adminTok = AppAuth.newApiToken(adb, adminPid, "cli", 0, now)!;
+
+        // 3. Streamed 17 MiB MP4 upload (> 16 MiB MOST_BODY, <= 25 MiB MAX_CLIP_BYTES) via personal admin CLI token succeeds!
+        const bigSize: i64 = 17 * 1024 * 1024;
+        const bigMp4 = makeSyntheticMp4(bigSize);
+        const up = requestUrl("POST", `${baseUrl}/api/v1/admin/video/clip`, [
+            Header("authorization", `Bearer ${adminTok}`),
+            Header("content-type", "video/mp4")
+        ], bigMp4, 65536)!;
+        expect(up.status).toBe(201);
+        expect(Http.header(up.headers, "x-content-type-options") ?? "").toBe("nosniff");
+        const upJson = JsonMod.parseBytes(up.body)!;
+        const bigUrl = `${baseUrl}${upJson.field("url").text()}`;
+
+        // 3b. Duplicate upload of the same clip returns 200 OK (dedup)
+        const dupUp = requestUrl("POST", `${baseUrl}/api/v1/admin/video/clip`, [
+            Header("authorization", "Bearer video-admin-token-xyz"),
+            Header("content-type", "video/mp4")
+        ], bigMp4, 65536)!;
+        expect(dupUp.status).toBe(200);
+
+        // 3c. Cookie-authenticated admin: cross-site CSRF blocked (403); same-origin upload succeeds (201) and <=1 MiB poster stays immutable for signed-in GET
+        const adminPerson = AppAuth.personById(adb, adminPid)!;
+        const adminSess = AppAuth.startSession(adb, adminPerson, "browser", now)!;
+        const adminCookie = `${AppAuth.COOKIE}=${adminSess}`;
+        const smallJpg = b"\xff\xd8\xff\xe0" + utf8("synthetic-jpeg-poster-bytes-1234567890");
+        const csrfUp = requestUrl("POST", `${baseUrl}/api/v1/admin/video/clip`, [
+            Header("cookie", adminCookie),
+            Header("origin", "https://evil.example"),
+            Header("sec-fetch-site", "cross-site"),
+            Header("content-type", "image/jpeg")
+        ], smallJpg, 65536)!;
+        expect(csrfUp.status).toBe(403);
+
+        const cookieUp = requestUrl("POST", `${baseUrl}/api/v1/admin/video/clip`, [
+            Header("cookie", adminCookie),
+            Header("origin", env.ctx.auth.origin),
+            Header("sec-fetch-site", "same-origin"),
+            Header("content-type", "image/jpeg")
+        ], smallJpg, 65536)!;
+        expect(cookieUp.status).toBe(201);
+        const posterUrl = `${baseUrl}${JsonMod.parseBytes(cookieUp.body)!.field("url").text()}`;
+        const signedPoster = requestUrl("GET", posterUrl, [
+            Header("cookie", adminCookie),
+            Header("accept-encoding", "br, gzip")
+        ], b"", 65536)!;
+        expect(signedPoster.status).toBe(200);
+        expect(Http.header(signedPoster.headers, "content-encoding") ?? "").toBe("");
+        expect((Http.header(signedPoster.headers, "cache-control") ?? "").includes("immutable")).toBe(true);
+
+        // 4. Oversized poster (> 2 MiB) rejected with 413
+        const bigJpg = b"\xff\xd8\xff\xe0" + makeSyntheticMp4(2 * 1024 * 1024 + 64);
+        const overPoster = requestUrl("POST", `${baseUrl}/api/v1/admin/video/clip`, [
+            Header("authorization", "Bearer video-admin-token-xyz"),
+            Header("content-type", "image/jpeg")
+        ], bigJpg, 65536)!;
+        expect(overPoster.status).toBe(413);
+
+        // 5. Real HTTP GET of >1 MiB MP4 with Accept-Encoding: br, gzip streams uncompressed with strong ETag
+        const full = requestUrl("GET", bigUrl, [Header("accept-encoding", "br, gzip")], b"", bigSize + 4096)!;
+        expect(full.status).toBe(200);
+        expect(full.body.length).toBe(bigSize);
+        expect(Http.header(full.headers, "content-encoding") ?? "").toBe("");
+        expect((Http.header(full.headers, "cache-control") ?? "").includes("immutable")).toBe(true);
+        const etag = Http.header(full.headers, "etag") ?? "";
+        expect(etag !== "" && !etag.startsWith("W/")).toBe(true);
+
+        // 6. Weak ETag revalidation (W/...) hits 304 Not Modified!
+        const notMod = requestUrl("GET", bigUrl, [
+            Header("accept-encoding", "br, gzip"),
+            Header("if-none-match", `W/${etag}`)
+        ], b"", 4096)!;
+        expect(notMod.status).toBe(304);
+        expect(notMod.body.length).toBe(0);
+
+        // 7. HEAD returns 200 with empty body and ignores Range (RFC 9110 §14.2)
+        const head = requestUrl("HEAD", bigUrl, [Header("range", "bytes=0-63")], b"", 4096)!;
+        expect(head.status).toBe(200);
+        expect(head.body.length).toBe(0);
+
+        // 8. Valid Range (explicit, suffix, open-ended past 16 MiB) -> 206 Partial Content
+        const r1 = requestUrl("GET", bigUrl, [Header("range", "bytes=0-63")], b"", 4096)!;
+        expect(r1.status).toBe(206);
+        expect(r1.body.length).toBe(64);
+        expect(Http.header(r1.headers, "content-range") ?? "").toBe(`bytes 0-63/${bigSize}`);
+
+        const rSuffix = requestUrl("GET", bigUrl, [Header("range", "bytes=-32")], b"", 4096)!;
+        expect(rSuffix.status).toBe(206);
+        expect(rSuffix.body.length).toBe(32);
+
+        const rOpen = requestUrl("GET", bigUrl, [Header("range", `bytes=${bigSize - 16}-`)], b"", 4096)!;
+        expect(rOpen.status).toBe(206);
+        expect(rOpen.body.length).toBe(16);
+
+        // 9. Malformed and multi-range headers are ignored (-> 200 OK per RFC 9110 §14.2), NOT 416
+        const rMal = requestUrl("GET", bigUrl, [Header("range", "items=0-10")], b"", bigSize + 4096)!;
+        expect(rMal.status).toBe(200);
+        expect(rMal.body.length).toBe(bigSize);
+
+        const rMulti = requestUrl("GET", bigUrl, [Header("range", "bytes=0-10, 20-30")], b"", bigSize + 4096)!;
+        expect(rMulti.status).toBe(200);
+        expect(rMulti.body.length).toBe(bigSize);
+
+        // 10. Unsatisfiable range -> 416
+        const rBad = requestUrl("GET", bigUrl, [Header("range", "bytes=999999999-")], b"", 4096)!;
+        expect(rBad.status).toBe(416);
+
+        // 11. Traversal -> 404
+        const trav = requestUrl("GET", `${baseUrl}/media/video/../bench.db`, [], b"", 4096)!;
+        expect(trav.status).toBe(404);
+    } finally {
+        draining.store(true);
+        listener.dispose();
+        void(Task.cancel(srvTask));
+        void(sys.removeTree(env.root).maybe());
+    }
+});
+
+test("validation, multi-subject rows, fps grouping, non-positive rejection, and path-traversal guards", () => {
+    const env = freshVideoApp("edge");
+    try {
+        // Path traversal rejected in publish-video
+        expect(VideoPublish.isSafeSegment("nvfp4-8step")).toBe(true);
+        expect(VideoPublish.isSafeSegment("../etc")).toBe(false);
+        expect(VideoPublish.isSafeSegment("a/b")).toBe(false);
+        expect(VideoPublish.isSafeSegment("..")).toBe(false);
+
+        const badRows = sampleVideoDoc().replace("\"nvfp4-8step\"", "\"../../etc\"");
+        const badPath = `${env.root}/bad-rows.json`;
+        sys.replaceFile(badPath, utf8(badRows))!;
+        let threwTraversal = false;
+        try {
+            void(VideoPublish.publishVideo(badPath, env.root, true, env.dbPath, env.dataDir, "", ""));
+        } catch (e: string) {
+            threwTraversal = e.includes("Unsafe config path segment");
+        }
+        expect(threwTraversal).toBe(true);
+
+        // Multi-subject vok.bench.v1 row preserves BOTH subjects and separates different fps groups
+        const multiDoc: Bench.Published = {
+            suite: "ai/video",
+            title: "Multi-subject video",
+            subjects: [{ id: "vok", name: "Vok" }, { id: "wan2gp", name: "Wan2GP" }],
+            groups: [],
+            goals: [],
+            facts: [{ name: "prompt.p1.text", value: "Test prompt" }],
+            rows: [
+                {
+                    item: { id: "m-multi", title: "16fps compare", group: "m", unit: "s", better: "low" },
+                    size: "832x480x81", date: "2027-01-01", machine: "RTX 5090", build: "0.6.7", source: "run", note: "",
+                    values: [
+                        { ...Bench.of("vok", 10.0, "0.6.7"), runs: [9.9, 10.0, 10.1] },
+                        { ...Bench.of("wan2gp", 15.0, "2.1.0"), runs: [14.9, 15.0, 15.1] }
+                    ],
+                    facts: [
+                        { name: "model", value: "m1" }, { name: "gpu", value: "g1" },
+                        { name: "size", value: "832x480" }, { name: "frames", value: "81" },
+                        { name: "fps", value: "16" }, { name: "steps", value: "8" },
+                        { name: "command", value: "run-both" }
+                    ]
+                },
+                {
+                    item: { id: "m-24fps", title: "24fps separate", group: "m", unit: "s", better: "low" },
+                    size: "832x480x81", date: "2027-01-01", machine: "RTX 5090", build: "0.6.7", source: "run", note: "",
+                    values: [{ ...Bench.of("vok", 9.0, "0.6.7"), runs: [8.9, 9.0, 9.1] }],
+                    facts: [
+                        { name: "model", value: "m1" }, { name: "gpu", value: "g1" },
+                        { name: "size", value: "832x480" }, { name: "frames", value: "81" },
+                        { name: "fps", value: "24" }, { name: "steps", value: "8" },
+                        { name: "command", value: "run-24" }
+                    ]
+                },
+                {
+                    item: { id: "m-zero", title: "Zero invalid", group: "m", unit: "s", better: "low" },
+                    size: "832x480x81", date: "2027-01-01", machine: "RTX 5090", build: "0.6.7", source: "run", note: "",
+                    values: [{ ...Bench.of("bad", 0.0, "1.0"), runs: [0.0, 0.0, 0.0] }],
+                    facts: [
+                        { name: "model", value: "m1" }, { name: "gpu", value: "g1" },
+                        { name: "size", value: "832x480" }, { name: "frames", value: "81" },
+                        { name: "fps", value: "16" }, { name: "steps", value: "8" },
+                        { name: "command", value: "run-zero" }
+                    ]
+                }
+            ]
+        };
+        void(Records.publish(env.ctx.db.trusted(), Bench.encode(multiDoc), sys.time())!);
+        const appEdge = WebServer.createHostedApp(env.dbPath, "", env.ctx.auth, env.dataDir)!;
+        const ds = Video.loadDataset(appEdge.app.context());
+        // Zero row rejected; multi-subject produces 2 rows + 24fps produces 1 row = 3 total
+        expect(ds.rows.length).toBe(3);
+        const groups = Video.groupAndRank(ds.rows);
+        // 16fps and 24fps are strictly separated into 2 groups
+        expect(groups.length).toBe(2);
+        expect(groups[0].rows.length).toBe(2);
+        expect(groups[1].rows.length).toBe(1);
+
+        // storeClip negative validations
+        let badCt = false;
+        try { void(Video.storeClip(env.dataDir, "text/plain", utf8("hi"))); } catch { badCt = true; }
+        expect(badCt).toBe(true);
+        let badJpg = false;
+        try { void(Video.storeClip(env.dataDir, "image/jpeg", utf8("notjpg"))); } catch { badJpg = true; }
+        expect(badJpg).toBe(true);
+        let emptyBody = false;
+        try { void(Video.storeClip(env.dataDir, "video/mp4", b"")); } catch { emptyBody = true; }
+        expect(emptyBody).toBe(true);
+
+        // Non-positive, NaN, and tie non-chaining checks
+        const mkRow = (id: string, eng: string, sec: f64): Video.VideoRow => ({
+            id, modelSlug: "m", modelName: "M", gpuSlug: "g", gpuName: "G",
+            engineSlug: eng, engineName: eng, engineVersion: "1", config: "c", weights: "W4",
+            method: "default", size: "832x480", frames: "124", fps: "24", steps: "4",
+            medianSec: sec, runs: [sec], secPerMin: "", secPerStep: "", decoderSec: "",
+            coldStartSec: "", vramGib: "", ramGib: "", powerW: "", command: "", notes: "",
+            date: "2027-01-01", clips: []
+        });
+        const ranked = Video.groupAndRank([
+            mkRow("z", "zeroEng", 0.0),
+            mkRow("n", "negEng", -2.0),
+            mkRow("nan", "nanEng", 0.0 / 0.0),
+            mkRow("a", "engA", 10.0),
+            mkRow("b", "engB", 10.18),
+            mkRow("c", "engC", 10.35)
+        ]);
+        expect(ranked.length).toBe(1);
+        expect(ranked[0].rows.length).toBe(3);
+        expect(ranked[0].rows[0].row.engineSlug).toBe("engA");
+        expect(ranked[0].rows[0].place).toBe(1);
+        expect(ranked[0].rows[1].place).toBe(1);
+        expect(ranked[0].rows[2].place).toBe(3);
+        expect(Video.fmtSec(0.0)).toBe("—");
+        expect(Video.fmtSec(0.0 / 0.0)).toBe("—");
+        expect(Video.fmtRatio(0.0 / 0.0)).toBe("—");
+        expect(Video.validMediaName("../etc/passwd.mp4")).toBe("");
+        expect(Video.validMediaName("short.mp4")).toBe("");
+
+        // OG descriptions omit empty optional video facts and omit clip claim when hasAnyClips=false
+        const bareRow: Video.VideoRow = {
+            ...mkRow("bare", "engA", 12.5),
+            size: "", frames: "", fps: "", steps: "", method: "default"
+        };
+        const bareGroups = Video.groupAndRank([bareRow]);
+        const bareDs: Video.VideoDataset = {
+            rows: [bareRow], prompts: [], models: [], gpus: [], engines: [], latestDay: "2027-01-01"
+        };
+        const barePage: Video.VideoPageData = {
+            dataset: bareDs, model: "", gpu: "", promptId: "", hasAnyClips: false,
+            selectedIds: [], groups: bareGroups, compareRows: []
+        };
+        const bareHead = Og.videoHead("https://bench.vok.sh", barePage, true);
+        expect(bareHead.includes("(,")).toBe(false);
+        expect(bareHead.includes("frames")).toBe(false);
+        expect(bareHead.includes("steps")).toBe(false);
+        expect(bareHead.includes("unedited side-by-side clips")).toBe(false);
+        expect(bareHead.includes("1 setup measured.")).toBe(true);
+        const bareEntHead = Og.videoEntityHead("https://bench.vok.sh", "model", "m", "M", bareGroups, true);
+        expect(bareEntHead.includes("(,")).toBe(false);
+        expect(bareEntHead.includes("frames")).toBe(false);
+    } finally {
+        void(sys.removeTree(env.root).maybe());
+    }
+});

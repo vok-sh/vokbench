@@ -23,5 +23,5 @@ function loadOrRedirect(c: Table.Context, req: Http.Request): Option<LlmHome.Ove
 const o = loadOrRedirect(context, request);
 const head = o !== undefined ? Og.homeHead(runtimeFor(context)!.auth.origin, o!.meta, o!.domains, !request.path.includes("?")) : "";
 </script>
-<title>{o === undefined ? "Redirecting · VokBench" : "VokBench · Open Benchmarks for LLM Serving, Databases, Languages & Web"}</title>
+<title>{o === undefined ? "Redirecting · VokBench" : "VokBench · Open Benchmarks for LLM Serving, Video, Databases, Languages & Web"}</title>
 <template if={o !== undefined}><template html={head}/>{LlmHome.overview(o!)}</template>

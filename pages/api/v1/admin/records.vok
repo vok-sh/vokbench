@@ -4,7 +4,8 @@
 import * as Http from "vok/http";
 import * as Pages from "@vok/app/pages";
 import * as Records from "../../../../web/records.vok";
-import {noStoreJson, errJson, invalidateCatalog} from "../../../../web/api_util.vok";
+import * as Video from "../../../../web/video.vok";
+import {noStoreJson, errJson, invalidateCatalog, runtimeFor} from "../../../../web/api_util.vok";
 
 /** Keeps the document in the body, a record of `vok bench`, as the newest one of its suite. */
 export function POST(props: Pages.Props): Http.Response {
@@ -14,7 +15,12 @@ export function POST(props: Pages.Props): Http.Response {
     try {
         const suite = Records.checked(string(body)).suite;
         const changed = Records.publish(props.context.scoped!.trusted(), string(body), sys.time());
-        if (changed) { invalidateCatalog(props.context); }
+        if (changed) {
+            invalidateCatalog(props.context);
+            if (suite === Video.VIDEO_SUITE || suite.startsWith(`${Video.VIDEO_SUITE}/`)) {
+                try { void(Video.pruneUnusedMedia(props.context, runtimeFor(props.context).dataDir, 3600000)); } catch {}
+            }
+        }
         return noStoreJson({ ok: true, suite, changed }, changed ? Http.STATUS_CREATED : Http.STATUS_OK);
     } catch (why: string) { return errJson(Http.STATUS_BAD_REQUEST, why); }
 }
