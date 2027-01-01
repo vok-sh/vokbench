@@ -81,6 +81,7 @@ export function read(slug: string, source: string): Guide {
         if (field(name) !== "" && Content.parseDateMs(field(name)) <= 0) { problems.push(`front matter ${name} is not a date`); }
     }
     if (field("models") === "" && field("gpus") === "") { problems.push("front matter names no model and no GPU"); }
+    if (source.includes("<!-- TODO:")) { problems.push("guide still has an unfilled TODO placeholder"); }
     let html = string(doc.html);
     for (const h of doc.headings) {
         const id = Html.escaped(h.id);

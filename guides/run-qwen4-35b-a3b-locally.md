@@ -141,7 +141,7 @@ Versions are the newest on January 1, 2027.
 
 | Engine | Runs on | Best at | Weak point |
 | --- | --- | --- | --- |
-| **[Vok](https://github.com/vok-sh/vok)** 0.6.6 | NVIDIA, AMD, Apple | Several users or agents on one GPU; low first-token latency; one program without Python | Own weight format; no Intel GPUs; few public AMD and Mac runs |
+| **[Vok](https://github.com/vok-sh/vok)** 0.6.7 | NVIDIA, AMD, Apple | Several users or agents on one GPU; low first-token latency; one program without Python | Own weight format; no Intel GPUs; few public AMD and Mac runs |
 | **[Basalt](https://github.com/jesdga95/basalt)** 0.12.0 | NVIDIA RTX 50 and other Blackwell | 1 to 4 users on an RTX 50 card (above all JSON); level with Vok at 32 users; very long contexts | Needs an NVIDIA Blackwell main GPU; needs a Python environment (`uv`) or Docker |
 | **[llama.cpp](https://github.com/ggml-org/llama.cpp)** b13849 | Almost everything, also CPU only | Widest choice of hardware and files | Slower than the specialised engines on NVIDIA |
 | **[Unsloth](https://unsloth.ai/docs/models/qwen4)** | Windows, Linux, macOS | Easy app on top of llama.cpp; expert cache for small GPUs | Its build differs from plain llama.cpp |
@@ -166,11 +166,13 @@ Some of these share an engine: Unsloth and LM Studio build on llama.cpp, and LM 
 
 ### Hardware that Vok runs on
 
-- **Measured by us:** RTX 5090, RTX 4090, RTX PRO 6000, H100 and Strix Halo; RTX 4060 Laptop and M5 Pro (no current public run).
-- **In our daily use, no public run:** RTX 3090, RTX 4070 Ti SUPER, RTX 4080.
-- **Reported by users:** RTX 5080, GTX 1080 Ti, RX 9070 XT and RX 6800 (on VokBench); RTX 5060 Ti, RTX 3080 Ti, RTX 3060, A10, DGX Spark and M4 Pro (elsewhere).
-- **Untested:** among others RTX 5070, RTX 4070, RTX 3070, RTX 20, A100, H200, RX 7000, and all other M1 to M5. They may well work.
-- **Not yet:** Intel Arc ([follow the issue](https://github.com/vok-sh/vok/issues/14)) and Windows on ARM. Intel Macs and Alpine Linux use the CPU only.
+Full compatibility list is in the [Vok README](https://github.com/vok-sh/vok#readme) and public runs are on [VokBench](/llm):
+
+- **RTX 40 (NVIDIA):** RTX 4090 is measured on [VokBench](/gpus/nvidia-geforce-rtx-4090); RTX 4060 Laptop is measured internally (no current public run); RTX 4070 Ti SUPER and RTX 4080 are in our daily use (no public run); RTX 4060 and RTX 4070 are untested.
+- **Other NVIDIA:** RTX 5090, RTX PRO 6000 and H100 are measured on [VokBench](/llm); RTX 3090 is in our daily use (no public run yet); RTX 5080 and GTX 1080 Ti are user-reported on VokBench; RTX 5060 Ti, RTX 3080 Ti, RTX 3060, A10 and DGX Spark are user-reported elsewhere; RTX 5070, RTX 3070, RTX 20, A100 and H200 are untested.
+- **AMD:** Strix Halo is measured on [VokBench](/llm); RX 9070 XT and RX 6800 are user-reported on [VokBench](/llm); **RX 7000 (including RX 7900 XTX), RX 9070 and MI300X are untested.** AMD requires ROCm on Linux or the HIP SDK on Windows.
+- **Mac (Apple silicon):** M5 Pro is measured internally (no current public run) and M4 Pro is user-reported elsewhere. **No public Mac run exists on VokBench yet**, and **M1–M3 and all other M4/M5 chips are untested.** Intel Macs use the CPU only.
+- **Not yet:** Intel Arc ([follow the issue](https://github.com/vok-sh/vok/issues/14)) and Windows on ARM. Alpine Linux uses the CPU only.
 
 This list is about the engine. The model also needs enough memory.
 
@@ -230,11 +232,11 @@ Strata 0.2.39
 - **Weights:** not the same files. Vok and Basalt use NVFP4, seppia `UD-IQ4_XS`, Strata a `Q4_K_S` file. For an RTX 5090, seppia's makers recommend NVFP4 or FP8 instead, so our seppia column may not show its best.
 - **Power:** Vok 0.6.8 pre-release and Basalt 0.12.0 were measured on the same rented RTX 5090 without a 400 W cap. At 32 users Vok drew 487 W (7.1 tokens per second per watt) and Basalt drew 550 W (6.2 tokens per second per watt). Strata 0.2.39 is from an earlier day when the card was limited to 400 W.
 - **Dates:** Vok 0.6.8 pre-release (`0b74fe8fd5`) was measured on January 1, 2027, Basalt 0.12.0 on December 31, 2026, Vok 0.6.6 and seppia 0.8.6 on December 29, and Strata 0.2.39 on December 23. seppia and Strata have newer versions that we have not measured.
-- **Pre-release:** Vok 0.6.8 is not released. The column is a build of the main branch (commit `0b74fe8fd5`). What you can install today is 0.6.6.
+- **Installable release vs pre-release:** What you can install today is **Vok 0.6.7** (released December 31, 2026; [release notes](https://github.com/vok-sh/vok/releases/tag/v0.6.7)). Vok 0.6.7 has no full verified RTX 5090 row of its own on VokBench yet (only 1-slot MTP pre-release runs exist), so the table shows **Vok 0.6.6** (the prior release) alongside **Vok 0.6.8 pre-release** (a build of `main`, commit `0b74fe8fd5`).
 - **Repeats:** Vok 0.6.8 pre-release is the lower-sum run of two complete runs (both gave 3,479 tok/s at 32 users). Basalt 0.12.0 is the middle-sum run of three complete runs (3,418, 3,345 and 3,408 tok/s at 32 users). The other columns are the middle value of three or five runs for each test. Runs differ by several percent, so do not read much into small gaps.
 - **Corrected on December 31:** an earlier version of this page left out the 32-user run of Vok 0.6.6 and said that it used only code prompts. That was wrong. It used the same mixed prompts as the rest.
 
-We have no verified run of the same suite for vLLM, SGLang, llama.cpp or NInfer on this card, so they are not in the table. (VokBench has a [llama.cpp run](/runs/run-01a2c3e333292714c067) without a drafter, but it is not verified.) That is a gap in our data, not a verdict on them.
+**Why llama.cpp is not in the 32-user table yet:** VokBench has verified 1-user `llama.cpp b13850` runs with the MTP drafter on RTX 5090 ([chat 299](/runs/run-01a2cafb25e55fc18b7b), [prose 310](/runs/run-01a2cafb25e94cc66ce8), [code 349](/runs/run-01a2cafb25ee92a66855), [JSON 390](/runs/run-01a2cafb25f266dc9e26), [2.8K reading 8,026](/runs/run-01a2cafb25f6b5868c61), [22K reading 9,324](/runs/run-01a2cafb25f9976451b6)), but no verified 32-user run yet. The only 32-user `parallel-32x` `llama.cpp` run on VokBench is an unverified `b13807` run **without a drafter** ([1,151 tok/s](/runs/run-01a2c3e333292714c067); plus an earlier `b13047` `parallel-32x-h2h` run at [1,290 tok/s](/runs/seed-lc-q4-5090-h2h-c32), also without a drafter). Comparing an undrafted `llama.cpp` run against Vok with DFlash 2 is not apples-to-apples, so we leave `llama.cpp` out of the main 32-user table until a drafted, verified run is published. We also have no verified RTX 5090 suite run for vLLM, SGLang or NInfer yet; that is a gap in our data, not a verdict on them.
 
 ### RTX 4090
 
@@ -254,6 +256,40 @@ Vok only: VokBench has no verified run of the same suite for another engine on t
 The first column is the normal command for a 24 GB card. The other two are the setup for many users, without pictures. The last two differ in version **and** drafter, so the gap is not the gain of the new version.
 
 **seppia is probably faster here for a few users.** Its [README](https://github.com/sfumato-ai/seppia) reports, on an RTX 4090 with `UD-IQ4_XS`, 708 tokens per second for one user, 873 for 4 and 1,196 for 8. The makers of NInfer-all report [363 to 421](https://iamwavecut.github.io/ninfer-all/docs/gpu-comparison.html) for one user with the same file. All used other prompts than we did, so test with your own.
+
+### RTX 3090, 4090 and 5090
+
+Same model (`Qwen4-35B-A3B`), same suite, measured across three consumer GPUs at 1, 4, 8, 16 and 32 concurrent users.
+
+**Where Vok loses first:** <!-- TODO: fill from b4-4090-result.md — state first every card and concurrency where another engine beats Vok or is within 10% -->
+
+| Card | Users | Vok | Fastest other engine | Other engines measured |
+| --- | ---: | ---: | ---: | --- |
+| RTX 3090 | 1 | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> |
+| RTX 3090 | 4 | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> |
+| RTX 3090 | 8 | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> |
+| RTX 3090 | 16 | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> |
+| RTX 3090 | 32 | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> |
+| RTX 4090 | 1 | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> |
+| RTX 4090 | 4 | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> |
+| RTX 4090 | 8 | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> |
+| RTX 4090 | 16 | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> |
+| RTX 4090 | 32 | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> |
+| RTX 5090 | 1 | [601](/runs/run-01a2cf1c5a2ac6ace97e) | Basalt 0.12.0: [**613**](/runs/run-01a2cf1606772a7abb1b) | seppia 0.8.6: [535](/runs/lab-q4-5090-20261229-seppia-solo-conv) · Strata 0.2.39: [440](/runs/lab-q4-5090-20261223-strata-solo-conv) |
+| RTX 5090 | 4 | [1,122](/runs/run-01a2cf1c5a335658603a) | Basalt 0.12.0: [**1,178**](/runs/run-01a2cf160681241611bd) | seppia 0.8.6: [1,009](/runs/lab-q4-5090-20261229-seppia-parallel-4x) · Strata 0.2.39: [570](/runs/lab-q4-5090-20261223-strata-parallel-4x) |
+| RTX 5090 | 8 | [**1,645**](/runs/run-01a2cf1c5a35b93ad5c1) | Basalt 0.12.0: [**1,677**](/runs/run-01a2cf160682b4a23145) | seppia 0.8.6: [1,455](/runs/lab-q4-5090-20261229-seppia-parallel-8x) · Strata 0.2.39: [676](/runs/lab-q4-5090-20261223-strata-parallel-8x) |
+| RTX 5090 | 16 | [**2,463**](/runs/run-01a2cf1c5a3663d78fd3) | Basalt 0.12.0: [2,354](/runs/run-01a2cf1606835e88552d) | seppia 0.8.6: [1,836](/runs/lab-q4-5090-20261229-seppia-parallel-16x) · Strata 0.2.39: [999](/runs/lab-q4-5090-20261223-strata-parallel-16x) |
+| RTX 5090 | 32 | [**3,479**](/runs/run-01a2cf1c5a37ba0dab04) | Basalt 0.12.0: [**3,418**](/runs/run-01a2cf160684ce235f24) | seppia 0.8.6: [2,324](/runs/lab-q4-5090-20261229-seppia-parallel-32x) · Strata 0.2.39: [1,047](/runs/lab-q4-5090-20261223-strata-parallel-32x) |
+
+**Engine versions, quantizations, drafters and full commands:**
+
+| Engine | Version | Quantization | Drafter | Full command |
+| --- | --- | --- | --- | --- |
+| Vok | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> |
+| Basalt | 0.12.0 | NVFP4 (`Qwen4-35B-A3B-NVFP4.basalt`) | DFlash 2 (on) | `bin/basalt serve models/Qwen4-35B-A3B-NVFP4.basalt --kv int8 --max-context 32768 --max-running 32 --ple-io ram` |
+| seppia | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> |
+| llama.cpp | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> |
+| Strata | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> | <!-- TODO: fill from b4-4090-result.md --> |
 
 ### What other makers report
 
@@ -512,7 +548,7 @@ Turn it off to save memory, or to find out if it causes a fault. In Vok, `respon
 | Loops with 1-bit and small 2-bit files | Too few bits | Min-p 0.01 and presence penalty 1.5, or a larger file |
 | MTP brings little speed | Files from before Qwen's MTP update of December 7 | Download the model again |
 | Stray Chinese characters in other languages | The model | Vok removes them by default (`--script-guard`). In our 11 test prompts they appeared in 6 without it and in none with it |
-| Vok: wrong first answers to short prompts | A bug in Vok 0.6.1 to 0.6.5 on NVIDIA | `vok upgrade` to 0.6.6 |
+| Vok: wrong first answers to short prompts | A bug in Vok 0.6.1 to 0.6.5 on NVIDIA | `vok upgrade` to 0.6.7 |
 | Vok: wrong or repeating text when the model does not fit in GPU memory | A bug in Vok 0.6.2 on x86-64 PCs | `vok upgrade`; fixed in 0.6.3 |
 | Vok: weak coding answers | The `fp4` package from before December 23 | Download it again |
 | Out of memory | Too many slots, too much context | Close other GPU programs. Lower `--slots`, `--context` or `--kv`. Then try `--drafts 0 --no-vision` |
@@ -590,7 +626,7 @@ No. The n-gram table, about 20 billion of them, stays in RAM or on the SSD, and 
 4 bits, in most cases: NVFP4 on RTX 50 cards, `UD-Q4_K_XL` or `UD-IQ4_XS` as GGUF. Go to 8 bits if you have 48 GB or more, and below 3 bits only if nothing else fits.
 
 **Is Vok the fastest engine?**
-For 1 to 4 users on an RTX 5090, no: Basalt 0.12.0 is faster in chat, prose, code and JSON (tying with seppia 0.8.6 in code). At 8 and 32 users, Vok and Basalt 0.12.0 are level (under 2% apart), with Vok 5% ahead at 16 users and quicker to first token at 32 users (103 ms vs 325 ms). On the RTX 4090 we have not compared engines. On Macs and AMD cards we do not have enough public runs to say.
+For 1 to 4 users on an RTX 5090, no: Basalt 0.12.0 is faster in chat, prose, code and JSON (tying with seppia 0.8.6 in code). At 8 and 32 users, Vok and Basalt 0.12.0 are level (under 2% apart), with Vok 5% ahead at 16 users and quicker to first token at 32 users (103 ms vs 325 ms). <!-- TODO: replace next sentence with RTX 3090 / 4090 verdict from b4-4090-result.md and remove "On the RTX 4090 we have not compared engines." --> On the RTX 4090 we have not compared engines. On Macs and AMD cards we do not have enough public runs to say.
 
 **Can I load the Vok package in llama.cpp or vLLM?**
 No. Use GGUF files for llama.cpp, and the Qwen, NVIDIA or RadixArk weights for vLLM and SGLang.
@@ -610,7 +646,7 @@ All read on December 31, 2026; VokBench runs and Vok/Basalt comparisons updated 
 
 - **Model:** [Qwen4-35B-A3B model card and configuration](https://huggingface.co/Qwen/Qwen4-35B-A3B) · [Hugging Face launch post](https://huggingface.co/blog/qwen4) (December 4)
 - **Weights:** [Qwen FP8](https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8) · [RadixArk NVFP4](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4) · [RadixArk DFlash 2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) · [Unsloth GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
-- **Vok:** [README](https://github.com/vok-sh/vok#readme) · [LICENSE](https://github.com/vok-sh/vok/blob/main/LICENSE) · [model card](https://huggingface.co/vok-sh/Qwen4-35B-A3B-Vok-NV4) · [inference guide](https://vok.sh/inference) · [changelog](https://vok.sh/changelog) · [VokBench](/models/qwen4-35b-a3b)
+- **Vok:** [README](https://github.com/vok-sh/vok#readme) · [0.6.7 notes](https://github.com/vok-sh/vok/releases/tag/v0.6.7) · [LICENSE](https://github.com/vok-sh/vok/blob/main/LICENSE) · [model card](https://huggingface.co/vok-sh/Qwen4-35B-A3B-Vok-NV4) · [inference guide](https://vok.sh/inference) · [changelog](https://vok.sh/changelog) · [VokBench](/models/qwen4-35b-a3b)
 - **Basalt:** [README](https://github.com/jesdga95/basalt#readme) · [install guide](https://github.com/jesdga95/basalt/blob/main/docs/install.md) · [LICENSE](https://github.com/jesdga95/basalt/blob/main/LICENSE) · [Qwen4 guide](https://github.com/jesdga95/basalt/blob/main/docs/models/qwen4-35b-a3b.md) · [0.12.0 notes](https://github.com/jesdga95/basalt/releases/tag/v0.12.0) (December 28) · [model card](https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt)
 - **llama.cpp and Unsloth:** [Qwen4 support](https://github.com/ggml-org/llama.cpp/pull/33626) (December 3) · [Unsloth guide](https://unsloth.ai/docs/models/qwen4) (December 28)
 - **Strata:** [README](https://github.com/Niko1221/Strata) · [model card](https://huggingface.co/strata-engine/Qwen4-35B-A3B-Strata)
