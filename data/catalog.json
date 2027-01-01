@@ -27,6 +27,19 @@
       "updated": 1798761600000
     },
     {
+      "slug": "muse-glimmer-1.5-30b-vok",
+      "name": "Muse-Glimmer-1.5-30B-Vok",
+      "family": "Muse",
+      "architecture": "Dense",
+      "params_total_m": 29600,
+      "params_active_m": 29600,
+      "hf_repo": "vok-sh/Muse-Glimmer-1.5-30B-Vok",
+      "context_max": 1048576,
+      "notes": "Vok-packaged 4-bit weights and DFlash 2 drafter for Muse-Glimmer-1.5-30B.",
+      "created": 1798761600000,
+      "updated": 1798761600000
+    },
+    {
       "slug": "qwen3.8-flash-next",
       "name": "Qwen3.8-Flash-Next",
       "family": "Qwen",

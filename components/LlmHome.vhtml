@@ -80,7 +80,7 @@ function loadLlm(context: Table.Context, request: Http.Request): Option<Home> th
         <header class="lb-head vb-ov-head">
             <h1>Open benchmarks you can repeat</h1>
             <p class="lb-disclosure">
-                {"Run by the makers of "}<a href="https://vok.sh">Vok</a>{"; Vok is one of the systems measured here. "}
+                {"Open source (Apache-2.0) on "}<a href="https://github.com/vok-sh/vokbench" target="_blank" rel="noopener">GitHub</a>{". Run by the makers of "}<a href="https://vok.sh">Vok</a>{"; Vok is one of the systems measured here. "}
                 {Text.grouped(meta.makersLatestRuns) + " of " + Text.grouped(meta.latestRuns) + " current LLM runs are ours. "}
                 <a href="/how-we-measure">How we measure</a>{"."}
             </p>
@@ -111,6 +111,14 @@ function loadLlm(context: Table.Context, request: Http.Request): Option<Home> th
                 </div>
             </div>
             {RunBoards.pickedBlock(o.picked!.headline, o.picked!.picker)}
+            <div class="vb-bench-own" aria-label="Benchmark your own GPU">
+                <span class="vb-bench-own-label">Benchmark your own GPU</span>
+                <div class="vb-bench-own-cmd">
+                    <code class="mono">vok bench run ai/endpoint -- --url http://127.0.0.1:8000</code>
+                    <button type="button" class="ui-button sm" data-copy-prev="" aria-label="Copy benchmark command">Copy</button>
+                </div>
+                <a class="ui-button pri sm vb-bench-own-cta" href="/submit">Submit a run →</a>
+            </div>
         </section>
 
         <section if={o.shown.rows > 0 && o.shown.table.totalRows > 0} class="vb-ov-table">

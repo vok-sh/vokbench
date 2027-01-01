@@ -1,0 +1,557 @@
+// SPDX-FileCopyrightText: 2027 Giz Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+// Open Graph metadata, 1200x630 live PNG preview cards, and /llms.txt index.
+import * as Html from "vok/html";
+import * as Http from "vok/http";
+import {Request, Response} from "vok/http";
+import * as Text from "vok/text";
+import * as Memory from "vok/memory";
+import {native} from "vok/native";
+import * as Graphics from "vok/graphics";
+import {Canvas} from "vok/graphics";
+import * as Image from "vok/image";
+import * as Model from "@vok/model/model";
+import * as Table from "@vok/app/table";
+import {VIS_PRIVATE, workloadShort} from "./schema.vok";
+import * as Catalog from "./catalog_query.vok";
+import * as Answers from "./answers.vok";
+import * as Domains from "./domains.vok";
+import * as Guides from "./guides.vok";
+import * as Visibility from "./visibility.vok";
+
+const OG_W: i64 = 1200;
+const OG_H: i64 = 630;
+
+export type CardMetric = {
+    label: string;
+    value: string;
+    note: string;
+};
+
+export type CardSpec = {
+    kicker: string;
+    title: string;
+    subtitle: string;
+    metrics: Vec<CardMetric>;
+    footer: string;
+};
+
+type FontSet = {
+    regular: Graphics.Font;
+    bold: Graphics.Font;
+    mono: Graphics.Font;
+};
+
+const FONTS = Memory.create<Option<FontSet>>(undefined);
+
+function loadFonts(): FontSet {
+    const cached = Memory.load(FONTS);
+    if (cached !== undefined) { return cached!; }
+    let regular = Graphics.gridFont(0);
+    let bold = Graphics.gridFont(1);
+    let mono = Graphics.gridFont(0);
+    try {
+        const ff = Graphics.folderFonts(Graphics.fontFolders());
+        const rIdx = ff.pick(["DejaVuSans", "Pretendard", "NotoSans", "sans-serif"], 400, false);
+        const bIdx = ff.pick(["DejaVuSans", "Pretendard", "NotoSans", "sans-serif"], 700, false);
+        const mIdx = ff.pick(["DejaVuSansMono", "DejaVuSans", "monospace"], 400, false);
+        if (rIdx >= 0) { const f = ff.font(rIdx); if (f.at !== 0) { regular = f; } }
+        if (bIdx >= 0) { const f = ff.font(bIdx); if (f.at !== 0) { bold = f; } }
+        if (mIdx >= 0) { const f = ff.font(mIdx); if (f.at !== 0) { mono = f; } }
+    } catch {}
+    const out: FontSet = { regular, bold, mono };
+    Memory.store(FONTS, out);
+    return out;
+}
+
+function fitLine(font: Graphics.Font, size: f64, raw: string, maxW: f64): string {
+    const s = raw.trim();
+    if (s === "") { return ""; }
+    if (font.measure(s, size) <= maxW) { return s; }
+    let words = s.split(" ");
+    while (words.length > 1) {
+        words.pop();
+        const cand = `${words.join(" ")}...`;
+        if (font.measure(cand, size) <= maxW) { return cand; }
+    }
+    let out = s;
+    while (out.length > 4 && font.measure(`${out}...`, size) > maxW) {
+        out = out.slice(0, out.length - 1);
+    }
+    return `${out}...`;
+}
+
+function wrapTwoLines(font: Graphics.Font, size: f64, raw: string, maxW: f64): Vec<string> {
+    const s = raw.trim();
+    if (s === "") { return []; }
+    if (font.measure(s, size) <= maxW) { return [s]; }
+    const words = s.split(" ");
+    let line1 = "";
+    let idx = 0;
+    while (idx < words.length) {
+        const next = line1 === "" ? words[idx] : `${line1} ${words[idx]}`;
+        if (font.measure(next, size) <= maxW || line1 === "") {
+            line1 = next;
+            idx += 1;
+        } else {
+            break;
+        }
+    }
+    if (idx >= words.length) { return [fitLine(font, size, line1, maxW)]; }
+    let rest: Vec<string> = [];
+    for (let i = idx; i < words.length; i += 1) { rest.push(words[i]); }
+    return [fitLine(font, size, line1, maxW), fitLine(font, size, rest.join(" "), maxW)];
+}
+
+/** Renders a 1200x630 PNG preview card using Vok's built-in CPU Canvas and PNG encoder. */
+export function renderCardPng(spec: CardSpec): bytes {
+    const f = loadFonts();
+    const block = native().block(OG_W * OG_H * 4);
+    const c = Canvas.of(block.row<u32>(0, OG_W * OG_H), OG_W, OG_H);
+
+    // Deep slate background with subtle diagonal tint
+    c.gradient(
+        Graphics.area(0, 0, OG_W, OG_H),
+        Graphics.radii(0.0),
+        { angle: 135.0, radial: false, stops: [
+            { at: 0.0, argb: Graphics.argb(0x0b1220, 255) },
+            { at: 1.0, argb: Graphics.argb(0x111c32, 255) }
+        ] }
+    );
+    // Top accent rule
+    c.fill(Graphics.area(0, 0, OG_W, 8), Graphics.radii(0.0), Graphics.argb(0x38bdf8, 255));
+    // Outer inner frame
+    c.border(Graphics.area(28, 28, OG_W - 56, OG_H - 56), Graphics.radii(18.0), Graphics.insets(1.5), Graphics.argb(0x23344f, 255));
+
+    // Brand mark + kicker row
+    c.fill(Graphics.area(64, 62, 16, 16), Graphics.radii(4.0), Graphics.argb(0x38bdf8, 255));
+    void(c.text(f.bold, 24.0, 92.0, 78.0, "VokBench", Graphics.argb(0xf8fafc, 255)));
+    if (spec.kicker !== "") {
+        const kw = f.mono.measure(spec.kicker, 18.0) + 28.0;
+        const kx = f64(OG_W) - 64.0 - kw;
+        c.fill({ x: kx, y: 54.0, w: kw, h: 34.0 }, Graphics.radii(17.0), Graphics.argb(0x1b2b44, 255));
+        c.border({ x: kx, y: 54.0, w: kw, h: 34.0 }, Graphics.radii(17.0), Graphics.insets(1.0), Graphics.argb(0x38bdf8, 160));
+        void(c.text(f.mono, 18.0, kx + 14.0, 77.0, spec.kicker, Graphics.argb(0x7dd3fc, 255)));
+    }
+
+    // Main title (up to 2 lines)
+    const titleLines = wrapTwoLines(f.bold, 50.0, spec.title, f64(OG_W - 128));
+    let ty = 166.0;
+    for (const line of titleLines) {
+        void(c.text(f.bold, 50.0, 64.0, ty, line, Graphics.argb(0xffffff, 255)));
+        ty += 60.0;
+    }
+
+    // Subtitle (up to 2 lines)
+    const subLines = wrapTwoLines(f.regular, 25.0, spec.subtitle, f64(OG_W - 128));
+    let sy = ty + 8.0;
+    for (const line of subLines) {
+        void(c.text(f.regular, 25.0, 64.0, sy, line, Graphics.argb(0x94a3b8, 255)));
+        sy += 34.0;
+    }
+
+    // Metric tiles row (up to 3 tiles)
+    const count = spec.metrics.length > 3 ? 3 : spec.metrics.length;
+    if (count > 0) {
+        const gap = 22;
+        const totalW = OG_W - 128;
+        const tileW = (totalW - gap * (count - 1)) / count;
+        const tileY = 356;
+        const tileH = 176;
+        for (let i = 0; i < count; i += 1) {
+            const m = spec.metrics[i];
+            const tx = 64 + i * (tileW + gap);
+            c.fill(Graphics.area(tx, tileY, tileW, tileH), Graphics.radii(14.0), Graphics.argb(0x162238, 255));
+            c.border(Graphics.area(tx, tileY, tileW, tileH), Graphics.radii(14.0), Graphics.insets(1.5), Graphics.argb(0x2a3e5e, 255));
+            const innerW = f64(tileW - 44);
+            void(c.text(f.mono, 18.0, f64(tx + 22), f64(tileY + 38), fitLine(f.mono, 18.0, m.label, innerW), Graphics.argb(0x7dd3fc, 255)));
+            void(c.text(f.bold, 36.0, f64(tx + 22), f64(tileY + 98), fitLine(f.bold, 36.0, m.value, innerW), Graphics.argb(0xf8fafc, 255)));
+            if (m.note !== "") {
+                void(c.text(f.regular, 19.0, f64(tx + 22), f64(tileY + 144), fitLine(f.regular, 19.0, m.note, innerW), Graphics.argb(0x94a3b8, 255)));
+            }
+        }
+    }
+
+    // Footer bar
+    c.fill(Graphics.area(64, 560, OG_W - 128, 1), Graphics.radii(0.0), Graphics.argb(0x23344f, 255));
+    const footLeft = spec.footer !== "" ? spec.footer : "Open benchmarks you can repeat · Apache-2.0";
+    void(c.text(f.regular, 19.0, 64.0, 592.0, fitLine(f.regular, 19.0, footLeft, 760.0), Graphics.argb(0x94a3b8, 255)));
+    const rightTag = "bench.vok.sh";
+    const rw = f.mono.measure(rightTag, 19.0);
+    void(c.text(f.mono, 19.0, f64(OG_W) - 64.0 - rw, 592.0, rightTag, Graphics.argb(0x38bdf8, 255)));
+
+    const bmp = c.bitmap();
+    return Image.png({ width: bmp.width, height: bmp.height, channels: 4, pixels: bmp.pixels });
+}
+
+/** Keeps <meta> attribute text strictly ASCII so head deduplication slices never split a multi-byte UTF-8 sequence. */
+function metaSafe(raw: string): string {
+    const s = raw
+        .replaceAll("·", "|")
+        .replaceAll("×", "x")
+        .replaceAll("—", "-")
+        .replaceAll("–", "-")
+        .replaceAll("→", "->")
+        .replaceAll("µ", "u");
+    let out = "";
+    for (let i = 0; i < s.byteLength; i += 1) {
+        const b = i64(s.byteAt(i));
+        if (b >= 32 && b < 127) { out += s.byteSlice(i, i + 1); }
+        else if (b === 9 || b === 10 || b === 13) { out += " "; }
+    }
+    return out;
+}
+
+/** Shared <head> meta tags for canonical, description, Open Graph, and Twitter summary_large_image. */
+export function pageHead(
+    url: string, title: string, description: string, type: string, image: string, canonical: bool
+): string {
+    const safeTitle = metaSafe(title);
+    const safeDesc = metaSafe(description);
+    let out = canonical ? `<link rel="canonical" href="${Html.escaped(url)}">` : "";
+    out += `<meta name="description" content="${Html.escaped(safeDesc)}">`;
+    out += `<meta property="og:type" content="${Html.escaped(type)}">`;
+    out += `<meta property="og:url" content="${Html.escaped(url)}">`;
+    out += `<meta property="og:site_name" content="VokBench">`;
+    out += `<meta property="og:title" content="${Html.escaped(safeTitle)}">`;
+    out += `<meta property="og:description" content="${Html.escaped(safeDesc)}">`;
+    if (image !== "") {
+        out += `<meta property="og:image" content="${Html.escaped(image)}">`;
+        out += `<meta property="og:image:width" content="${OG_W}">`;
+        out += `<meta property="og:image:height" content="${OG_H}">`;
+        out += `<meta name="twitter:card" content="summary_large_image">`;
+        out += `<meta name="twitter:title" content="${Html.escaped(safeTitle)}">`;
+        out += `<meta name="twitter:description" content="${Html.escaped(safeDesc)}">`;
+        out += `<meta name="twitter:image" content="${Html.escaped(image)}">`;
+    }
+    return out;
+}
+
+export function homeDescription(meta: Catalog.CatalogMeta, domains: Vec<Domains.DomainSummary>): string {
+    const base = `Open, reproducible benchmarks for LLM serving (${Text.grouped(meta.latestRuns)} runs across ${Text.grouped(meta.models.length)} models and ${Text.grouped(meta.gpus.length)} GPUs), databases, languages, and web servers.`;
+    if (domains.length > 0 && domains[0].headline !== "") {
+        return `${base} ${domains[0].headline}.`;
+    }
+    return base;
+}
+
+export function homeHead(origin: string, meta: Catalog.CatalogMeta, domains: Vec<Domains.DomainSummary>, canonical: bool): string {
+    return pageHead(
+        `${origin}/`,
+        "VokBench · Open Benchmarks for LLM Serving, Databases, Languages & Web",
+        homeDescription(meta, domains),
+        "website",
+        `${origin}/og/home.png`,
+        canonical
+    );
+}
+
+function entityFactsSummary(entity: Catalog.EntityPage): string {
+    let parts: Vec<string> = [];
+    for (const f of entity.facts) {
+        if (parts.length >= 3) { break; }
+        if (f.value !== "") { parts.push(`${f.label}: ${f.value}`); }
+    }
+    return parts.join(" · ");
+}
+
+export function entityHead(origin: string, kind: string, key: string, data: Answers.EntityData, canonical: bool): string {
+    const plural = kind === "model" ? "models" : (kind === "gpu" ? "gpus" : kind);
+    const url = `${origin}/${plural}/${key}`;
+    const img = `${origin}/og/${kind}/${key}.png`;
+    const facts = entityFactsSummary(data.entity);
+    let desc = facts !== "" ? `${data.entity.title} (${facts}) on VokBench.` : `${data.entity.title} benchmarks on VokBench.`;
+    if (data.shown.headline !== undefined) {
+        const hl = data.shown.headline!;
+        if (hl.many !== undefined) {
+            const m = hl.many!;
+            desc += ` ${m.heading}: ${m.engine} ${m.value} ${m.unit}.`;
+        }
+        if (hl.solo !== undefined) {
+            const s = hl.solo!;
+            desc += ` ${s.heading}: ${s.engine} ${s.value} ${s.unit}.`;
+        }
+    } else if (data.shown.rows > 0) {
+        desc += ` ${Text.grouped(data.shown.rows)} current benchmark runs.`;
+    }
+    return pageHead(url, `${data.entity.title} · VokBench`, desc, "website", img, canonical);
+}
+
+function runSpeedText(v: Catalog.RunView): string {
+    const r = v.run;
+    const x10 = r.slots > 1 ? (r.decodeAggX10 > 0 ? r.decodeAggX10 : r.decodeSoloX10) : (r.decodeSoloX10 > 0 ? r.decodeSoloX10 : r.decodeAggX10);
+    if (x10 > 0) { return `${Catalog.fmtTpsShort(x10)} tok/s`; }
+    if (r.prefillX10 > 0) { return `${Catalog.fmtTpsShort(r.prefillX10)} tok/s read`; }
+    return "measured run";
+}
+
+export function runHead(origin: string, v: Catalog.RunView, canonical: bool): string {
+    const r = v.run;
+    const gpuLabel = Catalog.gpuShortLabel(v.hw);
+    const url = `${origin}/runs/${r.id}`;
+    const title = `${v.engine.name} · ${v.model.name} on ${gpuLabel} · VokBench`;
+    const speed = runSpeedText(v);
+    const ttft = r.ttftMs > 0 ? `, TTFT ${Text.grouped(r.ttftMs)} ms` : "";
+    const desc = `${v.engine.name} ${r.engineVersion} running ${v.model.name} on ${gpuLabel}: ${speed}${ttft} (${workloadShort(r.workload)}, c=${r.slots}, ${r.quant !== "" ? r.quant : "default quant"}, ${r.measuredDay}).`;
+    return pageHead(url, title, desc, "article", `${origin}/og/run/${r.id}.png`, canonical);
+}
+
+function buildHomeCard(context: Table.Context): CardSpec throws Model.Rejection {
+    const cat = Catalog.loadCatalog(context);
+    const meta = cat.meta;
+    const domains = Domains.domainSummaries(context, cat);
+    let metrics: Vec<CardMetric> = [
+        {
+            label: "LLM SERVING",
+            value: `${Text.grouped(meta.latestRuns)} runs`,
+            note: `${Text.grouped(meta.models.length)} models · ${Text.grouped(meta.gpus.length)} GPUs · ${Text.grouped(meta.engines.length)} engines`
+        }
+    ];
+    const hl = Answers.buildHeadline(cat, Catalog.entityFilter("", ""), true);
+    if (hl !== undefined && hl!.many !== undefined) {
+        const m = hl!.many!;
+        metrics.push({
+            label: m.heading.asciiUpperCase(),
+            value: `${m.value} ${m.unit}`,
+            note: `${m.engine} · ${hl!.modelName} · ${hl!.gpuLabel}`
+        });
+    }
+    if (hl !== undefined && hl!.solo !== undefined) {
+        const s = hl!.solo!;
+        metrics.push({
+            label: s.heading.asciiUpperCase(),
+            value: `${s.value} ${s.unit}`,
+            note: `${s.engine} · higher is faster`
+        });
+    }
+    const sub = domains.length > 0 && domains[0].headline !== ""
+        ? domains[0].headline
+        : "LLM serving, databases, compiled languages, and web servers measured on identical rules.";
+    return {
+        kicker: "OPEN BENCHMARKS",
+        title: "Open benchmarks you can repeat",
+        subtitle: sub,
+        metrics,
+        footer: `${Text.grouped(domains.length)} benchmark areas · Open source (Apache-2.0)`
+    };
+}
+
+function buildEntityCard(context: Table.Context, kind: string, key: string): Option<CardSpec> {
+    const data = Answers.loadEntity(context, kind, key, Catalog.entityFilter("", ""));
+    if (data === undefined) { return undefined; }
+    const d = data!;
+    let metrics: Vec<CardMetric> = [];
+    if (d.shown.headline !== undefined) {
+        const hl = d.shown.headline!;
+        if (hl.many !== undefined) {
+            const m = hl.many!;
+            metrics.push({
+                label: m.heading.asciiUpperCase(),
+                value: `${m.value} ${m.unit}`,
+                note: `${m.engine}${m.margin !== "" ? " · " + m.margin.split(" · ")[0] : ""}`
+            });
+        }
+        if (hl.solo !== undefined) {
+            const s = hl.solo!;
+            metrics.push({
+                label: s.heading.asciiUpperCase(),
+                value: `${s.value} ${s.unit}`,
+                note: `${s.engine}${s.margin !== "" ? " · " + s.margin.split(" · ")[0] : ""}`
+            });
+        }
+    }
+    const facts = entityFactsSummary(d.entity);
+    metrics.push({
+        label: "CURRENT RUNS",
+        value: `${Text.grouped(d.shown.rows)}`,
+        note: facts !== "" ? facts : "Reproducible hardware runs"
+    });
+    return Option.some({
+        kicker: kind === "model" ? "MODEL BENCHMARKS" : "GPU BENCHMARKS",
+        title: d.entity.title,
+        subtitle: facts !== "" ? facts : `Live ${kind} serving speeds across open engines`,
+        metrics,
+        footer: `VokBench · /${kind === "model" ? "models" : "gpus"}/${key}`
+    });
+}
+
+function buildRunCard(context: Table.Context, id: string): Option<CardSpec> throws Model.Rejection {
+    const v = Catalog.loadRunView(context, id, false, Visibility.anonymousViewer());
+    if (v === undefined || v!.run.visibility === VIS_PRIVATE) { return undefined; }
+    const rv = v!;
+    const r = rv.run;
+    const gpuLabel = Catalog.gpuShortLabel(rv.hw);
+    let metrics: Vec<CardMetric> = [
+        {
+            label: "THROUGHPUT",
+            value: runSpeedText(rv),
+            note: "Higher is faster"
+        }
+    ];
+    if (r.ttftMs > 0) {
+        metrics.push({
+            label: "FIRST TOKEN (TTFT)",
+            value: `${Text.grouped(r.ttftMs)} ms`,
+            note: "Lower is faster"
+        });
+    } else if (r.slots > 1 && r.decodeSoloX10 > 0) {
+        metrics.push({
+            label: "PER USER",
+            value: `${Catalog.fmtTpsShort(r.decodeSoloX10)} tok/s`,
+            note: `Concurrency c=${r.slots}`
+        });
+    }
+    metrics.push({
+        label: "WORKLOAD",
+        value: `${workloadShort(r.workload)} · c=${r.slots}`,
+        note: `${r.quant !== "" ? r.quant : "default"} · ${r.measuredDay}`
+    });
+    const vramTxt = rv.hw.vramTotalMib > 0 ? ` (${(rv.hw.vramTotalMib + 512) / 1024} GB)` : "";
+    return Option.some({
+        kicker: `${rv.engine.name.asciiUpperCase()} ${r.engineVersion}`,
+        title: `${rv.model.name} on ${gpuLabel}`,
+        subtitle: `${rv.engine.name} ${r.engineVersion} · ${rv.hw.gpuCount}x ${gpuLabel}${vramTxt}`,
+        metrics,
+        footer: `Run ${r.id} · Measured ${r.measuredDay}`
+    });
+}
+
+function buildGuideCard(context: Table.Context, slug: string): Option<CardSpec> throws Model.Rejection {
+    const g = Guides.find(slug);
+    if (g === undefined) { return undefined; }
+    const guide = g!;
+    let metrics: Vec<CardMetric> = [];
+    if (guide.models.length > 0) {
+        const cat = Catalog.loadCatalog(context);
+        let f = Catalog.entityFilter(guide.models[0], guide.gpus.length > 0 ? guide.gpus[0] : "");
+        const hl = Answers.buildHeadline(cat, f, true);
+        if (hl !== undefined) {
+            if (hl!.many !== undefined) {
+                const m = hl!.many!;
+                metrics.push({ label: m.heading.asciiUpperCase(), value: `${m.value} ${m.unit}`, note: `${m.engine} · ${hl!.gpuLabel}` });
+            }
+            if (hl!.solo !== undefined) {
+                const s = hl!.solo!;
+                metrics.push({ label: s.heading.asciiUpperCase(), value: `${s.value} ${s.unit}`, note: `${s.engine} · higher is faster` });
+            }
+        }
+    }
+    metrics.push({
+        label: "GUIDE",
+        value: `${guide.minutes} min read`,
+        note: `Updated ${guide.updated}`
+    });
+    return Option.some({
+        kicker: "PRACTICAL GUIDE",
+        title: guide.title,
+        subtitle: guide.description,
+        metrics,
+        footer: `VokBench Guides · /guides/${guide.slug}`
+    });
+}
+
+/** Handles `/og/...` 1200x630 PNG preview card requests. */
+export function ogImageReply(request: Request, context: Table.Context): Option<Response> {
+    const path = Http.pathOf(request);
+    if (!path.startsWith("/og/") || !path.endsWith(".png")) { return undefined; }
+    const inner = path.withoutPrefix("/og/").withoutSuffix(".png");
+    let spec: Option<CardSpec> = undefined;
+    try {
+        if (inner === "home") {
+            spec = Option.some(buildHomeCard(context));
+        } else if (inner.startsWith("model/")) {
+            spec = buildEntityCard(context, "model", inner.withoutPrefix("model/"));
+        } else if (inner.startsWith("gpu/")) {
+            spec = buildEntityCard(context, "gpu", inner.withoutPrefix("gpu/"));
+        } else if (inner.startsWith("run/")) {
+            spec = buildRunCard(context, inner.withoutPrefix("run/"));
+        } else if (inner.startsWith("guide/")) {
+            spec = buildGuideCard(context, inner.withoutPrefix("guide/"));
+        }
+    } catch (fault) {
+        sys.printError(`og: ${fault.message}`);
+        return Option.some(Response(Http.STATUS_INTERNAL_ERROR, [
+            Http.Header("content-type", "text/plain; charset=utf-8"),
+            Http.Header("cache-control", "no-store")
+        ], utf8("Could not render preview card.\n")));
+    }
+    if (spec === undefined) {
+        return Option.some(Response(404, [
+            Http.Header("content-type", "text/plain; charset=utf-8"),
+            Http.Header("cache-control", "no-store")
+        ], utf8("Preview card not found.\n")));
+    }
+    const png = request.method === "HEAD" ? b"" : renderCardPng(spec!);
+    return Option.some(Response(200, [
+        Http.Header("content-type", "image/png"),
+        Http.Header("cache-control", "public, max-age=300"),
+        Http.Header("x-content-type-options", "nosniff")
+    ], png));
+}
+
+/** Machine-readable `/llms.txt` index describing VokBench, its current figures, guides, and API. */
+export function llmsTxt(origin: string, context: Table.Context): string throws Model.Rejection {
+    const cat = Catalog.loadCatalog(context);
+    const meta = cat.meta;
+    const domains = Domains.domainSummaries(context, cat);
+    let lines: Vec<string> = [
+        "# VokBench",
+        "",
+        "> Open, reproducible benchmarks for LLM serving, embedded and analytical databases, compiled and scripting languages, and HTTP/web servers.",
+        "> Open source (Apache-2.0): https://github.com/vok-sh/vokbench",
+        "",
+        "## Benchmark Areas",
+        `- [Overview](${origin}/): Live leaders across all benchmark areas`,
+        `- [LLM Serving](${origin}/llm): ${Text.grouped(meta.latestRuns)} current runs across ${Text.grouped(meta.models.length)} models, ${Text.grouped(meta.gpus.length)} GPUs, and ${Text.grouped(meta.engines.length)} engines`,
+        `- [Databases](${origin}/databases): Analytical and transactional database suites (ClickBench, TPC-H, OLTP, Records, KV, Search)`,
+        `- [Languages](${origin}/languages): 50-program LangArena suite and 100k concurrent task benchmarks`,
+        `- [Web](${origin}/web): HTTP servers (nginx, Caddy, Vok) and web frameworks`,
+        `- [How we measure](${origin}/how-we-measure): Rules, fairness notes, and methodology`,
+        `- [Submit a run](${origin}/submit): Run \`vok bench run ai/endpoint -- --url http://127.0.0.1:8000\` to measure and submit your own GPU`,
+        ""
+    ];
+    if (domains.length > 0) {
+        lines.push("## Current Figures");
+        for (const d of domains) {
+            lines.push(`- ${d.title} (${origin}${d.href}): ${d.headline}${d.secondLine !== "" ? " | " + d.secondLine : ""}`);
+        }
+        lines.push("");
+    }
+    const guides = Guides.all();
+    if (guides.length > 0) {
+        lines.push("## Guides");
+        for (const g of guides) {
+            lines.push(`- [${g.title}](${origin}/guides/${g.slug}): ${g.description}`);
+        }
+        lines.push("");
+    }
+    if (meta.models.length > 0) {
+        lines.push("## Models");
+        const limit = meta.models.length > 20 ? 20 : meta.models.length;
+        for (let i = 0; i < limit; i += 1) {
+            const m = meta.models[i];
+            const arch = m.architecture !== "" ? ` (${m.architecture})` : "";
+            lines.push(`- [${m.name}](${origin}/models/${m.slug})${arch}`);
+        }
+        lines.push("");
+    }
+    if (meta.gpus.length > 0) {
+        lines.push("## GPUs");
+        const limit = meta.gpus.length > 20 ? 20 : meta.gpus.length;
+        for (let i = 0; i < limit; i += 1) {
+            const g = meta.gpus[i];
+            lines.push(`- [${g.label}](${origin}/gpus/${g.key}): ${Text.grouped(g.count)} runs`);
+        }
+        lines.push("");
+    }
+    lines.push("## Machine-Readable Endpoints");
+    lines.push(`- \`GET ${origin}/api/v1/runs\`: Filterable JSON list of benchmark runs`);
+    lines.push(`- \`GET ${origin}/api/v1/runs/{id}\`: JSON record for a single run`);
+    lines.push(`- \`GET ${origin}/api/v1/runs/{id}/document\`: Original immutable \`vok.bench.v1\` submission document`);
+    lines.push(`- \`PATCH ${origin}/api/v1/runs/{id}\`: Correct run notes (submitter or admin; measurements are immutable)`);
+    lines.push(`- \`GET ${origin}/sitemap.xml\`: XML sitemap`);
+    lines.push(`- \`GET ${origin}/guides/rss.xml\`: Guides RSS feed`);
+    lines.push("");
+    return lines.join("\n");
+}

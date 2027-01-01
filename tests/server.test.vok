@@ -3595,3 +3595,95 @@ test("PATCH /api/v1/runs/ID lets owner or admin correct notes only, keeps raw do
         expect(again.run.decodeSoloX10).toBe(1850);
     } finally { cleanupDb(dbPath); }
 });
+
+test("First-look polish: GitHub header link, OG metadata & 1200x630 PNG cards, /llms.txt, card units, and GPU strip", () => {
+    const { ctx, dbPath } = freshContext("first-look");
+    try {
+        const get = (path: string): Http.Response => ctx.answer(Request("GET", path, [], b""));
+        const resultsRoot = "../vok/bench/results";
+        const hasSystems = sys.exists(`${resultsRoot}/db/clickbench.json`);
+        if (hasSystems) {
+            const now = sys.time();
+            for (const rel of ["db/clickbench.json", "db/pgbench.json", "compiler/langarena.json", "runtime/tasks.json", "app/http.json"]) {
+                if (sys.exists(`${resultsRoot}/${rel}`)) {
+                    void(Records.publish(ctx.db.trusted(), string(sys.readFile(`${resultsRoot}/${rel}`)!), now)!);
+                }
+            }
+        }
+
+        // F6: GitHub link in top header + Apache-2.0 disclosure on /
+        const home = get("/");
+        expect(home.status).toBe(200);
+        const homeHtml = string(home.body);
+        expect(homeHtml).toContain("gb-nav-gh");
+        expect(homeHtml).toContain("https://github.com/vok-sh/vokbench");
+        expect(homeHtml).toContain("Open source (Apache-2.0)");
+
+        // F8: Overview cards carry explicit units and direction
+        expect(homeHtml).toContain("higher is faster");
+        if (hasSystems) {
+            expect(homeHtml).toContain("lower is faster");
+        }
+
+        // F9: Slim copyable 1-line "Benchmark your own GPU" strip below LLM picker
+        expect(homeHtml).toContain("Benchmark your own GPU");
+        expect(homeHtml).toContain("vok bench run ai/endpoint -- --url http://127.0.0.1:8000");
+        expect(homeHtml).toContain("Submit a run →");
+
+        // F7: Head tags (title, description, canonical, Open Graph, twitter:card) on all 5 page types
+        const samplePaths = [
+            "/",
+            "/models/qwen4-35b-a3b",
+            "/gpus/nvidia-geforce-rtx-4090",
+            "/runs/cur-fs-q38fn-pro6000-c64",
+            "/guides/run-muse-glimmer-1.5-30b-locally"
+        ];
+        for (const p of samplePaths) {
+            const res = get(p);
+            expect(`${p} status=${res.status}`).toBe(`${p} status=200`);
+            const h = string(res.body);
+            expect(`${p} canonical`).toBe(`${p} ${h.includes("rel=\"canonical\"") ? "canonical" : "missing"}`);
+            expect(`${p} description`).toBe(`${p} ${h.includes("name=\"description\"") ? "description" : "missing"}`);
+            expect(`${p} og:title`).toBe(`${p} ${h.includes("property=\"og:title\"") ? "og:title" : "missing"}`);
+            expect(`${p} og:image`).toBe(`${p} ${h.includes("property=\"og:image\"") ? "og:image" : "missing"}`);
+            expect(`${p} twitter:card`).toBe(`${p} ${h.includes("summary_large_image") ? "twitter:card" : "missing"}`);
+        }
+
+        // F7: Live 1200x630 PNG preview cards for home, model, GPU, run, and guide
+        const ogPaths = [
+            "/og/home.png",
+            "/og/model/qwen4-35b-a3b.png",
+            "/og/gpu/nvidia-geforce-rtx-4090.png",
+            "/og/run/cur-fs-q38fn-pro6000-c64.png",
+            "/og/guide/run-muse-glimmer-1.5-30b-locally.png"
+        ];
+        for (const p of ogPaths) {
+            const res = get(p);
+            expect(`${p} status=${res.status}`).toBe(`${p} status=200`);
+            expect(Http.header(res.headers, "content-type") ?? "").toBe("image/png");
+            expect(res.body.length > 1000).toBe(true);
+            // Verify PNG signature and 1200x630 IHDR dimensions (big-endian u32 at bytes 16 and 20)
+            expect(i64(res.body[0])).toBe(137);
+            expect(i64(res.body[1])).toBe(80);
+            expect(i64(res.body[2])).toBe(78);
+            expect(i64(res.body[3])).toBe(71);
+            expect(i64(res.body.readU32BE(16))).toBe(1200);
+            expect(i64(res.body.readU32BE(20))).toBe(630);
+        }
+        expect(get("/og/run/does-not-exist.png").status).toBe(404);
+        expect(get("/og/model/does-not-exist.png").status).toBe(404);
+
+        // /llms.txt machine-readable index
+        const llms = get("/llms.txt");
+        expect(llms.status).toBe(200);
+        expect((Http.header(llms.headers, "content-type") ?? "").startsWith("text/plain")).toBe(true);
+        const llmsBody = string(llms.body);
+        expect(llmsBody).toContain("# VokBench");
+        expect(llmsBody).toContain("Apache-2.0");
+        expect(llmsBody).toContain("https://github.com/vok-sh/vokbench");
+        expect(llmsBody).toContain("## Benchmark Areas");
+        expect(llmsBody).toContain("## Current Figures");
+        expect(llmsBody).toContain("## Guides");
+        expect(llmsBody).toContain("/api/v1/runs");
+    } finally { cleanupDb(dbPath); }
+});

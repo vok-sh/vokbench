@@ -6,6 +6,8 @@ import * as Pages from "@vok/app/pages";
 import * as Table from "@vok/app/table";
 import * as Input from "../web/input.vok";
 import * as LlmHome from "../components/LlmHome.vhtml";
+import * as Og from "../web/og.vok";
+import {runtimeFor} from "../web/api_util.vok";
 
 export const cache: Pages.CachePolicy = { seconds: 60, tags: ["catalog"] };
 
@@ -19,6 +21,7 @@ function loadOrRedirect(c: Table.Context, req: Http.Request): Option<LlmHome.Ove
 }
 
 const o = loadOrRedirect(context, request);
+const head = o !== undefined ? Og.homeHead(runtimeFor(context)!.auth.origin, o!.meta, o!.domains, !request.path.includes("?")) : "";
 </script>
 <title>{o === undefined ? "Redirecting · VokBench" : "VokBench · Open Benchmarks for LLM Serving, Databases, Languages & Web"}</title>
-<template if={o !== undefined}>{LlmHome.overview(o!)}</template>
+<template if={o !== undefined}><template html={head}/>{LlmHome.overview(o!)}</template>

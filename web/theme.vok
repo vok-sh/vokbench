@@ -628,6 +628,24 @@ code, pre, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-
   margin-bottom: 10px;
 }
 .vb-ov-llm-head h2 { margin: 0 0 2px; font-size: 1.15rem; letter-spacing: -0.015em; }
+.vb-bench-own {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 10px 14px; margin-top: 10px;
+  background: var(--color-surface); border: 1px solid var(--color-line);
+  border-radius: var(--radius-md);
+}
+.vb-bench-own-label { font-size: var(--text-xs); font-weight: 700; color: var(--color-fg); white-space: nowrap; }
+.vb-bench-own-cmd {
+  display: flex; align-items: center; gap: 6px; flex: 1 1 320px; min-width: 0;
+  background: var(--color-surface-sunken); border: 1px solid var(--color-line);
+  border-radius: var(--radius-sm); padding: 4px 6px 4px 10px;
+}
+.vb-bench-own-cmd code {
+  flex: 1 1 auto; min-width: 0; overflow-x: auto; white-space: nowrap;
+  font-size: 12px; color: var(--color-fg); scrollbar-width: none;
+}
+.vb-bench-own-cmd code::-webkit-scrollbar { display: none; }
+.vb-bench-own-cta { margin-left: auto; white-space: nowrap; }
 .vb-ov-table { margin-bottom: 14px; }
 
 /* Headline Leaders (Many users + Single user side-by-side, EQUAL type size) & Dual Curves */
@@ -1202,6 +1220,9 @@ code, pre, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-
   .vb-pick-chips::after { content: ""; flex: 0 0 44px; }
   .vb-pick-note { min-height: 60px; }
   .vb-pick-all { min-height: 44px; display: inline-flex; align-items: center; }
+  .vb-bench-own { padding: 10px 12px; gap: 8px; }
+  .vb-bench-own-cmd { flex: 1 1 100%; max-width: 100%; }
+  .vb-bench-own-cta { margin-left: 0; min-height: 40px; display: inline-flex; align-items: center; }
   .vb-suite-details > summary { min-height: 44px; padding: 0; }
   .vb-suite-details-btn { padding: 4px 10px; }
   .vb-lead-grid { grid-template-columns: 1fr; gap: 8px; }
