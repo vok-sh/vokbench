@@ -15,6 +15,21 @@ function videoHref(model: string, gpu: string, prompt: string, compare: string):
     return parts.length === 0 ? "/video" : `/video?${parts.join("&")}`;
 }
 
+function groupTitle(g: VideoGroup): string {
+    let tag: Vec<string> = [];
+    if (g.steps !== "") { tag.push(`${g.steps} steps`); }
+    if (g.method !== "") { tag.push(g.method); }
+    return tag.length > 0 ? `${g.modelName} — ${tag.join(" · ")}` : g.modelName;
+}
+
+function groupSpec(g: VideoGroup): string {
+    let parts: Vec<string> = [];
+    if (g.gpuName !== "") { parts.push(g.gpuName); }
+    if (g.size !== "") { parts.push(g.size); }
+    if (g.frames !== "") { parts.push(`${g.frames} frames`); }
+    return parts.join(" · ");
+}
+
 function groupHeading(g: VideoGroup): string {
     let parts: Vec<string> = [];
     if (g.size !== "") { parts.push(g.size); }
@@ -94,14 +109,14 @@ function rowsWithPrompt(data: VideoPageData): Vec<VideoRow> {
 
             <section each={g of data.groups} class="vb-vid-group">
                 <div class="vb-vid-group-head">
-                    <h2>{g.modelName + " · " + g.gpuName}</h2>
-                    <span class="vb-vid-group-spec mono">{groupHeading(g)}</span>
+                    <h2>{groupTitle(g)}</h2>
+                    <span class="vb-vid-group-spec mono">{groupSpec(g) + " · Ranked within this group"}</span>
                 </div>
                 <div class="lb-table-wrap scrollx">
                     <table class="lb-table vb-vid-table">
                         <thead>
                             <tr>
-                                <th scope="col" class="num">#</th>
+                                <th scope="col" class="num" title="Rank within this group"># (group)</th>
                                 <th scope="col">Engine</th>
                                 <th scope="col">Weights</th>
                                 <th scope="col" class="num">Clip (s)</th>
@@ -138,9 +153,9 @@ function rowsWithPrompt(data: VideoPageData): Vec<VideoRow> {
                                     <span if={item.place > 1} class="muted small">{" (" + Video.fmtRatio(item.ratio) + ")"}</span>
                                 </td>
                                 <td class="num mono">{item.row.secPerMin !== "" ? item.row.secPerMin : "—"}</td>
-                                <td class="num mono c-wide">{item.row.secPerStep !== "" ? item.row.secPerStep + "s" : "—"}</td>
-                                <td class="num mono c-wide">{item.row.decoderSec !== "" ? item.row.decoderSec + "s" : "—"}</td>
-                                <td class="num mono c-wide">{item.row.coldStartSec !== "" ? item.row.coldStartSec + "s" : "—"}</td>
+                                <td class="num mono c-wide">{item.row.secPerStep !== "" ? item.row.secPerStep + " s" : "—"}</td>
+                                <td class="num mono c-wide">{item.row.decoderSec !== "" ? item.row.decoderSec + " s" : "—"}</td>
+                                <td class="num mono c-wide">{item.row.coldStartSec !== "" ? item.row.coldStartSec + " s" : "—"}</td>
                                 <td class="num mono small c-wide">{memText(item.row)}</td>
                             </tr>
                         </tbody>
@@ -221,7 +236,7 @@ function rowsWithPrompt(data: VideoPageData): Vec<VideoRow> {
                 <a class="ui-button sm" href={kind === "model" ? "/video?model=" + Http.encode(key) : (kind === "gpu" ? "/video?gpu=" + Http.encode(key) : "/video")}>Open /video →</a>
             </div>
             <div each={g of groups} class="vb-vid-entity-grp">
-                <p class="small muted mono">{g.modelName + " · " + g.gpuName + " · " + groupHeading(g)}</p>
+                <p class="small muted mono">{groupTitle(g) + " · " + groupSpec(g) + " · Ranked within this group"}</p>
                 <div class="lb-table-wrap scrollx">
                     <table class="lb-table vb-vid-table">
                         <thead>

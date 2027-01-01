@@ -209,13 +209,22 @@ test("publish-video stores clips + posters, serves Range requests with immutable
         // Rebuild app so cache sees the newly published record cleanly
         const app2 = WebServer.createHostedApp(env.dbPath, "", env.ctx.auth, env.dataDir)!;
 
-        // Verify /video groups: 8-step default (2 rows) and 4-step Turbo LoRA (1 row) are NEVER mixed
+        // Verify /video groups: 8-step default (2 rows) and 4-step Turbo LoRA (1 row) are NEVER mixed,
+        // headings include steps + method, rankings say "within this group", and decimals format cleanly.
         const vRes = app2.answer(Request("GET", "/video", [], b""));
         expect(vRes.status).toBe(200);
         const vHtml = string(vRes.body);
-        expect(vHtml.includes("MiniMax H3 (Turbo)")).toBe(true);
-        expect(vHtml.includes("832x480 · 81 frames · 8 steps · default")).toBe(true);
-        expect(vHtml.includes("832x480 · 81 frames · 4 steps · Turbo LoRA")).toBe(true);
+        expect(vHtml.includes("MiniMax H3 (Turbo) — 8 steps · default")).toBe(true);
+        expect(vHtml.includes("MiniMax H3 (Turbo) — 4 steps · Turbo LoRA")).toBe(true);
+        expect(vHtml.includes("Ranked within this group")).toBe(true);
+        expect(vHtml.includes("14.2 s")).toBe(true);
+        expect(vHtml.includes("21.8 s")).toBe(true);
+        expect(vHtml.includes("1.54×")).toBe(true);
+        expect(vHtml.includes("11.5 s")).toBe(true);
+        expect(vHtml.includes("14.2.2")).toBe(false);
+        expect(vHtml.includes("21.8.8")).toBe(false);
+        expect(vHtml.includes("1.54.54")).toBe(false);
+        expect(vHtml.includes("11.5.5")).toBe(false);
         expect(vHtml.includes("NVFP4")).toBe(true);
         expect(vHtml.includes("FP8")).toBe(true);
         expect(vHtml.includes("BF16")).toBe(true);

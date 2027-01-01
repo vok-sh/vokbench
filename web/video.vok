@@ -372,13 +372,13 @@ export function clipForPrompt(row: VideoRow, promptId: string): Option<VideoClip
 
 export function fmtSec(v: f64): string {
     if (v <= 0.0) { return "—"; }
-    const tenths = Math.round(v * 10.0);
-    return `${tenths / 10}.${tenths % 10}s`;
+    const tenths = i64(Math.round(v * 10.0));
+    return `${tenths / 10}.${tenths % 10} s`;
 }
 
 export function fmtRatio(r: f64): string {
     if (r <= 1.005) { return "1.00×"; }
-    const hundredths = Math.round(r * 100.0);
+    const hundredths = i64(Math.round(r * 100.0));
     const w = hundredths / 100;
     const f = hundredths % 100;
     return `${w}.${f < 10 ? "0" : ""}${f}×`;
